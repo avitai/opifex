@@ -197,7 +197,9 @@ class _DeterministicLinear(nnx.Module):
         self,
         x: jax.Array,
         *,
-        deterministic: bool | None = None,  # noqa: ARG002 - uniform layer interface
+        # A dense layer has no mode: the flag is accepted so a stack can mix this layer with
+        # BayesianLinear, and is not read.
+        deterministic: bool | None = None,  # noqa: ARG002 # substrax-allow: unread-mode-flag: inert
         rngs: nnx.Rngs | jax.Array | None = None,  # noqa: ARG002 - uniform layer interface
     ) -> jax.Array:
         """Apply the dense layer (sampling controls are inert)."""
