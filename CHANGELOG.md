@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The sibling dependencies are pinned exactly: `avitai-artifex==0.1.15` and `datarax==0.1.17`,
+  where those were floors; `calibrax[publication]==0.1.24`, where the floor was 0.1.21; and
+  `substrax==0.1.40` (also in the `modal`, `mlflow` and `test` extras), where the floor was
+  0.1.32. The lock moves flax 0.12.9 to 0.12.12, since calibrax 0.1.24 requires flax 0.12.10
+  or later.
 - `.python-version` pins 3.12, the oldest Python the package supports, so `./setup.sh` and
   any uv command without `--python` build on it rather than on the newest interpreter
   installed (a free-threaded 3.14 on one development machine).
