@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_compilation_time_ms` in `opifex.benchmarking.profiling.profiling_harness` read lower
   wherever a first run was slow.
 - **Breaking:** Moved `lsmr` from `opifex.uncertainty.linalg.lstsq` to `opifex.core.solver.lsmr` and updated `opifex.fields.pressure` and `opifex.solvers.nonlinear_least_squares` to import it from `opifex.core.solver`.
+- **Breaking:** `weighted_conformal_quantile` requires keyword-only `test_weight` and `weighted_split_conformal_intervals` requires keyword-only `test_weights` alongside 1-D `predictions`.
 - **Breaking:** `CensoredSplitConformalRegressor` delegates left-continuous reverse Kaplan-Meier censoring survival `P(C >= t)` to `calibrax.metrics.functional.reverse_kaplan_meier(..., left_continuous=True)` over the full risk set `observed_times >= u_k` (Uno et al. 2011; Candès, Lei & Ren 2023), preserves `G_hat(c_0)` at the cutoff as `default_test_survival` under general right censoring, validates `censoring_survival` `(0, 1]` bounds and 1-D shapes, and requires test `censoring_survival` in `predict()` whenever `fit()` calibrated against explicit `censoring_survival`.
 - **Breaking:** All conformal quantile, jackknife+, CV+, Mondrian, and censored entry points validate static `alpha` via `calibrax.statistics` (raising `ValueError` outside `(0, 1)` and `TypeError` on `bfloat16` or traced `alpha`).
 
