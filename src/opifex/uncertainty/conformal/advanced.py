@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from calibrax.statistics import conformal_plus_ranks
 
+from opifex.uncertainty.conformal.scores import ipcw_conformal_quantile
 from opifex.uncertainty.types import (
     MetadataItems,
     PredictionInterval,
@@ -28,6 +30,35 @@ from opifex.uncertainty.types import (
 # ---------------------------------------------------------------------------
 
 
+def _plus_order_statistic_bounds(
+    lower_candidates: jax.Array,
+    upper_candidates: jax.Array,
+    *,
+    alpha: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute Barber et al. (2021) finite-sample order-statistic interval bounds."""
+    n = lower_candidates.shape[0]
+    dtype = jnp.result_type(lower_candidates, upper_candidates, jnp.float32)
+    lo_cand = jnp.asarray(lower_candidates, dtype=dtype)
+    hi_cand = jnp.asarray(upper_candidates, dtype=dtype)
+    out_shape = lo_cand.shape[1:]
+
+    k_lo, k_hi = conformal_plus_ranks(n, alpha)
+    k_lo = min(k_lo, n)
+
+    lower = (
+        jnp.full(out_shape, -jnp.inf, dtype=dtype)
+        if k_lo < 1
+        else jnp.sort(lo_cand, axis=0)[k_lo - 1]
+    )
+    upper = (
+        jnp.full(out_shape, jnp.inf, dtype=dtype)
+        if k_hi > n
+        else jnp.sort(hi_cand, axis=0)[k_hi - 1]
+    )
+    return lower, upper
+
+
 def jackknife_plus_intervals(
     *,
     loo_val_predictions: jax.Array,
@@ -36,6 +67,11 @@ def jackknife_plus_intervals(
     alpha: float,
 ) -> PredictionInterval:
     """Jackknife+ prediction intervals per Barber et al. 2021.
+
+    Uses exact finite-sample order statistics ``floor(alpha * (n + 1))`` and
+    ``ceil((1 - alpha) * (n + 1))`` over the ``n`` leave-one-out candidate bounds
+    (Barber, Candès, Ramdas & Tibshirani 2021, Annals of Statistics Eqs. 2.2 & 3.2),
+    emitting ``(-inf, +inf)`` when ``n`` cannot attain ``alpha``.
 
     Args:
         loo_val_predictions: 1-D array of shape ``(n_calib,)``; the i-th
@@ -53,7 +89,17 @@ def jackknife_plus_intervals(
         metadata recording ``method``, ``alpha``, ``loo_size``,
         ``coverage_guarantee="1-2*alpha"``.
 
+    Raises:
+        ValueError: When ``alpha`` is outside ``(0, 1)`` or LOO array dimensions mismatch.
     """
+    if loo_val_predictions.ndim != 1 or loo_val_targets.ndim != 1 or loo_test_predictions.ndim < 2:
+        raise ValueError(
+            "loo_val_predictions and loo_val_targets must be 1-D and loo_test_predictions "
+            f"must have ndim >= 2; got shapes {loo_val_predictions.shape}, "
+            f"{loo_val_targets.shape}, {loo_test_predictions.shape}."
+        )
+    if loo_val_predictions.shape[0] < 1:
+        raise ValueError("loo_val_predictions must contain at least 1 calibration sample.")
     if loo_val_predictions.shape[0] != loo_val_targets.shape[0]:
         raise ValueError(
             "loo_val_predictions and loo_val_targets must share leading dim; "
@@ -64,11 +110,16 @@ def jackknife_plus_intervals(
             "loo_test_predictions leading dim must equal n_calib; "
             f"got {loo_test_predictions.shape[0]} vs {loo_val_predictions.shape[0]}."
         )
-    residuals = loo_val_targets - loo_val_predictions  # (n_calib,)
-    lower_candidates = loo_test_predictions - jnp.abs(residuals)[:, None]
-    upper_candidates = loo_test_predictions + jnp.abs(residuals)[:, None]
-    lower = jnp.quantile(lower_candidates, alpha, axis=0)
-    upper = jnp.quantile(upper_candidates, 1.0 - alpha, axis=0)
+    dtype = jnp.result_type(loo_val_predictions, loo_val_targets, loo_test_predictions, jnp.float32)
+    val_preds = jnp.asarray(loo_val_predictions, dtype=dtype)
+    val_targets = jnp.asarray(loo_val_targets, dtype=dtype)
+    test_preds = jnp.asarray(loo_test_predictions, dtype=dtype)
+    residuals = jnp.abs(val_targets - val_preds).reshape(
+        (val_preds.shape[0], *([1] * (test_preds.ndim - 1)))
+    )
+    lower_candidates = test_preds - residuals
+    upper_candidates = test_preds + residuals
+    lower, upper = _plus_order_statistic_bounds(lower_candidates, upper_candidates, alpha=alpha)
     metadata: MetadataItems = (
         ("method", "jackknife_plus"),
         ("alpha", float(alpha)),
@@ -94,6 +145,10 @@ def cv_plus_intervals(
 ) -> PredictionInterval:
     """CV+ prediction intervals per Barber et al. 2021 (K-fold extension of J+).
 
+    Uses exact finite-sample order statistics ``floor(alpha * (n + 1))`` and
+    ``ceil((1 - alpha) * (n + 1))`` across all ``n = n_folds * n_per_fold`` out-of-fold
+    candidates, emitting ``(-inf, +inf)`` when ``n`` cannot attain ``alpha``.
+
     Args:
         fold_val_predictions: ``(n_folds, n_per_fold)`` per-fold held-out
             predictions.
@@ -107,26 +162,34 @@ def cv_plus_intervals(
         recording ``method``, ``alpha``, ``num_folds``,
         ``calibration_size_per_fold``, ``coverage_guarantee="1-2*alpha"``.
 
+    Raises:
+        ValueError: When ``alpha`` is outside ``(0, 1)`` or fold array shapes mismatch.
     """
     if (
-        fold_val_predictions.shape[0] != fold_val_targets.shape[0]
+        fold_val_predictions.ndim != 2
+        or fold_val_predictions.shape != fold_val_targets.shape
+        or fold_test_predictions.ndim < 2
         or fold_val_predictions.shape[0] != fold_test_predictions.shape[0]
     ):
         raise ValueError(
-            "fold leading dim must match across all three inputs; got "
-            f"{fold_val_predictions.shape[0]}, {fold_val_targets.shape[0]}, "
-            f"{fold_test_predictions.shape[0]}."
+            "fold shapes must match across fold_val_predictions, fold_val_targets, and "
+            f"fold_test_predictions; got {fold_val_predictions.shape}, "
+            f"{fold_val_targets.shape}, {fold_test_predictions.shape}."
         )
     n_folds, n_per_fold = fold_val_predictions.shape
-    # Flatten per-fold residuals.
-    residuals = (fold_val_targets - fold_val_predictions).reshape((-1,))
-    # For each test point, every (fold, calib-residual) combination produces a
-    # candidate lower/upper bound. Test predictions are constant within fold.
-    test_preds_repeated = jnp.repeat(fold_test_predictions, n_per_fold, axis=0)
-    lower_candidates = test_preds_repeated - jnp.abs(residuals)[:, None]
-    upper_candidates = test_preds_repeated + jnp.abs(residuals)[:, None]
-    lower = jnp.quantile(lower_candidates, alpha, axis=0)
-    upper = jnp.quantile(upper_candidates, 1.0 - alpha, axis=0)
+    if n_folds * n_per_fold < 1:
+        raise ValueError("fold_val_predictions must contain at least 1 calibration sample.")
+    dtype = jnp.result_type(
+        fold_val_predictions, fold_val_targets, fold_test_predictions, jnp.float32
+    )
+    val_preds = jnp.asarray(fold_val_predictions, dtype=dtype)
+    val_targets = jnp.asarray(fold_val_targets, dtype=dtype)
+    test_preds = jnp.asarray(fold_test_predictions, dtype=dtype)
+    residuals = jnp.abs((val_targets - val_preds).reshape((-1, *([1] * (test_preds.ndim - 1)))))
+    test_preds_repeated = jnp.repeat(test_preds, n_per_fold, axis=0)
+    lower_candidates = test_preds_repeated - residuals
+    upper_candidates = test_preds_repeated + residuals
+    lower, upper = _plus_order_statistic_bounds(lower_candidates, upper_candidates, alpha=alpha)
     metadata: MetadataItems = (
         ("method", "cv_plus"),
         ("alpha", float(alpha)),
@@ -153,44 +216,39 @@ def weighted_conformal_quantile(
     *,
     scores: jax.Array,
     weights: jax.Array,
+    test_weight: jax.Array | float,
     alpha: float,
 ) -> jax.Array:
     """Weighted step-CDF ``(1 - alpha)``-quantile per Tibshirani et al. 2019.
 
-    Canonical formula (Tibshirani, Foygel Barber, Candes, Ramdas 2019,
-    arXiv:1904.06019, eq. 5) reused exactly by Angelopoulos's
-    ``conformal-prediction/notebooks/weather-time-series-distribution-shift.ipynb``::
-
-        weighted_quantile = inf{ q : sum_i normalised_w_i * 1{s_i <= q} >= 1 - alpha }
-
-    where ``normalised_w_i = w_i / sum_j w_j``. The reference notebook uses
-    ``scipy.optimize.brentq`` over a continuous ``q`` axis; on a sorted
-    discrete score grid this is equivalent to picking the smallest sorted
-    score whose cumulative normalised weight reaches ``1 - alpha``.
+    Implements Eqs. (7)-(8) and (10) of Tibshirani, Foygel Barber, Candès & Ramdas
+    (2019, NeurIPS, arXiv:1904.06019) by placing the test-point likelihood-ratio
+    weight ``test_weight`` at ``+inf`` (with ``test_weight == +inf`` returning
+    ``+inf`` per Lei & Candès 2021, Algorithm 1, Step 4), mapping zero-weight
+    calibration entries to ``+inf``, rejecting ``+inf`` calibration weights, and
+    returning ``+inf`` whenever calibration probability mass cannot reach
+    ``1 - alpha``.
 
     Args:
-        scores: 1-D array of nonconformity scores.
-        weights: 1-D array of non-negative likelihood-ratio weights;
-            normalised internally to sum to 1.
-        alpha: Miscoverage level in ``(0, 1)``.
+        scores: 1-D array of nonconformity scores of shape ``(n,)``.
+        weights: 1-D array of finite non-negative calibration likelihood-ratio
+            weights of shape ``(n,)`` (``ValueError`` if concrete entries are
+            negative or ``+inf``).
+        test_weight: Non-negative scalar test-point likelihood-ratio weight
+            ``w_{n+1}(x)`` placed at ``+inf`` (finite or ``+inf``).
+        alpha: Static miscoverage level in ``(0, 1)`` (validated via
+            :func:`ipcw_conformal_quantile`, raising ``ValueError`` outside
+            ``(0, 1)`` and ``TypeError`` if ``bfloat16`` or traced).
 
     Returns:
-        Scalar weighted quantile threshold (always a score value from
-        ``scores``).
-
+        Scalar weighted quantile threshold (finite score, ``+inf``, or ``NaN``).
     """
-    normalized = weights / jnp.sum(weights)
-    order = jnp.argsort(scores)
-    sorted_scores = scores[order]
-    sorted_weights = normalized[order]
-    cumulative = jnp.cumsum(sorted_weights)
-    target = 1.0 - alpha
-    above = cumulative >= target
-    any_above = jnp.any(above)
-    chosen_idx = jnp.where(
-        any_above, jnp.argmax(above.astype(jnp.int32)), sorted_scores.shape[0] - 1
+    return ipcw_conformal_quantile(
+        scores=scores,
+        calibration_weights=weights,
+        test_weight=test_weight,
+        alpha=alpha,
     )
-    return sorted_scores[chosen_idx]
 
 
 def weighted_split_conformal_intervals(
@@ -198,19 +256,56 @@ def weighted_split_conformal_intervals(
     calibration_scores: jax.Array,
     calibration_weights: jax.Array,
     predictions: jax.Array,
+    test_weights: jax.Array | float,
     alpha: float,
 ) -> PredictionInterval:
-    """Weighted split-conformal intervals using a weighted score quantile.
+    """Weighted split-conformal intervals using Tibshirani et al. (2019) quantiles.
 
-    Returned interval bounds are ``predictions ± weighted_quantile``.
-    ``metadata`` records ``method="weighted_split_conformal"`` and
-    ``assumption_status="weights_required"`` to flag that distribution-free
-    coverage holds only when ``calibration_weights`` are correct likelihood
-    ratios.
+    Args:
+        calibration_scores: 1-D array of calibration nonconformity scores.
+        calibration_weights: 1-D array of non-negative calibration weights.
+        predictions: Test-point predictions of shape ``(n_test,)``.
+        test_weights: Scalar test weight or 1-D per-test-point weight array of
+            shape ``predictions.shape`` placed at ``+inf``.
+        alpha: Miscoverage level in ``(0, 1)``.
+
+    Returns:
+        :class:`PredictionInterval` with bounds ``predictions ± threshold`` and
+        metadata recording ``method="weighted_split_conformal"`` and
+        ``assumption_status="weights_required"``.
+
+    Raises:
+        ValueError: When ``alpha`` lies outside ``(0, 1)`` or ``test_weights``
+            cannot match ``predictions``.
     """
-    threshold = weighted_conformal_quantile(
-        scores=calibration_scores, weights=calibration_weights, alpha=alpha
+    if predictions.ndim != 1:
+        raise ValueError(f"predictions must be a 1-D array; got shape {predictions.shape}.")
+    dtype = jnp.result_type(
+        calibration_scores, calibration_weights, predictions, test_weights, jnp.float32
     )
+    preds = jnp.asarray(predictions, dtype=dtype)
+    w_test_arr = jnp.asarray(test_weights, dtype=dtype)
+    if w_test_arr.ndim == 0:
+        threshold = weighted_conformal_quantile(
+            scores=calibration_scores,
+            weights=calibration_weights,
+            alpha=alpha,
+            test_weight=w_test_arr,
+        )
+    elif w_test_arr.ndim == 1 and w_test_arr.shape == preds.shape:
+        threshold = jax.vmap(
+            lambda w_t: weighted_conformal_quantile(
+                scores=calibration_scores,
+                weights=calibration_weights,
+                alpha=alpha,
+                test_weight=w_t,
+            )
+        )(w_test_arr)
+    else:
+        raise ValueError(
+            f"test_weights must be a scalar or 1-D array matching predictions shape "
+            f"{preds.shape}; got shape {w_test_arr.shape}."
+        )
     metadata: MetadataItems = (
         ("method", "weighted_split_conformal"),
         ("score_type", "absolute_residual"),
@@ -219,9 +314,17 @@ def weighted_split_conformal_intervals(
         ("assumption_status", "weights_required"),
     )
     return PredictionInterval(
-        lower=predictions - threshold,
-        upper=predictions + threshold,
+        lower=preds - threshold,
+        upper=preds + threshold,
         coverage=1.0 - alpha,
         method="weighted_split_conformal",
         metadata=metadata,
     )
+
+
+__all__ = [
+    "cv_plus_intervals",
+    "jackknife_plus_intervals",
+    "weighted_conformal_quantile",
+    "weighted_split_conformal_intervals",
+]
