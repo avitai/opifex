@@ -898,10 +898,352 @@ def test_public_conformal_surface_includes_advanced_components() -> None:
     from opifex.uncertainty import conformal
 
     expected = {
+        "CrossCQRState",
+        "CrossConformalizedQuantileRegressor",
+        "cv_plus_cqr_intervals",
         "cv_plus_intervals",
+        "feedback_covariate_shift_intervals",
+        "feedback_covariate_shift_weights",
         "jackknife_plus_intervals",
         "weighted_conformal_quantile",
         "weighted_split_conformal_intervals",
     }
     missing = expected - set(dir(conformal))
     assert not missing, f"missing public advanced symbols: {sorted(missing)}"
+
+
+# ---------------------------------------------------------------------------
+# CrossConformalizedQuantileRegressor / cv_plus_cqr_intervals
+# ---------------------------------------------------------------------------
+
+
+def test_cv_plus_cqr_and_cross_cqr_parity_order_stats_and_coverage() -> None:
+    """``cv_plus_cqr_intervals`` and ``CrossConformalizedQuantileRegressor`` agree
+    and satisfy Barber et al. (2021) exact order statistics and ``1 - 2*alpha`` coverage."""
+    advanced = _import_advanced()
+    rng = np.random.default_rng(41)
+    n_folds, n_per_fold, n_test = 5, 128, 512
+    x_val = rng.uniform(0.5, 2.0, size=(n_folds, n_per_fold))
+    y_val = rng.normal(loc=0.0, scale=x_val)
+    # Deliberately narrow raw bands [-0.5 * x, +0.5 * x]
+    fold_val_lo = jnp.asarray(-0.5 * x_val, dtype=jnp.float32)
+    fold_val_hi = jnp.asarray(0.5 * x_val, dtype=jnp.float32)
+    fold_val_y = jnp.asarray(y_val, dtype=jnp.float32)
+
+    x_test = rng.uniform(0.5, 2.0, size=(n_test,))
+    y_test = jnp.asarray(rng.normal(loc=0.0, scale=x_test), dtype=jnp.float32)
+    fold_test_lo = jnp.broadcast_to(
+        jnp.asarray(-0.5 * x_test, dtype=jnp.float32), (n_folds, n_test)
+    )
+    fold_test_hi = jnp.broadcast_to(jnp.asarray(0.5 * x_test, dtype=jnp.float32), (n_folds, n_test))
+
+    alpha_cv = 0.1
+    iv_fn = advanced.cv_plus_cqr_intervals(
+        fold_val_lower=fold_val_lo,
+        fold_val_upper=fold_val_hi,
+        fold_val_targets=fold_val_y,
+        fold_test_lower=fold_test_lo,
+        fold_test_upper=fold_test_hi,
+        alpha=alpha_cv,
+    )
+    ccqr = advanced.CrossConformalizedQuantileRegressor(alpha=alpha_cv)
+    with pytest.raises(RuntimeError, match=r"(?i)(fit|calibrate)"):
+        ccqr.predict(fold_test_lower=fold_test_lo, fold_test_upper=fold_test_hi)
+    state = ccqr.fit(
+        fold_val_lower=fold_val_lo,
+        fold_val_upper=fold_val_hi,
+        fold_val_targets=fold_val_y,
+    )
+    iv_cls = ccqr.with_state(state).predict(
+        fold_test_lower=fold_test_lo,
+        fold_test_upper=fold_test_hi,
+    )
+    # Both cv_plus_cqr_intervals and CrossConformalizedQuantileRegressor.fit/predict run eagerly
+    # and delegate to the identical cqr_score and _cv_plus_cqr_bounds functions on identical
+    # float32 arrays, yielding bit-for-bit equal interval endpoints. This holds because both run
+    # eagerly; under jax.jit of only one of the two APIs it need not.
+    np.testing.assert_array_equal(np.asarray(iv_fn.lower), np.asarray(iv_cls.lower))
+    np.testing.assert_array_equal(np.asarray(iv_fn.upper), np.asarray(iv_cls.upper))
+    covered = (y_test >= iv_fn.lower) & (y_test <= iv_fn.upper)
+    # Barber et al. (2021, Theorem 2) guarantees marginal coverage >= 1 - 2 * alpha;
+    # 3.5 * se_cv gives one-sided normal false-failure probability Phi(-3.5) = 2.33e-4.
+    se_cv = math.sqrt(2.0 * alpha_cv * (1.0 - 2.0 * alpha_cv) / n_test)
+    assert float(jnp.mean(covered.astype(jnp.float32))) >= (1.0 - 2.0 * alpha_cv) - 3.5 * se_cv
+
+    # Unattainable finite-sample order statistic (n = 8, alpha = 0.1 -> (-inf, +inf))
+    iv_small = advanced.cv_plus_cqr_intervals(
+        fold_val_lower=jnp.zeros((2, 4)),
+        fold_val_upper=jnp.ones((2, 4)),
+        fold_val_targets=jnp.arange(8.0).reshape(2, 4),
+        fold_test_lower=jnp.zeros((2, 3)),
+        fold_test_upper=jnp.ones((2, 3)),
+        alpha=0.1,
+    )
+    assert bool(jnp.all(jnp.isneginf(iv_small.lower)))
+    assert bool(jnp.all(jnp.isposinf(iv_small.upper)))
+
+    with pytest.raises(ValueError, match=r"alpha"):
+        advanced.cv_plus_cqr_intervals(
+            fold_val_lower=jnp.zeros((2, 5)),
+            fold_val_upper=jnp.ones((2, 5)),
+            fold_val_targets=jnp.zeros((2, 5)),
+            fold_test_lower=jnp.zeros((2, 3)),
+            fold_test_upper=jnp.ones((2, 3)),
+            alpha=1.0,
+        )
+    with pytest.raises(ValueError, match=r"2-D"):
+        ccqr.fit(
+            fold_val_lower=jnp.zeros((2, 5)),
+            fold_val_upper=jnp.ones((3, 5)),
+            fold_val_targets=jnp.zeros((2, 5)),
+        )
+    with pytest.raises(ValueError, match=r"leading dim"):
+        ccqr.with_state(state).predict(
+            fold_test_lower=jnp.zeros((2, 4)),
+            fold_test_upper=jnp.ones((2, 4)),
+        )
+
+
+def test_cv_plus_cqr_jit_vmap_grad_and_float64() -> None:
+    """``cv_plus_cqr_intervals`` traces once and supports ``vmap``, ``grad``, and ``float64``."""
+    advanced = _import_advanced()
+    v_lo = jnp.zeros((2, 5), dtype=jnp.float32)
+    v_hi = jnp.ones((2, 5), dtype=jnp.float32)
+    v_y = jnp.linspace(-0.5, 1.5, 10, dtype=jnp.float32).reshape(2, 5)
+    t_lo = jnp.zeros((2, 3), dtype=jnp.float32)
+    t_hi = jnp.ones((2, 3), dtype=jnp.float32)
+
+    counter = TraceCounter()
+    jitted = jax.jit(
+        counter.wrap(
+            lambda tlo, thi: advanced.cv_plus_cqr_intervals(
+                fold_val_lower=v_lo,
+                fold_val_upper=v_hi,
+                fold_val_targets=v_y,
+                fold_test_lower=tlo,
+                fold_test_upper=thi,
+                alpha=0.1,
+            )
+        )
+    )
+    with counter.expect(new_traces=1):
+        out1 = jitted(t_lo, t_hi)
+    with counter.expect(new_traces=0):
+        _ = jitted(t_lo + 0.1, t_hi + 0.1)
+    assert out1.lower.shape == (3,)
+
+    batched = jax.vmap(
+        lambda tlo: advanced.cv_plus_cqr_intervals(
+            fold_val_lower=v_lo,
+            fold_val_upper=v_hi,
+            fold_val_targets=v_y,
+            fold_test_lower=tlo,
+            fold_test_upper=tlo + 1.0,
+            alpha=0.1,
+        )
+    )(jnp.stack([t_lo, t_lo + 0.5]))
+    assert batched.lower.shape == (2, 3)
+
+    g_hi = jax.grad(
+        lambda thi: jnp.sum(
+            advanced.cv_plus_cqr_intervals(
+                fold_val_lower=v_lo,
+                fold_val_upper=v_hi,
+                fold_val_targets=v_y,
+                fold_test_lower=t_lo,
+                fold_test_upper=thi,
+                alpha=0.1,
+            ).upper
+        )
+    )(t_hi)
+    assert bool(jnp.all(jnp.isfinite(g_hi)))
+
+    with jax.enable_x64(True):
+        iv64 = advanced.cv_plus_cqr_intervals(
+            fold_val_lower=v_lo.astype(jnp.float64),
+            fold_val_upper=v_hi.astype(jnp.float64),
+            fold_val_targets=v_y.astype(jnp.float64),
+            fold_test_lower=t_lo.astype(jnp.float64),
+            fold_test_upper=t_hi.astype(jnp.float64),
+            alpha=0.1,
+        )
+        assert iv64.lower.dtype == jnp.float64
+        assert iv64.upper.dtype == jnp.float64
+
+
+# ---------------------------------------------------------------------------
+# Feedback covariate shift (Fannjiang et al., PNAS 2022)
+# ---------------------------------------------------------------------------
+
+
+def _feedback_covariate_shift_fixture() -> tuple[
+    jax.Array, jax.Array, jax.Array, jax.Array, jax.Array
+]:
+    """Shared calibration/test weights and swapped log-ratio matrix for feedback-CS tests."""
+    scores = jnp.linspace(0.1, 1.2, 12, dtype=jnp.float32)
+    preds = jnp.array([1.0, 2.0, 3.0], dtype=jnp.float32)
+    w_cal = jnp.linspace(0.5, 2.0, 12, dtype=jnp.float32)
+    w_test = jnp.array([0.4, 1.0, 1.8], dtype=jnp.float32)
+    swapped = jnp.concatenate(
+        [
+            jnp.broadcast_to(jnp.log(w_cal)[None, :], (3, 12))
+            + jnp.array([[0.0], [200.0], [-200.0]], dtype=jnp.float32),
+            (jnp.log(w_test) + jnp.array([0.0, 200.0, -200.0], dtype=jnp.float32))[:, None],
+        ],
+        axis=-1,
+    )
+    return scores, preds, w_cal, w_test, swapped
+
+
+def test_feedback_covariate_shift_factorized_swapped_and_extreme_boltzmann() -> None:
+    """Log-space feedback covariate-shift intervals match positive weights at moderate
+    scales and remain finite without NaN at extreme Boltzmann inverse temperatures."""
+    advanced = _import_advanced()
+    scores, preds, w_cal, w_test, swapped = _feedback_covariate_shift_fixture()
+
+    ref_iv = advanced.weighted_split_conformal_intervals(
+        calibration_scores=scores,
+        calibration_weights=w_cal,
+        predictions=preds,
+        alpha=0.1,
+        test_weights=w_test,
+    )
+    fcs_iv = advanced.feedback_covariate_shift_intervals(
+        calibration_scores=scores,
+        predictions=preds,
+        alpha=0.1,
+        log_calibration_ratios=jnp.log(w_cal),
+        log_test_ratios=jnp.log(w_test),
+    )
+    # Exact normalized cumulative weights around 1 - alpha = 0.9 have minimum gap 1/140 = 7.14e-3
+    # (0.0558, 0.0375 and 7.14e-3 across the 3 test rows). The weights subtract the row maximum
+    # before exp, so a +-600 shift leaves only each float32 log-weight's input rounding, at most
+    # e = spacing(600) / 2. Relative weight errors |eps_i| <= e move a normalized cumulative weight
+    # F by at most 2 e F (1 - F) <= e / 2. float32 arithmetic adds at most 16 u: exp measured
+    # within 1 ULP on x86 CPU, and the 440x margin covers an exp error of about 240 ULP elsewhere,
+    # plus the 13-term sum and the division (gamma_14). So the gap must exceed
+    # cdf_bound = e / 2 + 16 u.
+    # Every log-space / shifted / jitted variant therefore selects the identical score index
+    # (scores[11], scores[11], +inf) before the single IEEE-754 preds -/+ threshold step:
+    w_cal_64 = np.asarray(w_cal, dtype=np.float64)
+    min_cdf_gap = min(
+        float(np.min(np.abs(np.cumsum(w_cal_64) / (np.sum(w_cal_64) + float(wt)) - 0.9)))
+        for wt in np.asarray(w_test, dtype=np.float64)
+    )
+    u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+    cdf_bound = 0.25 * float(jnp.spacing(jnp.float32(600.0))) + 16.0 * u_32
+    assert min_cdf_gap > cdf_bound
+    np.testing.assert_array_equal(np.asarray(fcs_iv.lower), np.asarray(ref_iv.lower))
+    np.testing.assert_array_equal(np.asarray(fcs_iv.upper), np.asarray(ref_iv.upper))
+    assert dict(fcs_iv.metadata)["policy_mode"] == "factorized"
+
+    # Extreme Boltzmann shift (+600 and -600 in float32): naive exp overflows/underflows to NaN,
+    # whereas min_cdf_gap = 7.14e-3 > cdf_bound = 1.62e-5 keeps the selected score index and
+    # preds - threshold bitwise identical:
+    shifted_iv = advanced.feedback_covariate_shift_intervals(
+        calibration_scores=scores,
+        predictions=preds,
+        alpha=0.1,
+        log_calibration_ratios=jnp.log(w_cal) + 600.0,
+        log_test_ratios=jnp.log(w_test) + 600.0,
+    )
+    neg_shifted_iv = advanced.feedback_covariate_shift_intervals(
+        calibration_scores=scores,
+        predictions=preds,
+        alpha=0.1,
+        log_calibration_ratios=jnp.log(w_cal) - 600.0,
+        log_test_ratios=jnp.log(w_test) - 600.0,
+    )
+    np.testing.assert_array_equal(np.asarray(shifted_iv.lower), np.asarray(ref_iv.lower))
+    np.testing.assert_array_equal(np.asarray(neg_shifted_iv.lower), np.asarray(ref_iv.lower))
+
+    # Swapped-policy matrix mode (Fannjiang et al. 2022, Theorem 1) + single-trace jit + float64:
+    # at row shifts +-200 the input rounding is smaller still, and min_cdf_gap = 7.14e-3 > cdf_bound
+    # = 1.62e-5, so jit selects the identical score index and computes the identical preds - threshold:
+    counter = TraceCounter()
+    jitted_swapped = jax.jit(
+        counter.wrap(
+            lambda s_mat: advanced.feedback_covariate_shift_intervals(
+                calibration_scores=scores,
+                predictions=preds,
+                alpha=0.1,
+                swapped_log_ratios=s_mat,
+            )
+        )
+    )
+    with counter.expect(new_traces=1):
+        swapped_iv = jitted_swapped(swapped)
+    with counter.expect(new_traces=0):
+        _ = jitted_swapped(swapped + 10.0)
+    np.testing.assert_array_equal(np.asarray(swapped_iv.lower), np.asarray(ref_iv.lower))
+    assert dict(swapped_iv.metadata)["policy_mode"] == "swapped"
+
+
+def test_feedback_covariate_shift_edge_cases_and_float64_normalization() -> None:
+    """All-``-inf`` rows, isolated ``NaN`` rows, ``float64`` unit row sums, and input guards."""
+    advanced = _import_advanced()
+    scores, preds, _, _, swapped = _feedback_covariate_shift_fixture()
+
+    # All -inf row -> zero weights -> honest (-inf, +inf) interval with zero NaN
+    all_neginf = jnp.full((1, 13), -jnp.inf, dtype=jnp.float32)
+    cw_zero, tw_zero = advanced.feedback_covariate_shift_weights(swapped_log_ratios=all_neginf)
+    assert bool(jnp.all(cw_zero == 0.0) and jnp.all(tw_zero == 0.0))
+    iv_neginf = advanced.feedback_covariate_shift_intervals(
+        calibration_scores=scores,
+        predictions=jnp.array([0.0], dtype=jnp.float32),
+        alpha=0.1,
+        swapped_log_ratios=all_neginf,
+    )
+    assert bool(jnp.isneginf(iv_neginf.lower[0]) and jnp.isposinf(iv_neginf.upper[0]))
+
+    # NaN in one row of swapped_log_ratios propagates NaN to that row without corrupting valid rows
+    mixed_nan = jnp.array(
+        [[jnp.nan, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        dtype=jnp.float32,
+    )
+    cw_nan, tw_nan = advanced.feedback_covariate_shift_weights(swapped_log_ratios=mixed_nan)
+    assert bool(jnp.all(jnp.isnan(cw_nan[0])) and jnp.isnan(tw_nan[0]))
+    assert bool(jnp.all(jnp.isfinite(cw_nan[1])) and jnp.isfinite(tw_nan[1]))
+    iv_nan = advanced.feedback_covariate_shift_intervals(
+        calibration_scores=jnp.array([1.0, 2.0], dtype=jnp.float32),
+        predictions=jnp.array([0.0, 0.0], dtype=jnp.float32),
+        alpha=0.5,
+        swapped_log_ratios=mixed_nan,
+    )
+    assert bool(jnp.isnan(iv_nan.lower[0]) and jnp.isnan(iv_nan.upper[0]))
+    assert bool(jnp.isfinite(iv_nan.lower[1]) and jnp.isfinite(iv_nan.upper[1]))
+
+    with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        cw64, tw64 = advanced.feedback_covariate_shift_weights(
+            swapped_log_ratios=swapped.astype(jnp.float64)
+        )
+        assert cw64.dtype == jnp.float64
+        assert tw64.dtype == jnp.float64
+        # Normalized softmax weights satisfy sum_j p_{ij}(L) == 1 identically per row, so mixed
+        # condition over L is kappa = max(1, 0) = 1.0 (Gohberg & Koltracht 1993, Eq. 2.7;
+        # Beltrán, Noferini & Vannieuwenhoven 2024, Theorem 5.11). The sum is identically 1, so it
+        # has no sensitivity to any input: kappa = max(1, 0) = 1.
+        row_sums = np.asarray(jnp.sum(cw64, axis=-1) + tw64, dtype=np.float64)
+        ref_ones = np.ones_like(row_sums)
+        cond_norm = 1.0
+        norm_ratio = float(np.linalg.norm(row_sums - ref_ones, 1)) / (
+            cond_norm * float(np.linalg.norm(ref_ones, 1)) * u_64
+        )
+        assert norm_ratio < _LAPACK_C
+
+    with pytest.raises(ValueError, match=r"not both"):
+        advanced.feedback_covariate_shift_weights(
+            log_calibration_ratios=jnp.zeros((4,)),
+            log_test_ratios=jnp.zeros((2,)),
+            swapped_log_ratios=jnp.zeros((2, 5)),
+        )
+    with pytest.raises(ValueError, match=r"Provide either"):
+        advanced.feedback_covariate_shift_weights()
+    with pytest.raises(ValueError, match=r"match"):
+        advanced.feedback_covariate_shift_intervals(
+            calibration_scores=scores,
+            predictions=preds,
+            alpha=0.1,
+            swapped_log_ratios=jnp.zeros((3, 5)),
+        )
