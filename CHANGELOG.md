@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only, not the first program execution, so `avg_compilation_time_ms` and
   `max_compilation_time_ms` in `opifex.benchmarking.profiling.profiling_harness` read lower
   wherever a first run was slow.
+- **Breaking:** Moved `lsmr` from `opifex.uncertainty.linalg.lstsq` to `opifex.core.solver.lsmr` and updated `opifex.fields.pressure` and `opifex.solvers.nonlinear_least_squares` to import it from `opifex.core.solver`.
 
 ## [0.2.14] - 2026-11-21
 
