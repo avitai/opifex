@@ -5,6 +5,18 @@ one to the other after checking that they belong together. Time-stepping methods
 :func:`integrate`; every result is a :class:`Solution` whose ``status`` says how it went.
 """
 
+from opifex.core.solver.implicit import (
+    call_unary_or_binary,
+    cast_inexact_pytree,
+    dense_tangent_solve,
+    gmres_tangent_solve,
+    guard_unconverged_tangents,
+    infer_inexact_dtype,
+    loop_status,
+    lsmr_tangent_solve,
+    solve_custom_root_with_aux,
+    TangentSolverFn,
+)
 from opifex.core.solver.integrate import FINAL_STATE, integrate, Snapshots
 from opifex.core.solver.lsmr import lsmr
 from opifex.core.solver.problem import IncompatibleProblemError, Method, Problem, solve
@@ -20,8 +32,18 @@ __all__ = [
     "Snapshots",
     "Solution",
     "Status",
+    "TangentSolverFn",
+    "call_unary_or_binary",
+    "cast_inexact_pytree",
+    "dense_tangent_solve",
+    "gmres_tangent_solve",
+    "guard_unconverged_tangents",
+    "infer_inexact_dtype",
     "integrate",
     "is_successful",
+    "loop_status",
     "lsmr",
+    "lsmr_tangent_solve",
     "solve",
+    "solve_custom_root_with_aux",
 ]

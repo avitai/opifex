@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `Status.INITIAL_FAILURE` (`10`) in `opifex.core.solver.status` for violated traced solver preconditions (such as non-monotone save times `ts` under `jax.jit`).
+- Implicit-differentiation helpers (`TangentSolverFn`, `dense_tangent_solve`, `lsmr_tangent_solve`, `gmres_tangent_solve`, `solve_custom_root_with_aux`, `infer_inexact_dtype`, `cast_inexact_pytree`, and `guard_unconverged_tangents`) in `opifex.core.solver`: `dense_tangent_solve` materializes and LU-factors the Jacobian once per operator across batched right-hand sides with an `O(n^2)` alternating triangular-solve condition gate and normwise backward-error contract (returning `NaN` on every singular or ill-conditioned operator); `lsmr_tangent_solve` (Fong & Saunders 2011, with optional sliding-window or full two-pass Gram-Schmidt `reorthogonalize` shared with `lsmr` and `solve_unit_lsmr_stopping`) and `gmres_tangent_solve` (Saad & Schultz 1986) are matrix-free Krylov solvers enforcing the Paige & Saunders (1982, §6) / Higham (2002, §17.5) backward-error S1 + S3 acceptance criteria (`lsmr_tangent_solve` additionally refusing inconsistent singular systems via normal-equation criterion S2, while both return a solution in `K(A, b)` when `K(A, b)` excludes `ker(A)`), with `guard_unconverged_tangents` poisoning first- and higher-order derivatives whenever a primal root or tangent solve is refused.
+
+### Fixed
+
+- `lsmr` in `opifex.core.solver` freezes the solution iterate once Fong & Saunders' (2011, §3.5-3.6) working-precision stopping criteria S1 or S2 (`istop` 4 or 5, shared with `solve_unit_lsmr_stopping`) hold, treating `num_matvecs` as an upper iteration budget so steps past `rank(A)` preserve the minimum-norm least-squares solution instead of drifting into `ker(A)`.
 
 ### Changed
 
