@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `lsmr` in `opifex.core.solver` freezes the solution iterate once Fong & Saunders' (2011, §3.5-3.6) working-precision stopping criteria S1 or S2 (`istop` 4 or 5, shared with `solve_unit_lsmr_stopping`) hold, treating `num_matvecs` as an upper iteration budget so steps past `rank(A)` preserve the minimum-norm least-squares solution instead of drifting into `ker(A)`.
 - `ipcw_conformal_quantile` and `weighted_conformal_quantile` rescale finite weights by an exact power of two (`frexp`/`ldexp`) and evaluate `1 - decimal_fraction(alpha)` via contraction-safe exact two-product rational comparison (Tibshirani et al. 2019, Eqs. 7-8, 10; falling back to `prefix / total` only when `alpha`'s decimal fraction exceeds mantissa precision), select the exact `conformal_quantile_rank(n_active, alpha)` order statistic whenever all strictly positive calibration weights and `test_weight` are equal in `float32` and `float64`, refuse `+inf` calibration weights (`ValueError` eager / `NaN` traced) while returning `+inf` when `test_weight == +inf` (Lei & Candès 2021) or when calibration mass cannot reach `1 - alpha`, and propagate `NaN` inputs.
+- `fit_exact_gp`, `fit_heteroscedastic_exact_gp`, and `nonpositive_message` preserve input floating dtypes and delegate concrete scalar extraction to `calibrax.core.eager_scalar_float`.
 
 ### Changed
 
