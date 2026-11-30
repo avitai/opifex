@@ -142,6 +142,69 @@ def test_abstention_decision_threshold_stored_in_state() -> None:
     assert decision.threshold == pytest.approx(0.5)
 
 
+def test_abstention_decision_is_jit_and_vmap_compatible() -> None:
+    """``abstention_decision`` traces once under ``jit`` and composes under ``vmap``."""
+    from substrax.testing import TraceCounter
+
+    selective = _import_selective()
+    counter = TraceCounter()
+    jitted = jax.jit(
+        counter.wrap(lambda c: selective.abstention_decision(confidences=c, threshold=0.5))
+    )
+    c1 = jnp.array([0.1, 0.5, 0.8, 0.3], dtype=jnp.float32)
+    with counter.expect(new_traces=1):
+        d1 = jitted(c1)
+    with counter.expect(new_traces=0):
+        d2 = jitted(c1 + 0.1)
+    assert bool(jnp.array_equal(d1.accepted_mask, jnp.array([False, True, True, False])))
+    assert bool(jnp.array_equal(d1.rejected_mask, jnp.array([True, False, False, True])))
+    assert d2.accepted_mask.shape == (4,)
+
+    batch_c = jnp.stack([c1, 1.0 - c1])
+    batched = jax.vmap(lambda c: selective.abstention_decision(confidences=c, threshold=0.5))(
+        batch_c
+    )
+    assert batched.accepted_mask.shape == (2, 4)
+    assert batched.rejected_mask.shape == (2, 4)
+
+    # vmap over traced threshold, eager == jit PyTree structure, zero downstream retraces, 2-D counts
+    thresholds = jnp.array([0.2, 0.5, 0.85], dtype=jnp.float32)
+    by_thresh = jax.vmap(lambda t: selective.abstention_decision(confidences=c1, threshold=t))(
+        thresholds
+    )
+    assert by_thresh.accepted_mask.shape == (3, 4)
+    np.testing.assert_array_equal(np.asarray(by_thresh.threshold), np.asarray(thresholds))
+
+    d_eager = selective.abstention_decision(confidences=c1, threshold=jnp.float32(0.5))
+    d_jit = jax.jit(lambda c, t: selective.abstention_decision(confidences=c, threshold=t))(
+        c1, jnp.float32(0.5)
+    )
+    assert jax.tree.structure(d_eager) == jax.tree.structure(d_jit)
+    # abstention_decision performs only float comparison (conf >= thresh), boolean negation,
+    # int32 count summation, and scalar threshold copy (zero float arithmetic), so jit == eager.
+    assert all(
+        bool(jnp.array_equal(a, b))
+        for a, b in zip(jax.tree.leaves(d_eager), jax.tree.leaves(d_jit), strict=True)
+    )
+
+    consumer_counter = TraceCounter()
+    consume = jax.jit(
+        consumer_counter.wrap(lambda d: jnp.sum(d.accepted_mask.astype(jnp.float32)) + d.threshold)
+    )
+    d_all = selective.abstention_decision(confidences=jnp.ones(4, dtype=jnp.float32), threshold=0.5)
+    with consumer_counter.expect(new_traces=1):
+        _ = consume(d_eager)
+    with consumer_counter.expect(new_traces=0):
+        _ = consume(d_all)
+
+    d_2d = selective.abstention_decision(
+        confidences=jnp.ones((2, 2), dtype=jnp.float32), threshold=0.5
+    )
+    md_2d = dict(d_2d.metadata)
+    assert int(md_2d["num_accepted"]) == 4
+    assert int(md_2d["num_rejected"]) == 0
+
+
 # ---------------------------------------------------------------------------
 # Transform compatibility
 # ---------------------------------------------------------------------------
