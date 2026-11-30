@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `GroupedConformalizedQuantileRegressor` and `GroupedCQRState` in `opifex.uncertainty.conformal` for Mondrian (group-conditional) Conformalized Quantile Regression (Romano, Patterson & Candès 2019; Vovk et al. 2005), returning `(-inf, +inf)` intervals for underfilled calibration groups (`< minimum_calibration_size`) and unseen test groups.
 - `Status.INITIAL_FAILURE` (`10`) in `opifex.core.solver.status` for violated traced solver preconditions (such as non-monotone save times `ts` under `jax.jit`).
 - The adjoint choice of diffrax and optimistix in `opifex.core.solver`: `RecursiveCheckpointAdjoint`
   (`checkpoints`), `DirectAdjoint`, `ForwardMode` and `ImplicitAdjoint` (`linear_solver`). Each

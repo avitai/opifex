@@ -22,12 +22,14 @@ Tests pin:
 from __future__ import annotations
 
 import dataclasses as dc
+import math
 import warnings
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy import stats
 
 
 def _import_conformal():
@@ -303,6 +305,8 @@ def test_public_conformal_surface_includes_regression_components() -> None:
         "SplitConformalState",
         "ConformalizedQuantileRegressor",
         "CQRState",
+        "GroupedConformalizedQuantileRegressor",
+        "GroupedCQRState",
         "GroupedSplitConformalRegressor",
         "GroupedSplitConformalState",
     }
@@ -559,3 +563,258 @@ def test_the_calibrated_groups_travel_on_the_interval() -> None:
     assert metadata["calibrated_groups"] == (0, 1)
     assert UNCALIBRATED_GROUP not in metadata["calibrated_groups"]
     assert tuple(state.group_ids.tolist()) == metadata["calibrated_groups"]
+
+
+# ---------------------------------------------------------------------------
+# Mondrian (group-conditional) Conformalized Quantile Regression (GroupedCQR)
+# ---------------------------------------------------------------------------
+
+
+def test_grouped_cqr_recovers_per_group_coverage_and_adapts_widths() -> None:
+    """GroupedCQR calibrates under-covered quantile bands separately per group."""
+    regression = _import_regression_module()
+    rng = np.random.default_rng(19)
+    n_per_group = 512
+    # Group 0: tight noise (sigma=0.4); Group 1: wide noise (sigma=2.5)
+    y0_cal = 0.4 * rng.standard_normal(n_per_group)
+    y1_cal = 2.5 * rng.standard_normal(n_per_group)
+    y_cal = jnp.asarray(np.concatenate([y0_cal, y1_cal]), dtype=jnp.float32)
+    groups_cal = jnp.asarray(
+        np.concatenate([np.zeros(n_per_group), np.ones(n_per_group)]).astype(np.int32)
+    )
+    # Intentionally narrow raw bands [-0.2, +0.2] everywhere
+    lo_cal = jnp.full_like(y_cal, -0.2)
+    hi_cal = jnp.full_like(y_cal, 0.2)
+
+    gcqr = regression.GroupedConformalizedQuantileRegressor(alpha=0.1)
+    state = gcqr.fit(
+        lower_predictions=lo_cal,
+        upper_predictions=hi_cal,
+        targets=y_cal,
+        groups=groups_cal,
+    )
+    fitted = gcqr.with_state(state)
+
+    y0_test = 0.4 * rng.standard_normal(n_per_group)
+    y1_test = 2.5 * rng.standard_normal(n_per_group)
+    y_test = jnp.asarray(np.concatenate([y0_test, y1_test]), dtype=jnp.float32)
+    interval = fitted.predict(
+        lower_predictions=lo_cal,
+        upper_predictions=hi_cal,
+        groups=groups_cal,
+    )
+    assert interval.method == "grouped_cqr"
+    covered = (y_test >= interval.lower) & (y_test <= interval.upper)
+    cov_g0 = float(jnp.mean(covered[:n_per_group].astype(jnp.float32)))
+    cov_g1 = float(jnp.mean(covered[n_per_group:].astype(jnp.float32)))
+    # Split conformal conditional coverage C ~ Beta(k, n_cal + 1 - k) with k = ceil(513 * 0.9)
+    # = 462 (Vovk 2012): marginal mean mu = k / (n_cal + 1) and exact variance over n_test=512
+    # test points Var(hat_c) = mu*(1-mu)/n_test + (n_test - 1)/n_test * mu*(1-mu)/(n_cal + 2).
+    # A 3.5 * SE band has two-sided normal false-failure probability 2 * Phi(-3.5) = 4.65e-4.
+    k_rank = math.ceil((n_per_group + 1) * 0.9)
+    mu_cov = k_rank / (n_per_group + 1)
+    var_cov = (mu_cov * (1.0 - mu_cov) / n_per_group) + ((n_per_group - 1) / n_per_group) * (
+        mu_cov * (1.0 - mu_cov) / (n_per_group + 2)
+    )
+    se_cov = math.sqrt(var_cov)
+    assert abs(cov_g0 - mu_cov) <= 3.5 * se_cov
+    assert abs(cov_g1 - mu_cov) <= 3.5 * se_cov
+
+    widths = interval.upper - interval.lower
+    # Base bounds lo_cal = -0.2 and hi_cal = +0.2 (:589-590) are fixed deterministic
+    # constants, so base-model estimation variance is identically zero. Because the exact
+    # finite-sample rank probability is p_n = k / (n + 1) = 462 / 513 = 0.900585... and
+    # 2 * z_p * sigma_g in {1.32, 8.24} > 0.4, calibrated group width W_g = 0.4 + 2 * q_hat_g
+    # equals 2 * Q_{p_n}(|Y_g|), centered at 2 * sigma_g * Phi^{-1}((1 + p_n) / 2) with
+    # Bahadur (1966) / Serfling (1980, §2.3.3) half-normal order-statistic delta-method SE
+    # sigma_g * sqrt(p_n * (1 - p_n) / n_per_group) / phi(z_p) (3.5 * SE -> 2*Phi(-3.5) = 4.65e-4).
+    z_pn = float(stats.norm.ppf((1.0 + mu_cov) / 2.0))
+    phi_z = float(stats.norm.pdf(z_pn))
+    for grp_slice, sigma_g in ((slice(0, n_per_group), 0.4), (slice(n_per_group, None), 2.5)):
+        w_pop = 2.0 * sigma_g * z_pn
+        se_width = sigma_g * math.sqrt(mu_cov * (1.0 - mu_cov) / n_per_group) / phi_z
+        assert abs(float(jnp.mean(widths[grp_slice])) - w_pop) <= 3.5 * se_width
+
+
+def test_grouped_cqr_underfilled_unseen_and_validation_contracts() -> None:
+    """Underfilled and unseen groups receive ``(-inf, +inf)``; invalid inputs raise."""
+    regression = _import_regression_module()
+    rng = np.random.default_rng(23)
+    y_cal = jnp.asarray(rng.standard_normal(40), dtype=jnp.float32)
+    lo_cal = y_cal - 0.1
+    hi_cal = y_cal + 0.1
+    # Group 0 has 37 samples (>= 9), Group 2 has 3 samples (< 9 for alpha=0.1)
+    groups_cal = jnp.asarray(np.concatenate([np.zeros(37), np.full(3, 2)]).astype(np.int32))
+
+    gcqr = regression.GroupedConformalizedQuantileRegressor(alpha=0.1)
+    with pytest.raises(RuntimeError, match=r"(?i)(fit|calibrate)"):
+        gcqr.predict(
+            lower_predictions=jnp.zeros((2,)),
+            upper_predictions=jnp.ones((2,)),
+            groups=jnp.zeros((2,), dtype=jnp.int32),
+        )
+
+    with pytest.warns(UserWarning, match=r"1 of 2 groups hold fewer: 2 \(n=3\)"):
+        state = gcqr.fit(
+            lower_predictions=lo_cal,
+            upper_predictions=hi_cal,
+            targets=y_cal,
+            groups=groups_cal,
+        )
+    fitted = gcqr.with_state(state)
+    # Test batch: calibrated group 0, underfilled group 2, unseen group 9
+    test_groups = jnp.asarray([0, 2, 9], dtype=jnp.int32)
+    test_lo = jnp.array([1.0, 2.0, 3.0], dtype=jnp.float32)
+    test_hi = jnp.array([1.5, 2.5, 3.5], dtype=jnp.float32)
+    iv = fitted.predict(
+        lower_predictions=test_lo,
+        upper_predictions=test_hi,
+        groups=test_groups,
+    )
+    assert bool(jnp.isfinite(iv.lower[0]) and jnp.isfinite(iv.upper[0]))
+    assert bool(jnp.isneginf(iv.lower[1]) and jnp.isposinf(iv.upper[1]))
+    assert bool(jnp.isneginf(iv.lower[2]) and jnp.isposinf(iv.upper[2]))
+
+    with pytest.raises(ValueError, match=r"alpha"):
+        regression.GroupedConformalizedQuantileRegressor(alpha=0.0).fit(
+            lower_predictions=lo_cal,
+            upper_predictions=hi_cal,
+            targets=y_cal,
+            groups=groups_cal,
+        )
+    with pytest.raises(TypeError, match="static_argnames"):
+        jax.jit(
+            lambda a: regression.GroupedConformalizedQuantileRegressor(alpha=a).fit(  # type: ignore[arg-type]
+                lower_predictions=lo_cal,
+                upper_predictions=hi_cal,
+                targets=y_cal,
+                groups=groups_cal,
+            )
+        )(jnp.float32(0.1))
+    with pytest.raises(ValueError, match=r"shape"):
+        gcqr.fit(
+            lower_predictions=lo_cal[:10],
+            upper_predictions=hi_cal,
+            targets=y_cal,
+            groups=groups_cal,
+        )
+    with pytest.raises(ValueError, match=r"shape"):
+        fitted.predict(
+            lower_predictions=test_lo[:2],
+            upper_predictions=test_hi,
+            groups=test_groups,
+        )
+
+
+def test_grouped_cqr_jit_vmap_grad_and_float64() -> None:
+    """GroupedCQR ``predict`` compiles in one trace and preserves ``grad`` and ``float64``."""
+    from substrax.testing import TraceCounter
+
+    regression = _import_regression_module()
+    rng = np.random.default_rng(31)
+    y_cal = jnp.asarray(rng.standard_normal(40), dtype=jnp.float32)
+    groups_cal = jnp.asarray((np.arange(40) % 2).astype(np.int32))
+    gcqr = regression.GroupedConformalizedQuantileRegressor(alpha=0.1)
+    state = gcqr.fit(
+        lower_predictions=y_cal - 0.2,
+        upper_predictions=y_cal + 0.2,
+        targets=y_cal,
+        groups=groups_cal,
+    )
+    fitted = gcqr.with_state(state)
+
+    counter = TraceCounter()
+    jitted = jax.jit(
+        counter.wrap(
+            lambda lo, hi, g: fitted.predict(lower_predictions=lo, upper_predictions=hi, groups=g)
+        )
+    )
+    lo = jnp.array([-1.0, 0.0, 1.0], dtype=jnp.float32)
+    hi = jnp.array([-0.5, 0.5, 1.5], dtype=jnp.float32)
+    g = jnp.array([0, 1, 0], dtype=jnp.int32)
+    with counter.expect(new_traces=1):
+        iv1 = jitted(lo, hi, g)
+    with counter.expect(new_traces=0):
+        _ = jitted(lo + 0.2, hi + 0.2, g)
+    assert iv1.lower.shape == (3,)
+
+    batched = jax.vmap(
+        lambda lo_b, hi_b: fitted.predict(lower_predictions=lo_b, upper_predictions=hi_b, groups=g)
+    )(jnp.stack([lo, lo + 1.0]), jnp.stack([hi, hi + 1.0]))
+    assert batched.lower.shape == (2, 3)
+
+    grad_lo, grad_hi = jax.grad(
+        lambda lo_x, hi_x: jnp.sum(
+            fitted.predict(lower_predictions=lo_x, upper_predictions=hi_x, groups=g).upper
+            - fitted.predict(lower_predictions=lo_x, upper_predictions=hi_x, groups=g).lower
+        ),
+        argnums=(0, 1),
+    )(lo, hi)
+    np.testing.assert_array_equal(np.asarray(grad_lo), -np.ones_like(np.asarray(lo)))
+    np.testing.assert_array_equal(np.asarray(grad_hi), np.ones_like(np.asarray(hi)))
+
+    with jax.enable_x64(True):
+        y64 = jnp.linspace(-1.0, 1.0, 24, dtype=jnp.float64)
+        g64 = jnp.asarray((np.arange(24) % 2).astype(np.int32))
+        s64 = gcqr.fit(
+            lower_predictions=y64 - 0.1,
+            upper_predictions=y64 + 0.1,
+            targets=y64,
+            groups=g64,
+        )
+        assert s64.quantiles.dtype == jnp.float64
+        iv64 = gcqr.with_state(s64).predict(
+            lower_predictions=jnp.zeros((3,), dtype=jnp.float64),
+            upper_predictions=jnp.ones((3,), dtype=jnp.float64),
+            groups=jnp.array([0, 1, 99], dtype=jnp.int32),
+        )
+        assert iv64.lower.dtype == jnp.float64
+        assert iv64.upper.dtype == jnp.float64
+
+
+def test_rational_alpha_boundary_and_integer_group_dtype_contracts() -> None:
+    """Exact Fraction(alpha) aligns minimum_calibration_size with conformal_quantile,
+    and non-integer group dtypes are rejected."""
+    import math
+
+    conformal = _import_conformal()
+    regression = _import_regression_module()
+
+    # IEEE-754 alpha = 1/49: 49 * alpha < 1 so min_size == 49, and n == 48 must emit +inf
+    alpha_49 = 1.0 / 49.0
+    assert conformal.minimum_calibration_size(alpha=alpha_49) == 49
+    assert bool(
+        jnp.isposinf(conformal.conformal_quantile(scores=jnp.arange(1.0, 49.0), alpha=alpha_49))
+    )
+    assert float(conformal.conformal_quantile(scores=jnp.arange(1.0, 50.0), alpha=alpha_49)) == 49.0
+
+    # alpha = nextafter(0.1, 0.0) < 1/10 -> n == 9 cannot attain 1 - alpha -> +inf
+    alpha_sub = math.nextafter(0.1, 0.0)
+    assert conformal.minimum_calibration_size(alpha=alpha_sub) == 10
+    assert bool(
+        jnp.isposinf(conformal.conformal_quantile(scores=jnp.arange(1.0, 10.0), alpha=alpha_sub))
+    )
+
+    with pytest.warns(UserWarning, match=r"needs at least 49"):
+        st_48 = regression.GroupedConformalizedQuantileRegressor(alpha=alpha_49).fit(
+            lower_predictions=jnp.zeros(48),
+            upper_predictions=jnp.ones(48),
+            targets=jnp.arange(48.0),
+            groups=jnp.zeros(48, dtype=jnp.int32),
+        )
+    assert bool(jnp.isposinf(st_48.quantiles[0]))
+
+    float_groups = jnp.array([0.1] * 10 + [0.9] * 10, dtype=jnp.float32)
+    with pytest.raises(ValueError, match="integer dtype"):
+        regression.GroupedSplitConformalRegressor(alpha=0.1).fit(
+            predictions=jnp.zeros(20),
+            targets=jnp.ones(20),
+            groups=float_groups,
+        )
+    with pytest.raises(ValueError, match="integer dtype"):
+        regression.GroupedConformalizedQuantileRegressor(alpha=0.1).fit(
+            lower_predictions=jnp.zeros(20),
+            upper_predictions=jnp.ones(20),
+            targets=jnp.ones(20),
+            groups=float_groups,
+        )

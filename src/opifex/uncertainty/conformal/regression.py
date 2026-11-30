@@ -168,6 +168,96 @@ class ConformalizedQuantileRegressor:
 # ---------------------------------------------------------------------------
 
 
+def _warn_underfilled_groups(
+    underfilled: list[tuple[int, int]],
+    *,
+    num_groups: int,
+    alpha: float,
+    required: int,
+) -> None:
+    """Emit a ``UserWarning`` naming calibration groups smaller than ``required``."""
+    if not underfilled:
+        return
+    shown = ", ".join(f"{gid} (n={size})" for gid, size in underfilled[:10])
+    if len(underfilled) > 10:
+        shown += f", ... and {len(underfilled) - 10} more"
+    warnings.warn(
+        f"alpha={alpha} needs at least {required} calibration scores per "
+        f"group; {len(underfilled)} of {num_groups} groups hold "
+        f"fewer: {shown}. Their quantile is +inf (unbounded interval). Merge "
+        f"groups, raise alpha, or calibrate more points in them.",
+        UserWarning,
+        stacklevel=4,
+    )
+
+
+def _fit_per_group_quantiles(
+    *,
+    scores: jax.Array,
+    groups: jax.Array,
+    alpha: float,
+    method: str,
+    score_type: str,
+) -> tuple[jax.Array, jax.Array, MetadataItems]:
+    """Compute per-group conformal quantiles and emit underfilled-group warnings.
+
+    Args:
+        scores: 1-D nonconformity scores of shape ``(n,)``.
+        groups: 1-D integer group identifiers of shape ``(n,)``.
+        alpha: Miscoverage level in ``(0, 1)``.
+        method: Method identifier stored in returned metadata.
+        score_type: Score identifier stored in returned metadata.
+
+    Returns:
+        Tuple ``(quantiles, unique_groups, metadata)``.
+
+    Raises:
+        ValueError: When ``alpha`` lies outside ``(0, 1)`` or ``scores`` and
+            ``groups`` shapes are empty or mismatched.
+    """
+    required = minimum_calibration_size(alpha=alpha)
+    if not jnp.issubdtype(groups.dtype, jnp.integer):
+        raise ValueError(f"groups must have an integer dtype; got {groups.dtype}.")
+    if scores.ndim != 1 or scores.shape != groups.shape or scores.shape[0] < 1:
+        raise ValueError(
+            "Calibration scores and groups must be non-empty 1-D arrays of matching shape; "
+            f"got {scores.shape} and {groups.shape}."
+        )
+    score_dtype = jnp.result_type(scores, jnp.float32)
+    scores_f = jnp.asarray(scores, dtype=score_dtype)
+    unique_groups = jnp.unique(groups)
+    group_id_tuple = tuple(int(gid) for gid in unique_groups.tolist())
+    quantiles_list: list[jax.Array] = []
+    underfilled: list[tuple[int, int]] = []
+    for gid in group_id_tuple:
+        group_scores = scores_f[groups == gid]
+        if group_scores.shape[0] < required:
+            underfilled.append((gid, int(group_scores.shape[0])))
+        quantile_value = conformal_quantile(scores=group_scores, alpha=alpha).astype(score_dtype)
+        quantiles_list.append(quantile_value)
+    quantiles = jnp.stack(quantiles_list)
+    _warn_underfilled_groups(
+        underfilled,
+        num_groups=len(group_id_tuple),
+        alpha=alpha,
+        required=required,
+    )
+    metadata: MetadataItems = (
+        ("method", method),
+        ("score_type", score_type),
+        ("alpha", float(alpha)),
+        ("calibration_size", int(scores_f.shape[0])),
+        ("num_groups", len(group_id_tuple)),
+        ("min_group_size", required),
+        ("underfilled_groups", tuple(underfilled)),
+        # Travels on every PredictionInterval predict returns, so a caller holding only
+        # the interval can see which groups were calibrated. num_groups alone cannot
+        # distinguish a sample whose group was absent from one that was calibrated.
+        ("calibrated_groups", group_id_tuple),
+    )
+    return quantiles, unique_groups, metadata
+
+
 @struct.dataclass(slots=True, kw_only=True)
 class GroupedSplitConformalState:
     """Per-group quantile thresholds keyed by integer group ID."""
@@ -210,44 +300,22 @@ class GroupedSplitConformalRegressor:
         which is the honest statement that this group's level is unattainable —
         and are named in a :class:`UserWarning` and in
         ``metadata['underfilled_groups']``.
+
+        Args:
+            predictions: Calibration point predictions of shape ``(n,)``.
+            targets: Calibration targets of shape ``(n,)``.
+            groups: Calibration integer group IDs of shape ``(n,)``.
+
+        Returns:
+            Fitted :class:`GroupedSplitConformalState`.
         """
         scores = absolute_residual_score(predictions=predictions, targets=targets)
-        unique_groups = jnp.unique(groups)
-        required = minimum_calibration_size(alpha=self.alpha)
-        quantiles_list = []
-        underfilled: list[tuple[int, int]] = []
-        for gid in unique_groups.tolist():
-            mask = groups == gid
-            group_scores = scores[mask]
-            if group_scores.shape[0] < required:
-                underfilled.append((int(gid), int(group_scores.shape[0])))
-            quantile_value = conformal_quantile(scores=group_scores, alpha=self.alpha)
-            quantiles_list.append(quantile_value)
-        quantiles = jnp.stack(quantiles_list)
-        if underfilled:
-            shown = ", ".join(f"{gid} (n={size})" for gid, size in underfilled[:10])
-            if len(underfilled) > 10:
-                shown += f", ... and {len(underfilled) - 10} more"
-            warnings.warn(
-                f"alpha={self.alpha} needs at least {required} calibration scores per "
-                f"group; {len(underfilled)} of {int(unique_groups.shape[0])} groups hold "
-                f"fewer: {shown}. Their quantile is +inf (unbounded interval). Merge "
-                f"groups, raise alpha, or calibrate more points in them.",
-                UserWarning,
-                stacklevel=2,
-            )
-        metadata: MetadataItems = (
-            ("method", "grouped_split_conformal"),
-            ("score_type", "absolute_residual"),
-            ("alpha", float(self.alpha)),
-            ("calibration_size", int(predictions.shape[0])),
-            ("num_groups", int(unique_groups.shape[0])),
-            ("min_group_size", required),
-            ("underfilled_groups", tuple(underfilled)),
-            # Travels on every PredictionInterval predict returns, so a caller holding only
-            # the interval can see which groups were calibrated. num_groups alone cannot
-            # distinguish a sample whose group was absent from one that was calibrated.
-            ("calibrated_groups", tuple(int(gid) for gid in unique_groups.tolist())),
+        quantiles, unique_groups, metadata = _fit_per_group_quantiles(
+            scores=scores,
+            groups=groups,
+            alpha=self.alpha,
+            method="grouped_split_conformal",
+            score_type="absolute_residual",
         )
         return GroupedSplitConformalState(
             quantiles=quantiles,
@@ -261,18 +329,164 @@ class GroupedSplitConformalRegressor:
 
         A sample whose group was not calibrated gets an unbounded interval rather than a
         zero-width one; ``metadata['calibrated_groups']`` names the groups that were.
+
+        Args:
+            predictions: Test point predictions of shape ``(m,)``.
+            groups: Test integer group IDs of shape ``(m,)``.
+
+        Returns:
+            Group-conditional :class:`PredictionInterval`.
+
+        Raises:
+            ValueError: When ``groups`` does not have an integer dtype or shapes mismatch.
         """
         state = require_fitted_state(self._state, surface="GroupedSplitConformalRegressor.predict")
+        if not jnp.issubdtype(groups.dtype, jnp.integer):
+            raise ValueError(f"groups must have an integer dtype; got {groups.dtype}.")
+        if predictions.ndim != 1 or predictions.shape != groups.shape:
+            raise ValueError(
+                "predictions and groups must be 1-D arrays of matching shape; "
+                f"got {predictions.shape} and {groups.shape}."
+            )
+        dtype = jnp.result_type(predictions, state.quantiles, jnp.float32)
+        preds = jnp.asarray(predictions, dtype=dtype)
         per_sample_quantile = _lookup_per_group_quantile(
             groups=groups,
             group_ids=state.group_ids,
-            quantiles=state.quantiles,
+            quantiles=state.quantiles.astype(dtype),
         )
         return PredictionInterval(
-            lower=predictions - per_sample_quantile,
-            upper=predictions + per_sample_quantile,
+            lower=preds - per_sample_quantile,
+            upper=preds + per_sample_quantile,
             coverage=1.0 - state.alpha,
             method="grouped_split_conformal",
+            metadata=state.metadata,
+        )
+
+
+@struct.dataclass(slots=True, kw_only=True)
+class GroupedCQRState:
+    """Per-group CQR quantile adjustments keyed by integer group ID."""
+
+    quantiles: jax.Array  # shape (num_groups,)
+    group_ids: jax.Array  # shape (num_groups,) — sorted unique IDs
+    alpha: float = struct.field(pytree_node=False)
+    metadata: MetadataItems = struct.field(pytree_node=False, default=())
+
+
+@dc.dataclass(frozen=True, slots=True, kw_only=True)
+class GroupedConformalizedQuantileRegressor:
+    """Mondrian (group-conditional) Conformalized Quantile Regressor.
+
+    Combines CQR conformity scores ``max(lo - y, y - hi)`` (Romano, Patterson &
+    Candès 2019, NeurIPS) with Mondrian per-group calibration (Vovk et al. 2005).
+    Groups with fewer than
+    :func:`~opifex.uncertainty.conformal.scores.minimum_calibration_size`
+    calibration points emit a :class:`UserWarning` and receive ``+inf`` quantile
+    adjustments; unseen groups at test time likewise yield ``(-inf, +inf)``.
+    """
+
+    alpha: float
+    _state: GroupedCQRState | None = dc.field(default=None)
+
+    def with_state(self, state: GroupedCQRState) -> GroupedConformalizedQuantileRegressor:
+        """Return a fresh regressor carrying ``state`` (immutable update)."""
+        return dc.replace(self, _state=state)
+
+    def fit(
+        self,
+        *,
+        lower_predictions: jax.Array,
+        upper_predictions: jax.Array,
+        targets: jax.Array,
+        groups: jax.Array,
+    ) -> GroupedCQRState:
+        """Fit per-group CQR adjustments from calibration quantile bounds and targets.
+
+        Args:
+            lower_predictions: Calibration lower-quantile predictions of shape ``(n,)``.
+            upper_predictions: Calibration upper-quantile predictions of shape ``(n,)``.
+            targets: Calibration ground-truth targets of shape ``(n,)``.
+            groups: Calibration integer group IDs of shape ``(n,)``.
+
+        Returns:
+            Fitted :class:`GroupedCQRState`.
+
+        Raises:
+            ValueError: When calibration array shapes mismatch.
+        """
+        if (
+            lower_predictions.shape != upper_predictions.shape
+            or lower_predictions.shape != targets.shape
+        ):
+            raise ValueError(
+                "lower_predictions, upper_predictions, and targets must share shape; "
+                f"got {lower_predictions.shape}, {upper_predictions.shape}, {targets.shape}."
+            )
+        scores = cqr_score(lower=lower_predictions, upper=upper_predictions, targets=targets)
+        quantiles, unique_groups, metadata = _fit_per_group_quantiles(
+            scores=scores,
+            groups=groups,
+            alpha=self.alpha,
+            method="grouped_cqr",
+            score_type="cqr",
+        )
+        return GroupedCQRState(
+            quantiles=quantiles,
+            group_ids=unique_groups,
+            alpha=self.alpha,
+            metadata=metadata,
+        )
+
+    def predict(
+        self,
+        *,
+        lower_predictions: jax.Array,
+        upper_predictions: jax.Array,
+        groups: jax.Array,
+    ) -> PredictionInterval:
+        """Return group-calibrated ``[lo - q_g, hi + q_g]`` intervals.
+
+        Args:
+            lower_predictions: Test lower-quantile predictions of shape ``(m,)``.
+            upper_predictions: Test upper-quantile predictions of shape ``(m,)``.
+            groups: Test integer group IDs of shape ``(m,)``.
+
+        Returns:
+            Group-conditional :class:`PredictionInterval` with ``method="grouped_cqr"``.
+
+        Raises:
+            ValueError: When ``groups`` does not have an integer dtype or
+                ``lower_predictions``, ``upper_predictions``, and ``groups`` shapes mismatch.
+        """
+        state = require_fitted_state(
+            self._state, surface="GroupedConformalizedQuantileRegressor.predict"
+        )
+        if not jnp.issubdtype(groups.dtype, jnp.integer):
+            raise ValueError(f"groups must have an integer dtype; got {groups.dtype}.")
+        if (
+            lower_predictions.ndim != 1
+            or lower_predictions.shape != upper_predictions.shape
+            or lower_predictions.shape != groups.shape
+        ):
+            raise ValueError(
+                "lower_predictions, upper_predictions, and groups must be 1-D arrays of "
+                f"matching shape; got {lower_predictions.shape}, "
+                f"{upper_predictions.shape}, {groups.shape}."
+            )
+        dtype = jnp.result_type(lower_predictions, upper_predictions, state.quantiles, jnp.float32)
+        lo = jnp.asarray(lower_predictions, dtype=dtype)
+        hi = jnp.asarray(upper_predictions, dtype=dtype)
+        per_sample_quantile = _lookup_per_group_quantile(
+            groups=groups,
+            group_ids=state.group_ids,
+            quantiles=state.quantiles.astype(dtype),
+        )
+        return PredictionInterval(
+            lower=lo - per_sample_quantile,
+            upper=hi + per_sample_quantile,
+            coverage=1.0 - state.alpha,
+            method="grouped_cqr",
             metadata=state.metadata,
         )
 
@@ -296,22 +510,20 @@ def _lookup_per_group_quantile(
 
     Unlike that function, whose ``n`` and ``alpha`` are static so its branch resolves at
     trace time, this condition is per sample and data-dependent; ``jnp.where`` keeps the
-    gather jit- and vmap-compatible.
-
-    The two reference implementations of group-conditional (Mondrian) conformal split on
-    this condition, and neither path is fully available here. MAPIE 0.9's
-    ``MondrianCP.predict`` refused it eagerly -- ``_check_partition_predict`` rejects "at
-    least one new group in the prediction" -- which a traced function cannot do, and that
-    class was removed in MAPIE 1.0. crepes returns exactly the zero-width interval described
-    above; it is open as ``henrikbostrom/crepes#54``, whose reporter proposes warning and
-    falling back to ``[-inf, inf]`` to match that package's own too-small-bin behaviour. The
-    unbounded interval is where both of those point, and it is what this repository already
-    does for the neighbouring condition.
+    gather jit- and vmap-compatible. Under group-conditional (Mondrian) split conformal
+    prediction (Vovk, Gammerman & Shafer 2005; Romano, Patterson & Candès 2019), eager host
+    rejection of unseen test groups is incompatible with traced execution, whereas returning
+    a zero-width interval would claim nominal ``1 - alpha`` coverage without calibration
+    support; returning ``+inf`` preserves valid marginal and group-conditional coverage.
     """
     # (n_samples, n_groups) one-hot match.
     matches = groups[:, None] == group_ids[None, :]
     gathered = jnp.sum(matches * quantiles[None, :], axis=-1)
-    return jnp.where(jnp.any(matches, axis=-1), gathered, jnp.inf)
+    return jnp.where(
+        jnp.any(matches, axis=-1),
+        gathered,
+        jnp.asarray(jnp.inf, dtype=quantiles.dtype),
+    )
 
 
 # ---------------------------------------------------------------------------
