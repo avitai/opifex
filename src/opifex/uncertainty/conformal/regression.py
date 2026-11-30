@@ -29,7 +29,7 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
-import numpy as np
+from calibrax.metrics.functional import reverse_kaplan_meier
 from flax import struct
 
 from opifex.uncertainty.conformal.scores import (
@@ -323,29 +323,25 @@ _VALID_CENSORED_SCORE_TYPES: frozenset[str] = frozenset(
 )
 
 
-def _kaplan_meier_left_continuous_survival(
-    observed_times: np.ndarray,
-    censoring_events: np.ndarray,
-    eval_times: np.ndarray,
-) -> np.ndarray:
-    """Estimate left-continuous censoring survival ``P(C >= t)`` via Kaplan-Meier."""
-    cens_times = observed_times[censoring_events]
-    if cens_times.size == 0:
-        return np.ones_like(eval_times, dtype=np.float64)
-
-    unique_u = np.unique(cens_times)
-    # Risk set R(u_k) = #{j : T_tilde_j >= u_k}; censoring drops d_C(u_k) at u_k.
-    at_risk = np.sum(observed_times[:, None] >= unique_u[None, :], axis=0).astype(np.float64)
-    drops = np.sum(
-        (observed_times[:, None] == unique_u[None, :]) & censoring_events[:, None],
-        axis=0,
-    ).astype(np.float64)
-    step_factors = np.where(at_risk > 0.0, np.maximum(1.0 - drops / at_risk, 0.0), 1.0)
-    log_factors = np.log(np.maximum(step_factors, np.finfo(np.float64).tiny))
-    cum_log = np.concatenate([[0.0], np.cumsum(log_factors)])
-    # Left-continuous product over u_k < t corresponds to searchsorted(..., side="left").
-    idx = np.searchsorted(unique_u, eval_times, side="left")
-    return np.exp(cum_log[idx])
+def _validate_survival_probabilities(
+    censoring_survival: jax.Array,
+    *,
+    expected_shape: tuple[int, ...],
+) -> None:
+    """Validate 0-D or matching 1-D censoring survival shape and concrete ``(0, 1]`` bounds."""
+    if censoring_survival.ndim not in (0, 1) or (
+        censoring_survival.ndim == 1 and censoring_survival.shape != expected_shape
+    ):
+        raise ValueError(
+            f"censoring_survival must be scalar or 1-D of shape {expected_shape}; "
+            f"got shape {censoring_survival.shape}."
+        )
+    try:
+        in_bounds = bool(jnp.all((censoring_survival > 0.0) & (censoring_survival <= 1.0)))
+    except jax.errors.TracerBoolConversionError:
+        in_bounds = True
+    if not in_bounds:
+        raise ValueError("censoring_survival probabilities must lie in (0, 1].")
 
 
 def _validate_censored_hyperparams(
@@ -355,8 +351,7 @@ def _validate_censored_hyperparams(
     score_type: str,
 ) -> None:
     """Validate scalar hyperparameters for censored conformal calibration."""
-    if not 0.0 < alpha < 1.0:
-        raise ValueError(f"alpha must lie in (0, 1); got {alpha!r}.")
+    minimum_calibration_size(alpha=alpha)
     if positivity_floor <= 0.0:
         raise ValueError(f"positivity_floor must be strictly positive; got {positivity_floor!r}.")
     if score_type not in _VALID_CENSORED_SCORE_TYPES:
@@ -366,23 +361,37 @@ def _validate_censored_hyperparams(
         )
 
 
-def _validate_censored_fit_inputs(
+def _validate_optional_1d_match(
+    arr: jax.Array | None,
     *,
-    alpha: float,
-    positivity_floor: float,
-    score_type: str,
+    name: str,
+    expected_shape: tuple[int, ...],
+) -> None:
+    """Validate an optional 1-D array against ``expected_shape``."""
+    if arr is not None and arr.shape != expected_shape:
+        raise ValueError(
+            f"{name} must be a 1-D array matching shape {expected_shape}; got shape {arr.shape}."
+        )
+
+
+def _validate_censored_fit_inputs(
+    regressor: CensoredSplitConformalRegressor,
+    *,
     predictions: jax.Array,
     observed_targets: jax.Array,
     censoring_times: jax.Array | None,
     event_indicators: jax.Array | None,
+    censoring_survival: jax.Array | None,
     scales: jax.Array | None,
 ) -> None:
     """Validate configuration and calibration array shapes for censored conformal fit."""
     _validate_censored_hyperparams(
-        alpha=alpha, positivity_floor=positivity_floor, score_type=score_type
+        alpha=regressor.alpha,
+        positivity_floor=regressor.positivity_floor,
+        score_type=regressor.score_type,
     )
-    if predictions.ndim != 1 or observed_targets.ndim != 1:
-        raise ValueError("predictions and observed_targets must be 1-D calibration arrays.")
+    if predictions.ndim != 1 or observed_targets.ndim != 1 or predictions.shape[0] < 1:
+        raise ValueError("predictions and observed_targets must be non-empty 1-D arrays.")
     if predictions.shape != observed_targets.shape:
         raise ValueError(
             f"predictions shape {predictions.shape} must match observed_targets shape "
@@ -393,7 +402,16 @@ def _validate_censored_fit_inputs(
             "Supply either censoring_times (Type-I / known censoring thresholds) or "
             "event_indicators (general right-censored)."
         )
-    if score_type == "scaled_signed_residual" and scales is None:
+    _validate_optional_1d_match(
+        censoring_times, name="censoring_times", expected_shape=predictions.shape
+    )
+    _validate_optional_1d_match(
+        event_indicators, name="event_indicators", expected_shape=predictions.shape
+    )
+    _validate_optional_1d_match(scales, name="scales", expected_shape=predictions.shape)
+    if censoring_survival is not None:
+        _validate_survival_probabilities(censoring_survival, expected_shape=predictions.shape)
+    if regressor.score_type == "scaled_signed_residual" and scales is None:
         raise ValueError("scales is required when score_type='scaled_signed_residual'.")
 
 
@@ -427,14 +445,27 @@ def _compute_censored_weights(
     active = events_bool | (observed_targets >= c0)
     if censoring_survival is not None:
         surv = jnp.maximum(jnp.asarray(censoring_survival, dtype=dtype), positivity_floor)
+        default_test_surv = 1.0
     else:
-        obs_np = np.asarray(observed_targets, dtype=np.float64)
-        cens_events_np = ~np.asarray(events_bool, dtype=np.bool_)
-        trunc_np = np.minimum(obs_np, c0)
-        km_surv = _kaplan_meier_left_continuous_survival(obs_np, cens_events_np, trunc_np)
+        trunc_targets = jnp.minimum(observed_targets, jnp.asarray(c0, dtype=observed_targets.dtype))
+        km_surv = reverse_kaplan_meier(
+            observed_targets,
+            events_bool,
+            eval_times=trunc_targets,
+            left_continuous=True,
+        )
         surv = jnp.maximum(jnp.asarray(km_surv, dtype=dtype), positivity_floor)
+        km_c0 = float(
+            reverse_kaplan_meier(
+                observed_targets,
+                events_bool,
+                eval_times=jnp.asarray([c0], dtype=dtype),
+                left_continuous=True,
+            )[0]
+        )
+        default_test_surv = max(km_c0, positivity_floor)
     weights = jnp.where(active, 1.0 / surv, 0.0)
-    return active, weights, 1.0
+    return active, weights, default_test_surv
 
 
 @partial(jax.jit, static_argnames=("config",))
@@ -495,6 +526,7 @@ class CensoredConformalState:
     score_type: str = struct.field(pytree_node=False, default="signed_residual")
     doubly_robust: bool = struct.field(pytree_node=False, default=False)
     underfilled: bool = struct.field(pytree_node=False, default=False)
+    requires_test_censoring_survival: bool = struct.field(pytree_node=False, default=False)
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
@@ -503,11 +535,16 @@ class CensoredSplitConformalRegressor:
     """Right-censored IPCW and doubly-robust split-conformal lower-bound regressor.
 
     Implements censoring-cutoff filtration and inverse-probability-of-censoring weighted
-    conformal prediction (Candès, Lei & Ren 2023, JRSS-B 85(1):24-45; Tibshirani et al.
-    2019, NeurIPS Eq. 5) plus general right-censoring Kaplan-Meier IPCW and doubly-robust
-    quantile intersection (Sesia & Svetnik 2025, ICML, arXiv:2412.09729). ``predict``
-    returns one-sided lower prediction intervals ``[lower, +inf)`` clamped above at
-    ``cutoff`` so truncated coverage lifts monotonically to the latent uncensored outcome.
+    conformal prediction under observed censoring thresholds (Regime I, finite-sample valid
+    when ``G(c_0 | X)`` is known; Candès, Lei & Ren 2023, JRSS-B 85(1):24-45; Tibshirani et al.
+    2019, NeurIPS Eqs. 7-8, 10), deterministic Kaplan-Meier IPCW weights evaluated at
+    ``min(T_obs, c_0)`` under general right censoring after Robins & Rotnitzky (1992)
+    (Regime II; Farina, Tchetgen Tchetgen & Kuchibhotla 2025, arXiv:2501.04615), and the
+    doubly-robust minimum ``min(L_calibrated, L_nominal)`` (Sesia & Svetnik 2025, ICML,
+    arXiv:2412.09729). Regime II guarantees are asymptotic rather than finite-sample; no
+    finite-sample coverage guarantee is claimed when ``event_indicators`` is used. ``predict``
+    returns one-sided lower prediction intervals ``[lower, +inf)`` clamped above at ``cutoff``
+    so truncated coverage lifts monotonically to the latent uncensored outcome.
     """
 
     alpha: float
@@ -546,8 +583,10 @@ class CensoredSplitConformalRegressor:
             censoring_times: Optional 1-D censoring thresholds ``C_i`` (Regime I).
             event_indicators: Optional 1-D boolean/0-1 event indicators ``1{T_i <= C_i}``
                 used when ``censoring_times`` is partially unobserved (Regime II).
-            censoring_survival: Optional 1-D estimated survival probabilities
-                ``G_hat(c_0 | X_i)`` at calibration covariates.
+            censoring_survival: Optional 1-D estimated censoring survival probabilities:
+                ``G_hat(c_0 | X_i)`` when ``censoring_times`` is supplied (Regime I), or
+                ``G_hat(min(T_obs_i, c_0) | X_i)`` when ``event_indicators`` is supplied
+                (Regime II, where ``T_obs_i = observed_targets[i]``).
             scales: Optional 1-D positive uncertainty scales for
                 ``score_type='scaled_signed_residual'``.
 
@@ -555,13 +594,12 @@ class CensoredSplitConformalRegressor:
             Fitted :class:`CensoredConformalState` PyTree.
         """
         _validate_censored_fit_inputs(
-            alpha=self.alpha,
-            positivity_floor=self.positivity_floor,
-            score_type=self.score_type,
+            self,
             predictions=predictions,
             observed_targets=observed_targets,
             censoring_times=censoring_times,
             event_indicators=event_indicators,
+            censoring_survival=censoring_survival,
             scales=scales,
         )
         raw_scores = signed_lower_residual_score(
@@ -592,6 +630,7 @@ class CensoredSplitConformalRegressor:
                 UserWarning,
                 stacklevel=2,
             )
+        requires_test_surv = censoring_survival is not None
         regime = "type1_cutoff" if censoring_times is not None else "right_censored_ipcw"
         metadata: MetadataItems = (
             ("method", "censored_split_conformal"),
@@ -605,6 +644,7 @@ class CensoredSplitConformalRegressor:
             ("minimum_calibration_size", required),
             ("doubly_robust", bool(self.doubly_robust)),
             ("underfilled", underfilled),
+            ("requires_test_censoring_survival", requires_test_surv),
         )
         return CensoredConformalState(
             calibration_scores=scores,
@@ -617,6 +657,7 @@ class CensoredSplitConformalRegressor:
             score_type=self.score_type,
             doubly_robust=bool(self.doubly_robust),
             underfilled=underfilled,
+            requires_test_censoring_survival=requires_test_surv,
             metadata=metadata,
         )
 
@@ -632,20 +673,35 @@ class CensoredSplitConformalRegressor:
         Args:
             predictions: 1-D test predictions of shape ``(n_test,)``.
             censoring_survival: Optional 1-D censoring survival ``G_hat(c_0 | X_test)`` at
-                test points. Defaults to ``state.default_test_survival``.
+                test points. Required when ``fit`` was called with explicit
+                ``censoring_survival``; otherwise defaults to ``state.default_test_survival``.
             scales: Optional 1-D positive scales when ``score_type='scaled_signed_residual'``.
 
         Returns:
             :class:`PredictionInterval` with ``upper = +inf`` and ``lower <= state.cutoff``.
 
         Raises:
-            ValueError: When ``score_type='scaled_signed_residual'`` and ``scales`` is omitted.
+            ValueError: When ``score_type='scaled_signed_residual'`` and ``scales`` is omitted,
+                or when ``state.requires_test_censoring_survival`` is ``True`` and
+                ``censoring_survival`` is omitted.
         """
         state = require_fitted_state(self._state, surface="CensoredSplitConformalRegressor.predict")
-        dtype = jnp.result_type(predictions, jnp.float32)
-        preds = jnp.asarray(predictions, dtype=dtype)
+        if predictions.ndim != 1:
+            raise ValueError(
+                f"predictions must be a 1-D test array; got shape {predictions.shape}."
+            )
+        if state.requires_test_censoring_survival and censoring_survival is None:
+            raise ValueError(
+                "censoring_survival is required in predict() when fit() was calibrated "
+                "with explicit censoring_survival."
+            )
+        if censoring_survival is not None:
+            _validate_survival_probabilities(censoring_survival, expected_shape=predictions.shape)
         if state.score_type == "scaled_signed_residual" and scales is None:
             raise ValueError("scales is required when score_type='scaled_signed_residual'.")
+        _validate_optional_1d_match(scales, name="scales", expected_shape=predictions.shape)
+        dtype = jnp.result_type(predictions, jnp.float32)
+        preds = jnp.asarray(predictions, dtype=dtype)
 
         test_surv = (
             jnp.broadcast_to(jnp.asarray(censoring_survival, dtype=dtype), preds.shape)
