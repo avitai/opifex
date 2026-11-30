@@ -88,13 +88,70 @@ def test_cqr_score_matches_definition() -> None:
 
 
 def test_conformal_quantile_applies_finite_sample_correction() -> None:
-    """For n samples and target ``1 - alpha``, the quantile rank is
-    ``ceil((n + 1)(1 - alpha)) / n``."""
+    """For n samples and target ``1 - alpha``, the exact order statistic is
+    ``sorted(scores)[ceil((n + 1)(1 - alpha)) - 1]``."""
+    import math
+
+    from calibrax.statistics import decimal_fraction
+
     conformal = _import_conformal()
     scores = jnp.arange(1.0, 11.0)  # n=10, values 1..10
     out = float(conformal.conformal_quantile(scores=scores, alpha=0.1))
-    # rank = ceil(11 * 0.9) / 10 = 10/10 = 1.0 → quantile at 1.0 → 10.0
+    # rank = ceil(11 * 0.9) = 10 → 10th order statistic → 10.0
     assert out == pytest.approx(10.0, abs=1e-6)
+
+    # n=20, alpha=0.1 -> ceil(21 * 0.9) = 19 -> exact 19th element scores_20[18]
+    scores_20 = jnp.linspace(0.1, 2.0, 20, dtype=jnp.float32)
+    q_20 = conformal.conformal_quantile(scores=scores_20, alpha=0.1)
+    assert float(q_20) == float(scores_20[18])
+
+    for n in (9, 10, 12, 15, 19, 20, 25, 30):
+        s_perm = jnp.asarray(np.random.default_rng(n).permutation(np.linspace(0.1, 3.0, n)))
+        s_sorted = np.sort(np.asarray(s_perm))
+        for alpha in (0.1, 0.15, 0.2, 0.3, 0.35):
+            rk = math.ceil((n + 1) * (1 - decimal_fraction(alpha)))
+            expected = float("inf") if rk > n else float(s_sorted[rk - 1])
+            got = float(conformal.conformal_quantile(scores=s_perm, alpha=alpha))
+            if math.isinf(expected):
+                assert math.isinf(got) and got > 0.0
+            else:
+                assert got == expected, (n, alpha)
+
+    # Exact caller decimal boundary at n=19, alpha=0.15 (ceil(20 * 0.85) == 17, NOT 18)
+    scores_19 = jnp.arange(1.0, 20.0, dtype=jnp.float32)
+    assert float(conformal.conformal_quantile(scores=scores_19, alpha=0.15)) == 17.0
+    with pytest.raises(TypeError):
+        conformal.conformal_quantile(scores=scores_19, alpha=jnp.bfloat16(0.1))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        conformal.minimum_calibration_size(alpha=jnp.bfloat16(0.1))  # type: ignore[arg-type]
+
+    # NaN propagation in both finite-rank and +inf branches
+    assert bool(
+        jnp.isnan(
+            conformal.conformal_quantile(
+                scores=jnp.concatenate([jnp.array([jnp.nan]), jnp.ones(19)]), alpha=0.1
+            )
+        )
+    )
+    assert bool(
+        jnp.isnan(conformal.conformal_quantile(scores=jnp.array([jnp.nan, 1.0]), alpha=0.1))
+    )
+
+    # Exact rational boundary for minimum_calibration_size(1/3) == 3 and bounds validation
+    assert conformal.minimum_calibration_size(alpha=1.0 / 3.0) == 3
+    for bad_alpha in (0.0, 1.0, -0.1, 1.2, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="alpha"):
+            conformal.minimum_calibration_size(alpha=bad_alpha)
+
+    with jax.enable_x64(True):
+        s32_20 = jnp.linspace(0.1, 2.0, 20, dtype=jnp.float32)
+        s64_20 = jnp.linspace(0.1, 2.0, 20, dtype=jnp.float64)
+        q32 = conformal.conformal_quantile(scores=s32_20, alpha=0.1)
+        q64 = conformal.conformal_quantile(scores=s64_20, alpha=0.1)
+        assert q32.dtype == jnp.float32
+        assert q64.dtype == jnp.float64
+        assert float(q32) == float(s32_20[18])
+        assert float(q64) == float(s64_20[18])
 
 
 # ---------------------------------------------------------------------------
@@ -385,10 +442,8 @@ def test_grouped_split_conformal_is_silent_when_every_group_is_large_enough() ->
 #: Such a group has no threshold rather than a small one. The gather's one-hot row is
 #: all-``False``, and a bare sum of it is ``0.0``: a zero-width interval, carrying the
 #: nominal coverage of a calibrated group. ``+inf`` is what the neighbouring condition
-#: already returns (a calibration set too small to carry the level) and where both
-#: reference implementations point -- MAPIE 0.9's ``MondrianCP`` refused an unseen group
-#: outright, and crepes' identical zero-width result is open as
-#: ``henrikbostrom/crepes#54`` with ``[-inf, inf]`` proposed.
+#: already returns (a calibration set too small to carry the level, Vovk et al. 2005),
+#: preserving finite-sample Mondrian coverage ``>= 1 - alpha`` when calibration count is 0.
 UNCALIBRATED_GROUP = 7
 
 
@@ -471,8 +526,8 @@ def test_a_mixed_batch_bounds_only_the_calibrated_rows() -> None:
 def test_the_guard_stays_traceable() -> None:
     """``jnp.where`` keeps the gather jit- and vmap-compatible, which a raise would not.
 
-    This is why the fix is an infinite bound rather than MAPIE's eager refusal: the
-    condition is per sample and data-dependent, so it cannot resolve at trace time.
+    Returning an unbounded interval rather than raising eagerly allows per-sample,
+    data-dependent group membership to execute cleanly inside ``jax.jit`` and ``jax.vmap``.
     """
     regression = _import_regression_module()
     _, state = _fitted_two_group_regressor()
