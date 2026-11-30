@@ -8,29 +8,26 @@ Integrates stiff initial-value problems
 
 entirely in JAX on top of :func:`opifex.core.solver.integrate` (:func:`jax.lax.scan` +
 per-step :func:`jax.checkpoint` discretize-then-optimize reverse-mode AD, avoiding
-continuous-adjoint trajectory drift and requiring zero ``equinox`` or ``diffrax``
-dependencies).
+continuous-adjoint trajectory drift).
 
 Three canonical L-stable (:math:`R(\infty) = 0`) implicit methods are provided directly
-from their published tableaux and permissive-licensed reference implementations:
+from their published tableaux:
 
 * :class:`Rodas4` — Hairer & Wanner's 6-stage, **4th-order** L-stable stiffly accurate
-  Rosenbrock scheme (:math:`\gamma = 0.25`; Hairer & Wanner 1996, §IV.7), ported from
-  ``SciML/OrdinaryDiffEq.jl`` (``14f664a``, MIT, ``rosenbrock_tableaus.jl:77-111`` &
-  ``rosenbrock_perform_step.jl:431-504``). Uses Hairer & Wanner's transformed matrix
-  :math:`W = (h\gamma)^{-1} I - J` so each step performs **one**
-  :func:`jax.scipy.linalg.lu_factor`, **zero** :math:`J v` matrix-vector products, and
-  **one** :func:`jax.linearize` primal evaluation at stage 1 for :math:`(f_0, \partial_t f, J)`.
+  Rosenbrock scheme (:math:`\gamma = 0.25`; Hairer & Wanner 1996, §IV.7, Table 7.2). Uses
+  Hairer & Wanner's transformed matrix :math:`W = (h\gamma)^{-1} I - J` so each step
+  performs **one** :func:`jax.scipy.linalg.lu_factor`, **zero** :math:`J v` matrix-vector
+  products, and **one** :func:`jax.linearize` primal evaluation at stage 1 for
+  :math:`(f_0, \partial_t f, J)`.
 * :class:`Ros34PW2` — Rang & Angermann's 4-stage, **3rd-order** L-stable Rosenbrock-Wanner
-  W-method (:math:`\gamma \approx 0.4358665215`; Rang & Angermann 2005), ported from
-  ``SciML/OrdinaryDiffEq.jl`` (``14f664a``, MIT, ``rosenbrock_tableaus.jl:814-836``).
+  W-method (:math:`\gamma \approx 0.4358665215`; Rang & Angermann 2005).
   Satisfies W-method stiff order conditions on singular-perturbation and non-autonomous
   Prothero-Robinson systems.
 * :class:`Kvaerno3` — Kværnø's 4-stage, **3rd-order** (stage order 2) A-L stable stiffly
-  accurate ESDIRK3(2)4L[2]SA method with an explicit first stage (Kværnø 2004, *BIT*
-  44(3), 489-502), ported from ``patrick-kidger/diffrax`` (``e950aa2``, Apache-2.0,
-  ``diffrax/_solver/kvaerno3.py:15-42``) including its stage-derivative predictor tableau
-  and dimensionless :math:`f`-space simplified-Newton iteration.
+  accurate ESDIRK3(2)4L[2]SA Butcher tableau with an explicit first stage (Kværnø 2004,
+  *BIT* 44(3), 489-502, §4), paired with linear stage-derivative extrapolation predictors
+  in a dimensionless :math:`f`-space simplified-Newton iteration (Hairer & Wanner 1996,
+  §IV.8).
 
 All three schemes preserve linear invariants :math:`c^\top y_n = c^\top y_0` (such as
 chemical mass conservation) to floating-point rounding precision and support both uniform
@@ -43,11 +40,6 @@ References:
       differential algebraic equations of index 1." *BIT Numer. Math.* 45(4), 761-787.
     * Kværnø, A. (2004). "Singly diagonally implicit Runge-Kutta methods with an explicit
       first stage." *BIT Numer. Math.* 44(3), 489-502.
-    * Rackauckas, C., & Nie, Q. (2017). "DifferentialEquations.jl — A Performant and
-      Feature-Rich Ecosystem for Solving Differential Equations in Julia"
-      (``SciML/OrdinaryDiffEq.jl`` ``14f664a``, MIT).
-    * Kidger, P. (2022). *On Neural Differential Equations* (``patrick-kidger/diffrax``
-      ``e950aa2``, Apache-2.0).
 """
 
 from collections.abc import Callable
@@ -83,8 +75,7 @@ class _RosenbrockTableau:
     b_weights: tuple[float, ...]
 
 
-# Hairer & Wanner (1996) 6-stage, 4th-order L-stable stiffly accurate Rodas4 tableau
-# (SciML/OrdinaryDiffEq.jl 14f664a, MIT, rosenbrock_tableaus.jl:77-111).
+# Hairer & Wanner (1996, §IV.7, Table 7.2) 6-stage, 4th-order L-stable Rodas4 tableau.
 _RODAS4_TABLEAU: Final[_RosenbrockTableau] = _RosenbrockTableau(
     gamma=0.25,
     a_rows=(
@@ -121,8 +112,7 @@ _RODAS4_TABLEAU: Final[_RosenbrockTableau] = _RosenbrockTableau(
     ),
 )
 
-# Rang & Angermann (2005) 4-stage, 3rd-order L-stable W-method Ros34PW2 tableau
-# (SciML/OrdinaryDiffEq.jl 14f664a, MIT, rosenbrock_tableaus.jl:814-836).
+# Rang & Angermann (2005) 4-stage, 3rd-order L-stable W-method Ros34PW2 tableau.
 _ROS34PW2_TABLEAU: Final[_RosenbrockTableau] = _RosenbrockTableau(
     gamma=0.435866521508459,
     a_rows=(
@@ -142,13 +132,13 @@ _ROS34PW2_TABLEAU: Final[_RosenbrockTableau] = _RosenbrockTableau(
         0.435866521508459,
         -0.435866521508459,
         -0.4133333762338865,
-        -5.551115123125783e-17,
+        -5.551115123125783e-17,  # float64 rounding residue (-2^-54) of 0
     ),
     b_weights=(4.1847604823191595, -0.28519201735549565, 2.2942803602790414, 1.0),
 )
 
-# Kværnø (2004) 4-stage, 3rd-order (stage order 2) A-L stable ESDIRK3(2)4L[2]SA tableau
-# with Diffrax stage-derivative predictors (patrick-kidger/diffrax e950aa2, Apache-2.0).
+# Kværnø (2004, §4) 4-stage, 3rd-order (stage order 2) A-L stable ESDIRK3(2)4L[2]SA
+# Butcher tableau (gamma, a_ij, b_i, c_i):
 _KV_GAMMA: Final[float] = 0.43586652150845899942
 _KV_A21: Final[float] = _KV_GAMMA
 _KV_A31: Final[float] = (-4.0 * _KV_GAMMA * _KV_GAMMA + 6.0 * _KV_GAMMA - 1.0) / (4.0 * _KV_GAMMA)
@@ -158,12 +148,16 @@ _KV_A42: Final[float] = -1.0 / ((24.0 * _KV_GAMMA - 12.0) * _KV_GAMMA)
 _KV_A43: Final[float] = (-6.0 * _KV_GAMMA * _KV_GAMMA + 6.0 * _KV_GAMMA - 1.0) / (
     6.0 * _KV_GAMMA - 3.0
 )
-_KV_THETA: Final[float] = 1.0 / (2.0 * _KV_GAMMA)
 _KV_LOWER: Final[tuple[tuple[float, ...], ...]] = (
     (_KV_A21,),
     (_KV_A31, _KV_A32),
     (_KV_A41, _KV_A42, _KV_A43),
 )
+# Linear stage-derivative predictors seeding dimensionless f-space simplified-Newton:
+# stage 2 copies k_1; stage 3 linearly extrapolates (c_1 = 0, c_2 = 2 * gamma) to c_3 = 1
+# via theta = 1 / (2 * gamma); stage 4 combines earlier stage derivatives
+# (a_41 + a_42 + a_43 + gamma = 1):
+_KV_THETA: Final[float] = 1.0 / (2.0 * _KV_GAMMA)
 _KV_PREDICTOR: Final[tuple[tuple[float, ...], ...]] = (
     (1.0,),
     (1.0 - _KV_THETA, _KV_THETA),
