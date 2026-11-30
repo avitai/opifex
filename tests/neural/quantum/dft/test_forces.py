@@ -1,10 +1,12 @@
 r"""Tests for implicit-differentiation SCF, analytic forces and PBE energies.
 
-The differentiable SCF wraps the Roothaan fixed point with ``optimistix``'s
-implicit-function-theorem adjoint (the PySCFAD rationale: differentiate through
-the converged fixed point, not the iteration), so nuclear forces are exact and
-memory-cheap. Validation is against central finite differences of the total
-energy and against PySCF's RKS analytic gradient / total energy.
+The differentiable SCF wraps the Roothaan fixed point with
+``anderson_fixed_point``'s pure-JAX ``jax.lax.custom_root`` +
+``dense_tangent_solve`` implicit-function-theorem adjoint (the PySCFAD
+rationale: differentiate through the converged fixed point, not the iteration),
+so nuclear forces are exact and memory-cheap. Validation is against central
+finite differences of the total energy and against PySCF's RKS analytic
+gradient / total energy.
 
 References
 ----------
@@ -15,13 +17,22 @@ References
 
 from __future__ import annotations
 
+import functools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from opifex.core.quantum.molecular_system import MolecularSystem
+from opifex.core.solver import ImplicitAdjoint, lsmr_tangent_solve
+from opifex.neural.quantum.dft._energy import Functional, total_energy
 from opifex.neural.quantum.dft.scf import SCFSolver
+
+
+# Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a
+# convention rather than a derived algorithm-independent constant.
+_LAPACK_C = 30
 
 
 _BOHR_PER_ANGSTROM = 1.0 / 0.52917721067
@@ -58,13 +69,69 @@ def _h2o_system() -> MolecularSystem:
 
 
 def test_energy_and_forces_returns_consistent_energy() -> None:
-    """The implicit-diff energy equals the plain DIIS-SCF total energy."""
+    """Implicit-diff energy and forces match the closed-form H2 STO-3G reference across tangent solvers.
+
+    In a 2-function minimal STO-3G basis, molecular inversion symmetry fixes the occupied
+    sigma_g orbital coefficients regardless of the Kohn-Sham potential, yielding the SCF-free
+    closed-form density matrix ``P*(R) = (1 + S_12(R))^{-1} 1 1^T``. Differentiating
+    ``total_energy(P*(R), integrals(R))`` shares opifex's integral and functional evaluation
+    (covered independently against PySCF below) so this check isolates the SCF fixed-point
+    solve and implicit-differentiation tangent solvers at the solver's convergence floor.
+    """
     with jax.enable_x64(True):
-        solver = SCFSolver(_h2_system())
-        diis_energy = float(solver.solve().total_energy)
+        eps_64 = float(jnp.finfo(jnp.float64).eps)
+        u_64 = 0.5 * eps_64
+        tol_floor = 4.0 * eps_64
+        system = _h2_system()
+        diis_energy = float(SCFSolver(system).solve().total_energy)
+
+        solver = SCFSolver(system, convergence_tolerance=tol_floor)
         energy, forces = solver.energy_and_forces()
+        solver_lsmr = SCFSolver(
+            system,
+            convergence_tolerance=tol_floor,
+            adjoint=ImplicitAdjoint(
+                linear_solver=functools.partial(lsmr_tangent_solve, rtol=4.0 * u_64)
+            ),
+        )
+        energy_lsmr, forces_lsmr = solver_lsmr.energy_and_forces()
+
+        def _exact_h2_energy_and_elec(positions: jax.Array) -> tuple[jax.Array, jax.Array]:
+            # Neither SCFSolver nor opifex.neural.quantum.dft exposes a public route to the
+            # grid-coupled _Integrals bundle or to evaluating Kohn-Sham total_energy at a
+            # caller-supplied density without running SCF (matching test_fixed_point.py).
+            ints = solver._integrals(positions)
+            p_star = jnp.ones((2, 2), dtype=jnp.float64) / (1.0 + ints.overlap[0, 1])
+            e_tot = total_energy(p_star, ints, Functional.LDA, None)
+            return e_tot, e_tot - ints.nuclear_repulsion
+
+        _, grad_tot = jax.value_and_grad(_exact_h2_energy_and_elec, has_aux=True)(system.positions)
+        grad_elec = jax.grad(lambda pos: _exact_h2_energy_and_elec(pos)[1])(system.positions)
+        f_exact = -np.asarray(grad_tot)
+        f_elec_exact = -np.asarray(grad_elec)
+        f_nuc_exact = f_exact - f_elec_exact
+        # Near equilibrium (0.74 A), F(R) = F_nuc(R) + F_elec(R) cancels nuclear repulsion
+        # against electronic attraction (Higham 2002, §1.7 problem-only summation condition):
+        f_exact_norm_1 = float(np.linalg.norm(np.ravel(f_exact), 1))
+        cond_f_exact = (
+            float(np.linalg.norm(np.ravel(f_nuc_exact), 1))
+            + float(np.linalg.norm(np.ravel(f_elec_exact), 1))
+        ) / f_exact_norm_1
+        # LAPACK dget04: each tangent solver checked independently against closed-form F_exact (1-norm).
+        dense_force_ratio = float(np.linalg.norm(np.ravel(np.asarray(forces) - f_exact), 1)) / (
+            cond_f_exact * f_exact_norm_1 * u_64
+        )
+        lsmr_force_ratio = float(np.linalg.norm(np.ravel(np.asarray(forces_lsmr) - f_exact), 1)) / (
+            cond_f_exact * f_exact_norm_1 * u_64
+        )
     assert float(energy) == pytest.approx(diis_energy, abs=1e-6)
+    # Both calls run energy_and_forces eagerly (jax.value_and_grad, scf.py:330), and the tangent
+    # solver enters only custom_root's tangent, so both energies come from the same primitives on
+    # the same inputs. Under jax.jit the two programs would differ and this need not hold.
+    assert float(energy_lsmr) == float(energy)
     assert forces.shape == (2, 3)
+    assert dense_force_ratio < _LAPACK_C
+    assert lsmr_force_ratio < _LAPACK_C
 
 
 def test_forces_match_finite_difference_h2_lda() -> None:
