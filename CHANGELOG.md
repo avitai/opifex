@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installed (a free-threaded 3.14 on one development machine).
   Every CI job with a Python matrix sets `UV_PYTHON` to its matrix version, which the pin
   would otherwise override for its uv commands.
+- The `jax` floor is 0.11.1 and the `flax` floor 0.12.10. Since calibrax 0.1.23,
+  `CompilationProfiler` times tracing, lowering and XLA compilation (`lower(...).compile()`)
+  only, not the first program execution, so `avg_compilation_time_ms` and
+  `max_compilation_time_ms` in `opifex.benchmarking.profiling.profiling_harness` read lower
+  wherever a first run was slow.
 
 ## [0.2.14] - 2026-11-21
 
