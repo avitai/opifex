@@ -33,21 +33,21 @@ References:
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
 
 import jax
 import jax.numpy as jnp
+from flax import struct
 
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
 from opifex.uncertainty.adapters.base import compose_method_metadata
-from opifex.uncertainty.gp import rbf_kernel
+from opifex.uncertainty.gp import kernel_diagonal, rbf_kernel
+from opifex.uncertainty.gp._validation import nonpositive_message
 from opifex.uncertainty.multi_fidelity._validation import validate_target_level
 from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
 
 
 _LINEAR_MF_SOURCE_PACKAGE = "opifex.uncertainty.multi_fidelity"
-_PSEUDO_NOISE_FLOOR: float = 1e-6
 
 
 KernelFn = Callable[..., jax.Array]
@@ -58,6 +58,7 @@ def _product_scaling(
     *,
     start: int,
     stop: int,
+    dtype: jnp.dtype,
 ) -> jax.Array:
     r"""``prod_{l=start+1}^{stop} scaling_factors[l-1]`` (1.0 if range is empty).
 
@@ -65,8 +66,8 @@ def _product_scaling(
     ``scaling_factors[i-1]`` couples fidelity ``i-1`` into ``i``.
     """
     if stop <= start:
-        return jnp.asarray(1.0)
-    factors = jnp.asarray(scaling_factors)
+        return jnp.asarray(1.0, dtype=dtype)
+    factors = jnp.asarray(scaling_factors, dtype=dtype)
     return jnp.prod(factors[start:stop])
 
 
@@ -74,9 +75,9 @@ def linear_multi_fidelity_kernel(
     x1: jax.Array,
     x2: jax.Array,
     *,
-    lengthscales: Sequence[float],
-    output_scales: Sequence[float],
-    scaling_factors: Sequence[float],
+    lengthscales: Sequence[float] | jax.Array,
+    output_scales: Sequence[float] | jax.Array,
+    scaling_factors: Sequence[float] | jax.Array,
     base_kernel_fn: KernelFn = rbf_kernel,
 ) -> jax.Array:
     r"""Kennedy & O'Hagan AR(1) joint kernel block matrix.
@@ -95,29 +96,37 @@ def linear_multi_fidelity_kernel(
     Returns:
         ``(n1, n2)`` joint Gram matrix.
     """
-    num_levels = len(lengthscales)
-    if len(output_scales) != num_levels:
+    ls_arr = jnp.asarray(lengthscales)
+    os_arr = jnp.asarray(output_scales)
+    sf_arr = jnp.asarray(scaling_factors)
+    num_levels = ls_arr.shape[0]
+    if os_arr.shape[0] != num_levels:
         raise ValueError(
-            f"output_scales / lengthscales length mismatch: {len(output_scales)} vs {num_levels}."
+            f"output_scales / lengthscales length mismatch: {os_arr.shape[0]} vs {num_levels}."
         )
-    if len(scaling_factors) != num_levels - 1:
+    if sf_arr.shape[0] != num_levels - 1:
         raise ValueError(
             "scaling_factors length must equal num_levels-1: got "
-            f"{len(scaling_factors)} for {num_levels} levels."
+            f"{sf_arr.shape[0]} for {num_levels} levels."
         )
+    dtype = jnp.result_type(x1.dtype, x2.dtype, ls_arr.dtype, os_arr.dtype, jnp.float32)
+    ls_typed = ls_arr.astype(dtype)
+    os_typed = os_arr.astype(dtype)
+    sf_typed = sf_arr.astype(dtype)
     levels_1 = x1[:, -1].astype(jnp.int32)
     levels_2 = x2[:, -1].astype(jnp.int32)
-    inputs_1 = x1[:, :-1]
-    inputs_2 = x2[:, :-1]
-    zeros_block: jax.Array = jnp.zeros((x1.shape[0], x2.shape[0]))
+    inputs_1 = x1[:, :-1].astype(dtype)
+    inputs_2 = x2[:, :-1].astype(dtype)
+    zeros_block: jax.Array = jnp.zeros((x1.shape[0], x2.shape[0]), dtype=dtype)
     base_gram_per_level: list[jax.Array] = [
         jnp.asarray(
             base_kernel_fn(
                 inputs_1,
                 inputs_2,
-                lengthscale=float(lengthscales[k]),
-                output_scale=float(output_scales[k]),
-            )
+                lengthscale=ls_typed[k],
+                output_scale=os_typed[k],
+            ),
+            dtype=dtype,
         )
         for k in range(num_levels)
     ]
@@ -130,17 +139,22 @@ def linear_multi_fidelity_kernel(
             min_ij = min(i, j)
             block_value: jax.Array = zeros_block
             for k in range(min_ij + 1):
-                coupling = _product_scaling(scaling_factors, start=k, stop=i) * _product_scaling(
-                    scaling_factors, start=k, stop=j
-                )
+                coupling = _product_scaling(
+                    sf_typed, start=k, stop=i, dtype=dtype
+                ) * _product_scaling(sf_typed, start=k, stop=j, dtype=dtype)
                 block_value = block_value + coupling * base_gram_per_level[k]
             gram = jnp.where(mask_ij, block_value, gram)
     return gram
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@struct.dataclass(kw_only=True)
 class LinearMultiFidelityGPState:
     """Fitted state for a linear (K&O AR(1)) multi-fidelity GP.
+
+    All numerical hyperparameters are stored as traceable ``jax.Array`` PyTree
+    leaves so :func:`fit_linear_multi_fidelity_gp` and
+    :func:`predict_linear_multi_fidelity_gp` compose cleanly with :func:`jax.jit`
+    and :func:`jax.grad`.
 
     Attributes:
         x_augmented: ``(n_total, d+1)`` augmented training inputs
@@ -150,10 +164,10 @@ class LinearMultiFidelityGPState:
         cholesky: Lower-triangular Cholesky factor of the joint
             ``K + noise_std**2 I`` Gram matrix.
         alpha: Pre-solved ``(K + sigma**2 I)^{-1} y``.
-        lengthscales: Per-level length-scales used at fit time.
-        output_scales: Per-level output-scales used at fit time.
-        scaling_factors: AR(1) coupling factors used at fit time.
-        noise_std: Observation noise scale.
+        lengthscales: ``(L,)`` per-level length-scales used at fit time.
+        output_scales: ``(L,)`` per-level output-scales used at fit time.
+        scaling_factors: ``(L-1,)`` AR(1) coupling factors used at fit time.
+        noise_std: Scalar observation noise scale.
         base_kernel_fn: Kernel used internally (defaults to RBF).
     """
 
@@ -161,27 +175,28 @@ class LinearMultiFidelityGPState:
     y_train: jax.Array
     cholesky: jax.Array
     alpha: jax.Array
-    lengthscales: tuple[float, ...]
-    output_scales: tuple[float, ...]
-    scaling_factors: tuple[float, ...]
-    noise_std: float
-    base_kernel_fn: KernelFn = field(default=rbf_kernel)
+    lengthscales: jax.Array
+    output_scales: jax.Array
+    scaling_factors: jax.Array
+    noise_std: jax.Array
+    base_kernel_fn: KernelFn = struct.field(pytree_node=False, default=rbf_kernel)
 
 
 def _augment_with_level(x: jax.Array, level: int) -> jax.Array:
-    """Append a constant fidelity-level column to ``x``."""
-    level_column = jnp.full((x.shape[0], 1), float(level))
-    return jnp.concatenate([x, level_column], axis=1)
+    """Append a constant fidelity-level column to ``x`` preserving floating dtype."""
+    dtype = jnp.result_type(x.dtype, jnp.float32)
+    level_column = jnp.full((x.shape[0], 1), float(level), dtype=dtype)
+    return jnp.concatenate([x.astype(dtype), level_column], axis=1)
 
 
 def fit_linear_multi_fidelity_gp(
     *,
     x_train_per_level: Sequence[jax.Array],
     y_train_per_level: Sequence[jax.Array],
-    lengthscales: Sequence[float],
-    output_scales: Sequence[float],
-    scaling_factors: Sequence[float],
-    noise_std: float,
+    lengthscales: Sequence[float] | jax.Array,
+    output_scales: Sequence[float] | jax.Array,
+    scaling_factors: Sequence[float] | jax.Array,
+    noise_std: float | jax.Array,
     base_kernel_fn: KernelFn = rbf_kernel,
 ) -> LinearMultiFidelityGPState:
     r"""Fit a linear (K&O AR(1)) multi-fidelity GP.
@@ -199,9 +214,12 @@ def fit_linear_multi_fidelity_gp(
 
     Returns:
         :class:`LinearMultiFidelityGPState` with Cholesky + ``alpha``.
+
+    Raises:
+        ValueError: If concrete ``noise_std <= 0`` or level sequence lengths mismatch.
     """
-    if noise_std <= 0.0:
-        raise ValueError(f"noise_std must be strictly positive; got {noise_std!r}.")
+    if message := nonpositive_message("noise_std", noise_std):
+        raise ValueError(message)
     if len(x_train_per_level) != len(y_train_per_level):
         raise ValueError(
             f"x_train_per_level and y_train_per_level must have equal length; got "
@@ -221,20 +239,57 @@ def fit_linear_multi_fidelity_gp(
         scaling_factors=scaling_factors,
         base_kernel_fn=base_kernel_fn,
     )
-    gram_jittered = gram + (noise_std**2) * jnp.eye(gram.shape[0])
+    dtype = gram.dtype
+    noise_arr = jnp.asarray(noise_std, dtype=dtype)
+    gram_jittered = gram + (noise_arr * noise_arr) * jnp.eye(gram.shape[0], dtype=dtype)
     cholesky = jnp.linalg.cholesky(gram_jittered)
-    alpha = jax.scipy.linalg.cho_solve((cholesky, True), y_train)
+    alpha = jax.scipy.linalg.cho_solve((cholesky, True), y_train.astype(dtype))
     return LinearMultiFidelityGPState(
         x_augmented=x_augmented,
         y_train=y_train,
         cholesky=cholesky,
         alpha=alpha,
-        lengthscales=tuple(float(value) for value in lengthscales),
-        output_scales=tuple(float(value) for value in output_scales),
-        scaling_factors=tuple(float(value) for value in scaling_factors),
-        noise_std=float(noise_std),
+        lengthscales=jnp.asarray(lengthscales, dtype=dtype),
+        output_scales=jnp.asarray(output_scales, dtype=dtype),
+        scaling_factors=jnp.asarray(scaling_factors, dtype=dtype),
+        noise_std=noise_arr,
         base_kernel_fn=base_kernel_fn,
     )
+
+
+def _linear_mf_diagonal(
+    x_test: jax.Array,
+    *,
+    target_level: int,
+    lengthscales: Sequence[float] | jax.Array,
+    output_scales: Sequence[float] | jax.Array,
+    scaling_factors: Sequence[float] | jax.Array,
+    base_kernel_fn: KernelFn,
+) -> jax.Array:
+    """Evaluate marginal prior variances ``K_{ii}(x_q, x_q)`` in ``O(m * L)`` without ``(m, m)``."""
+    ls_arr = jnp.asarray(lengthscales)
+    os_arr = jnp.asarray(output_scales)
+    sf_arr = jnp.asarray(scaling_factors)
+    validate_target_level(target_level, ls_arr.shape[0])
+    dtype = jnp.result_type(x_test.dtype, ls_arr.dtype, os_arr.dtype, jnp.float32)
+    inputs = x_test.astype(dtype)
+    ls_typed = ls_arr.astype(dtype)
+    os_typed = os_arr.astype(dtype)
+    sf_typed = sf_arr.astype(dtype)
+    diag = jnp.zeros((inputs.shape[0],), dtype=dtype)
+    for k in range(target_level + 1):
+        coupling = _product_scaling(sf_typed, start=k, stop=target_level, dtype=dtype)
+        k_diag = jnp.asarray(
+            kernel_diagonal(
+                base_kernel_fn,
+                inputs,
+                lengthscale=ls_typed[k],
+                output_scale=os_typed[k],
+            ),
+            dtype=dtype,
+        )
+        diag = diag + (coupling * coupling) * k_diag
+    return diag
 
 
 def predict_linear_multi_fidelity_gp(
@@ -252,9 +307,9 @@ def predict_linear_multi_fidelity_gp(
             ``validate_target_level``, raising ``ValueError`` if out of bounds or ``bool``).
 
     Returns:
-        :class:`PredictiveDistribution` with mean and variance.
+        :class:`PredictiveDistribution` with mean and variance clamped at ``0.0``.
     """
-    validate_target_level(target_level, len(state.lengthscales))
+    validate_target_level(target_level, state.lengthscales.shape[0])
     augmented_test = _augment_with_level(x_test, target_level)
     k_cross = linear_multi_fidelity_kernel(
         augmented_test,
@@ -264,18 +319,22 @@ def predict_linear_multi_fidelity_gp(
         scaling_factors=state.scaling_factors,
         base_kernel_fn=state.base_kernel_fn,
     )
-    k_test = linear_multi_fidelity_kernel(
-        augmented_test,
-        augmented_test,
+    k_test_diag = _linear_mf_diagonal(
+        x_test,
+        target_level=target_level,
         lengthscales=state.lengthscales,
         output_scales=state.output_scales,
         scaling_factors=state.scaling_factors,
         base_kernel_fn=state.base_kernel_fn,
     )
-    mean = k_cross @ state.alpha
-    v_solve = jax.scipy.linalg.solve_triangular(state.cholesky, k_cross.T, lower=True)
-    variance = jnp.diag(k_test) - jnp.sum(v_solve**2, axis=0)
-    variance = jnp.clip(variance, min=_PSEUDO_NOISE_FLOOR)
+    out_dtype = jnp.result_type(x_test.dtype, jnp.float32)
+    solve_dtype = jnp.result_type(k_cross.dtype, state.cholesky.dtype)
+    mean = (k_cross.astype(solve_dtype) @ state.alpha.astype(solve_dtype)).astype(out_dtype)
+    v_solve = jax.scipy.linalg.solve_triangular(
+        state.cholesky.astype(solve_dtype), k_cross.T.astype(solve_dtype), lower=True
+    )
+    variance = (k_test_diag.astype(solve_dtype) - jnp.sum(v_solve**2, axis=0)).astype(out_dtype)
+    variance = jnp.maximum(variance, jnp.asarray(0.0, dtype=out_dtype))
     return gaussian_process_predictive(
         mean,
         variance,
