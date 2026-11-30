@@ -61,6 +61,7 @@ import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
 
+from opifex.core.solver.implicit import cast_inexact_pytree, infer_inexact_dtype
 from opifex.core.solver.integrate import FINAL_STATE, integrate, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
@@ -194,8 +195,8 @@ class InitialValueProblem(Problem):
 
     vector_field: Callable[[jax.Array, Any, Any], Any] = struct.field(pytree_node=False)
     y0: Any
-    t0: jax.Array
-    t1: jax.Array
+    t0: jax.Array | float
+    t1: jax.Array | float
     args: Any = None
 
 
@@ -313,17 +314,6 @@ def _kvaerno3_single_step(
     return y_next
 
 
-def _common_floating_dtype(*trees: Any) -> jnp.dtype:
-    """Promote all inexact array leaves across ``trees`` with a ``float32`` floor."""
-    dtypes = [jnp.float32]
-    for tree in trees:
-        for leaf in jax.tree_util.tree_leaves(tree):
-            arr_dtype = getattr(leaf, "dtype", None)
-            if arr_dtype is not None and jnp.issubdtype(arr_dtype, jnp.inexact):
-                dtypes.append(arr_dtype)
-    return jnp.result_type(*dtypes)
-
-
 def _execute_stiff_integration(
     problem: InitialValueProblem,
     step_fn: Callable[
@@ -338,13 +328,8 @@ def _execute_stiff_integration(
     checkpoint: bool,
 ) -> Solution:
     """Shared driver bridging flat vector-field steps to :func:`opifex.core.solver.integrate`."""
-    dtype = _common_floating_dtype(problem.y0, problem.t0, problem.t1, problem.args)
-    y0_typed = jax.tree.map(
-        lambda x: (
-            jnp.asarray(x, dtype=dtype) if jnp.issubdtype(jnp.asarray(x).dtype, jnp.inexact) else x
-        ),
-        problem.y0,
-    )
+    dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
+    y0_typed = cast_inexact_pytree(problem.y0, dtype)
     y0_vec, unravel = ravel_pytree(y0_typed)
     t0 = jnp.asarray(problem.t0, dtype=dtype)
     t1 = jnp.asarray(problem.t1, dtype=dtype)
@@ -485,6 +470,10 @@ class Ros34PW2(_RosenbrockMethodBase):
 
 class Kvaerno3(Method[InitialValueProblem]):
     r"""Kværnø (2004) 4-stage, 3rd-order A-L stable stiffly accurate ESDIRK solver.
+
+    Combines the ESDIRK3(2)4L[2]SA Butcher tableau of Kværnø (2004, §4) with linear
+    earlier-stage derivative predictors and dimensionless ``f``-space simplified
+    Newton iterations (Hairer & Wanner 1996, §IV.8).
 
     Attributes:
         num_steps: Static number of time steps across :math:`[t_0, t_1]`.
