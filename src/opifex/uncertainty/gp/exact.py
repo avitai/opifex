@@ -154,7 +154,7 @@ def fit_exact_gp(
         raise ValueError(message)
     k_train = kernel_fn(x_train, x_train, lengthscale=lengthscale, output_scale=output_scale)
     n = k_train.shape[0]
-    gram = k_train + (noise_std**2) * jnp.eye(n)
+    gram = k_train + (noise_std**2) * jnp.eye(n, dtype=k_train.dtype)
     cholesky = jnp.linalg.cholesky(gram)
     # alpha = L^T \ (L \ y)  via cho_solve, equivalent to
     # ``jsp.linalg.cho_solve((L, True), y)``.
@@ -272,13 +272,18 @@ def fit_heteroscedastic_exact_gp(
     # non-PD Gram and the Cholesky returns NaNs (surfacing downstream as
     # ``jnp.isfinite`` violations). We perform the eager Python-side
     # check only when the input is concrete; under jit we trust Cholesky.
-    if not isinstance(noise_std, jax.core.Tracer) and float(jnp.min(noise_std)) <= 0.0:  # type: ignore[attr-defined]
+    min_noise = jnp.min(noise_std)
+    try:
+        has_nonpositive = bool(min_noise <= 0.0)
+    except jax.errors.TracerBoolConversionError:
+        has_nonpositive = False
+    if has_nonpositive:
         raise ValueError(
             "All noise_std entries must be strictly positive; got "
-            f"min(noise_std)={float(jnp.min(noise_std))!r}."
+            f"min(noise_std)={float(min_noise)!r}."
         )
     k_train = kernel_fn(x_train, x_train, lengthscale=lengthscale, output_scale=output_scale)
-    gram = k_train + jnp.diag(noise_std**2)
+    gram = k_train + jnp.diag(jnp.asarray(noise_std, dtype=k_train.dtype) ** 2)
     cholesky = jnp.linalg.cholesky(gram)
     alpha = jax.scipy.linalg.cho_solve((cholesky, True), y_train)
     return ExactGPState(
@@ -318,7 +323,7 @@ def exact_gp_loocv_log_predictive(*, state: ExactGPState) -> jax.Array:
     """
     # K_inv from the Cholesky factor: K_inv = cho_solve((L, True), I).
     n = state.alpha.shape[0]
-    identity = jnp.eye(n)
+    identity = jnp.eye(n, dtype=state.cholesky.dtype)
     k_inv = jax.scipy.linalg.cho_solve((state.cholesky, True), identity)
     k_inv_diag = jnp.diag(k_inv)
     loo_variance = 1.0 / k_inv_diag
