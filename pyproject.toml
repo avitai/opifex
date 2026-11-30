@@ -12,13 +12,11 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 dependencies = [
-  "jax>=0.8.0",
-  # JAX - upgraded to 0.8.0 for performance and NNX compatibility
-  # 0.12.1 is where nnx Variable gained set_value / get_value. datarax's pipeline
-  # iterator calls them at every yield boundary, so on 0.12.0 every test that drives a
-  # datarax loader dies with "'ArrayImpl' object has no attribute 'set_value'".
-  "flax>=0.12.1",
-  # FLAX NNX - upgraded to 0.12.0 for modern nnx.Optimizer API
+  "jax>=0.11.1",
+  # 0.12.9 subclasses jax.experimental.hijax.HiPrimitive, which jax exports only up to
+  # 0.11.1, so importing flax.nnx fails with 0.12.9 on jax>=0.11.2; 0.12.10 is the first
+  # release that picks the primitive name dynamically for the installed jax.
+  "flax>=0.12.10",
   "diffrax>=0.4.0",
   # differential equations
   # 0.2.8 removed optax/contrib/_complex_valued.py's module-level
@@ -113,7 +111,7 @@ cuda12 = [
   # lockstep a manual pin was there to guarantee is enforced upstream. An exact pin here also
   # governed everything else, because uv resolves ONE universal lockfile across all extras:
   # it held dev, test and docs at jax 0.8.0 while no workflow installs this extra at all.
-  "jax[cuda12]>=0.8.0",
+  "jax[cuda12]>=0.11.1",
   # The floors below are STRICTER than jax-cuda12-plugin[with-cuda] requires and are kept
   # deliberately; curand and nvtx are not in with-cuda at all. Do not delete them as
   # duplicates.
