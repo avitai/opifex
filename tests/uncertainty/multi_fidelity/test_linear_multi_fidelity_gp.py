@@ -1,4 +1,4 @@
-r"""Linear multi-fidelity GP (Kennedy & O'Hagan AR(1)) — Task 11.3 slice 33.
+r"""Linear multi-fidelity GP (Kennedy & O'Hagan AR(1)) test suite.
 
 Tests the canonical linear autoregressive multi-fidelity model
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import pytest
 
 
 # -----------------------------------------------------------------------------
@@ -185,3 +186,29 @@ def test_predict_linear_multi_fidelity_gp_metadata_advertises_multi_fidelity() -
     metadata = dict(predictive.metadata)
     assert metadata.get("estimator") == "linear_multi_fidelity_gp"
     assert "Kennedy" in str(metadata.get("paper", ""))
+
+
+def test_predict_linear_multi_fidelity_gp_rejects_invalid_target_level() -> None:
+    """Out-of-range or boolean target_level raises ValueError."""
+    from opifex.uncertainty.multi_fidelity import (
+        fit_linear_multi_fidelity_gp,
+        predict_linear_multi_fidelity_gp,
+    )
+
+    x_low = jnp.linspace(0.0, 1.0, 8, dtype=jnp.float32).reshape(-1, 1)
+    x_high = jnp.array([[0.2], [0.5], [0.8]], dtype=jnp.float32)
+    state = fit_linear_multi_fidelity_gp(
+        x_train_per_level=(x_low, x_high),
+        y_train_per_level=(jnp.sin(x_low.flatten()), jnp.sin(x_high.flatten())),
+        lengthscales=(0.25, 0.25),
+        output_scales=(1.0, 0.3),
+        scaling_factors=(1.0,),
+        noise_std=0.02,
+    )
+    for bad_level in (-1, 2, 7, True):
+        with pytest.raises(ValueError, match="target_level"):
+            predict_linear_multi_fidelity_gp(
+                state=state,
+                x_test=jnp.array([[0.2], [0.8]], dtype=jnp.float32),
+                target_level=bad_level,  # type: ignore[arg-type]
+            )
