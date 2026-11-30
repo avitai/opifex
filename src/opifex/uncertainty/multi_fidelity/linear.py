@@ -42,6 +42,7 @@ from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
 from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp import rbf_kernel
+from opifex.uncertainty.multi_fidelity._validation import validate_target_level
 from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
 
 
@@ -247,11 +248,13 @@ def predict_linear_multi_fidelity_gp(
     Args:
         state: Fitted linear-MF state.
         x_test: ``(m, d)`` test inputs (without level column).
-        target_level: Integer fidelity level at which to predict.
+        target_level: Integer fidelity level in ``[0, num_levels - 1]`` (validated via
+            ``validate_target_level``, raising ``ValueError`` if out of bounds or ``bool``).
 
     Returns:
         :class:`PredictiveDistribution` with mean and variance.
     """
+    validate_target_level(target_level, len(state.lengthscales))
     augmented_test = _augment_with_level(x_test, target_level)
     k_cross = linear_multi_fidelity_kernel(
         augmented_test,
