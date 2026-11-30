@@ -66,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only, not the first program execution, so `avg_compilation_time_ms` and
   `max_compilation_time_ms` in `opifex.benchmarking.profiling.profiling_harness` read lower
   wherever a first run was slow.
-- Added a closed-form periodic Cole-Hopf viscous Burgers analytical oracle test in `tests/physics/spectral/test_steppers.py`.
+- Moved `exponax>=0.2.0` from `[project.optional-dependencies] test` into `[dependency-groups] benchmark`, marked `test_burgers_matches_exponax_etdrk4` with `@pytest.mark.benchmark`, and added a closed-form periodic Cole-Hopf viscous Burgers analytical oracle test in `tests/physics/spectral/test_steppers.py`.
 - **Breaking:** Moved `lsmr` from `opifex.uncertainty.linalg.lstsq` to `opifex.core.solver.lsmr` and updated `opifex.fields.pressure` and `opifex.solvers.nonlinear_least_squares` to import it from `opifex.core.solver`.
 - **Breaking:** `NeuralODE.solve` and `UDESolver.solve` return `Solution` directly (`fields["y"]`, `fields["t"]`, `status`, and `stats["num_steps"]`) rather than a raw trajectory array, and `UDESolver.trajectory_loss` returns `NaN` when `not is_successful(sol.status)`.
 - **Breaking:** `NeuralODE.solve` and `UDESolver.solve` dispatch through `self.vector_field` and reject active `.train()` stochastic `Dropout` (`deterministic=False`) or batch-statistics `BatchNorm` (`use_running_average=False`) with `ValueError`.
