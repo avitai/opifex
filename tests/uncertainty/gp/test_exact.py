@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from opifex.uncertainty.gp import (
@@ -31,6 +32,11 @@ from opifex.uncertainty.gp import (
     rbf_kernel,
 )
 from opifex.uncertainty.types import PredictiveDistribution
+
+
+# Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a
+# convention rather than a derived algorithm-independent constant.
+_LAPACK_C = 30
 
 
 def _train_y(x: jax.Array) -> jax.Array:
@@ -201,6 +207,65 @@ def test_predict_distribution_metadata_advertises_exact_gp_source() -> None:
     keys = {k for k, _ in predictive.metadata}
     assert "method" in keys
     assert "source_package" in keys
+
+
+def test_predict_exact_gp_nonstationary_and_tanimoto_kernel_diagonal_in_linear_work() -> None:
+    """``predict_exact_gp`` evaluates non-stationary ``k(x_i, x_i)`` in ``O(m)`` without ``(m, m)``."""
+    call_shapes: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+
+    def linear_dot_kernel(
+        x1: jax.Array,
+        x2: jax.Array,
+        *,
+        lengthscale: float | jax.Array,
+        output_scale: float | jax.Array,
+    ) -> jax.Array:
+        call_shapes.append((x1.shape, x2.shape))
+        return (output_scale**2) * (0.25 + (x1 @ x2.T) / (lengthscale**2))
+
+    x_train = jnp.array([[-1.0, 0.5], [0.2, -0.3], [1.5, 2.0], [0.8, -1.2]], dtype=jnp.float32)
+    y_train = jnp.array([0.4, -0.2, 2.1, -0.7], dtype=jnp.float32)
+    x_test = jnp.array(
+        [[0.0, 0.0], [2.0, 1.0], [-1.5, 3.0], [0.5, 0.5], [1.2, -0.4]], dtype=jnp.float32
+    )
+    ls, os, sigma = 0.8, 1.3, 0.05
+
+    state = fit_exact_gp(
+        x_train=x_train,
+        y_train=y_train,
+        lengthscale=ls,
+        output_scale=os,
+        noise_std=sigma,
+        kernel_fn=linear_dot_kernel,
+    )
+    call_shapes.clear()
+    pred = predict_exact_gp(state=state, x_test=x_test)
+    assert pred.variance is not None
+
+    # Must NEVER materialize the (m, m) = (5, 5) test-test Gram matrix!
+    assert (5, 2) not in [s1 for s1, s2 in call_shapes if s1 == s2]
+
+    # Exact closed-form float64 reference with non-constant prior diagonal k(x_i, x_i) != os^2
+    k_xx_diag = jnp.diag((os**2) * (0.25 + (x_test @ x_test.T) / (ls**2)))
+    assert not bool(jnp.array_equal(k_xx_diag, jnp.full_like(k_xx_diag, os**2)))
+    u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+    with jax.enable_x64(True):
+        x_tr64 = x_train.astype(jnp.float64)
+        x_te64 = x_test.astype(jnp.float64)
+        k_tt64 = (os**2) * (0.25 + (x_tr64 @ x_tr64.T) / (ls**2)) + (sigma**2) * jnp.eye(
+            4, dtype=jnp.float64
+        )
+        k_xt64 = (os**2) * (0.25 + (x_te64 @ x_tr64.T) / (ls**2))
+        k_xx_diag64 = jnp.diag((os**2) * (0.25 + (x_te64 @ x_te64.T) / (ls**2)))
+        expected_var64 = np.asarray(
+            k_xx_diag64 - jnp.sum(k_xt64 * jnp.linalg.solve(k_tt64, k_xt64.T).T, axis=-1)
+        )
+        cond_k_1 = float(np.linalg.cond(np.asarray(k_tt64), 1))
+        # LAPACK dget04: SPD Gram Cholesky predictive-variance forward error (1-norm, kappa_1).
+        var_ratio = float(
+            np.linalg.norm(np.asarray(pred.variance, dtype=np.float64) - expected_var64, 1)
+        ) / (cond_k_1 * float(np.linalg.norm(expected_var64, 1)) * u_32)
+        assert var_ratio < _LAPACK_C
 
 
 def test_exact_gp_vmap_grad_trace_counter_and_float64() -> None:

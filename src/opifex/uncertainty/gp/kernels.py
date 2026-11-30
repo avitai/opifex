@@ -38,16 +38,22 @@ from collections.abc import Callable  # noqa: TC003 — kept eager for consisten
 
 import jax
 import jax.numpy as jnp
+import optax
 
 from opifex.uncertainty.gp._validation import nonpositive_message, PositiveScalar
 from opifex.uncertainty.gp.exact import rbf_kernel
 
 
 def _pairwise_distances(x1: jax.Array, x2: jax.Array) -> jax.Array:
-    """Return the ``(n, m)`` Euclidean pairwise-distance matrix."""
+    """Return the ``(n, m)`` zero-safe Euclidean pairwise-distance matrix.
+
+    Delegates to :func:`optax.safe_norm` with ``min_norm=0.0`` so coinciding pairs
+    return ``0.0`` with zero subgradient rather than the infinite ``1 / (2 * 0)``
+    derivative of ``sqrt(0)`` during differentiation through ``kernel_diagonal``
+    and coinciding cross-covariances.
+    """
     diff = x1[:, None, :] - x2[None, :, :]
-    sq_distance = jnp.sum(diff**2, axis=-1)
-    return jnp.sqrt(jnp.clip(sq_distance, min=0.0))
+    return optax.safe_norm(diff, min_norm=0.0, axis=-1)
 
 
 def _require_positive_kernel_hparams(
@@ -77,6 +83,12 @@ def matern12_kernel(
 
         k(r) = \sigma_{f}^{2}\,\exp\!\left(-\frac{r}{\ell}\right),
         \quad r = \lVert x_{1} - x_{2} \rVert_{2}.
+
+    Note:
+        The Matern-1/2 kernel is :math:`C^{0}` with a cusp at :math:`r = 0`
+        (one-sided directional derivatives :math:`\mp \sigma_{f}^{2} / \ell`);
+        automatic differentiation returns the minimum-norm subgradient ``0`` at
+        coinciding inputs :math:`x_{1} = x_{2}`.
     """
     _require_positive_kernel_hparams(lengthscale=lengthscale, output_scale=output_scale)
     r = _pairwise_distances(x1, x2)
@@ -97,6 +109,14 @@ def matern32_kernel(
         k(r) = \sigma_{f}^{2}\,
             \left(1 + \frac{\sqrt{3}\,r}{\ell}\right)
             \exp\!\left(-\frac{\sqrt{3}\,r}{\ell}\right).
+
+    Note:
+        First-order input derivatives vanish at :math:`r = 0` and are exact under
+        automatic differentiation. Second-order input derivatives
+        :math:`\partial^{2} k / \partial x_{1}\,\partial x_{2}` at coinciding inputs
+        :math:`r = 0` (:math:`3\sigma_{f}^{2} / \ell^{2}` I; Rasmussen & Williams
+        2006, §4.1.1 & §9.4, Eq. 9.1) are unsupported via automatic differentiation
+        of Euclidean distance :math:`r`.
     """
     _require_positive_kernel_hparams(lengthscale=lengthscale, output_scale=output_scale)
     sqrt3 = jnp.sqrt(jnp.asarray(3.0))
@@ -119,6 +139,14 @@ def matern52_kernel(
             \left(1 + \frac{\sqrt{5}\,r}{\ell}
                   + \frac{5\,r^{2}}{3\,\ell^{2}}\right)
             \exp\!\left(-\frac{\sqrt{5}\,r}{\ell}\right).
+
+    Note:
+        First-order input derivatives vanish at :math:`r = 0` and are exact under
+        automatic differentiation. Second-order input derivatives
+        :math:`\partial^{2} k / \partial x_{1}\,\partial x_{2}` at coinciding inputs
+        :math:`r = 0` (:math:`5\sigma_{f}^{2} / (3\ell^{2})` I; Rasmussen & Williams
+        2006, §4.1.1 & §9.4, Eq. 9.1) are unsupported via automatic differentiation
+        of Euclidean distance :math:`r`.
     """
     _require_positive_kernel_hparams(lengthscale=lengthscale, output_scale=output_scale)
     sqrt5 = jnp.sqrt(jnp.asarray(5.0))
@@ -581,9 +609,7 @@ def deep_kernel(
     The opifex composition is a thin wrapper over the existing
     ``kernel_fn`` API: any callable mapping ``(n, d) -> (n, d')``
     qualifies as the feature map — Python lambdas, ``flax.nnx``
-    modules, ``nnx.Sequential`` extractors, etc. **No equinox
-    dependency**: opifex uses ``flax.nnx`` for the NN component
-    (matching the rest of the opifex neural backbone).
+    modules, ``nnx.Sequential`` extractors, and composed transforms.
 
     Args:
         feature_map: Callable that lifts ``(n, d) -> (n, d')``.
@@ -860,13 +886,15 @@ def _carma_acvf(
     sigma = beta[0]
     normalised_beta = beta / sigma
 
-    complex_dtype = jnp.complex64
+    real_dtype = jnp.result_type(alpha.dtype, beta.dtype, jnp.float32)
+    complex_dtype = jnp.result_type(real_dtype, 1j)
     ar_roots_complex = ar_roots.astype(complex_dtype)
     num_left = jnp.zeros(p, dtype=complex_dtype)
     num_right = jnp.zeros(p, dtype=complex_dtype)
+    norm_beta = normalised_beta.astype(real_dtype)
     for k in range(q_plus_one):
-        num_left = num_left + normalised_beta[k] * jnp.power(ar_roots_complex, k)
-        num_right = num_right + normalised_beta[k] * jnp.power(-ar_roots_complex, k)
+        num_left = num_left + norm_beta[k] * jnp.power(ar_roots_complex, k)
+        num_right = num_right + norm_beta[k] * jnp.power(-ar_roots_complex, k)
 
     denom = -2.0 * ar_roots.real.astype(complex_dtype)
     root_index = jnp.arange(p)
@@ -876,7 +904,7 @@ def _carma_acvf(
             denom * (rolled_roots - ar_roots_complex) * (jnp.conj(rolled_roots) + ar_roots_complex)
         )
 
-    return (sigma**2) * num_left * num_right / denom
+    return (sigma.astype(real_dtype) ** 2) * num_left * num_right / denom
 
 
 def carma_kernel(
@@ -933,7 +961,8 @@ def carma_kernel(
             "CARMA(p, q) requires q + 1 ≤ p (Kelly+ 2014 Eq. 1); "
             f"got len(beta) = {beta.shape[0]} > len(alpha) = {alpha.shape[0]}."
         )
-    augmented_alpha = jnp.append(alpha, 1.0)
+    coeff_dtype = jnp.result_type(alpha.dtype, beta.dtype, jnp.float32)
+    augmented_alpha = jnp.append(alpha.astype(coeff_dtype), jnp.asarray(1.0, dtype=coeff_dtype))
     ar_roots = _carma_roots(augmented_alpha)
     acf = _carma_acvf(ar_roots=ar_roots, alpha=alpha, beta=beta)
 
@@ -948,13 +977,16 @@ def carma_kernel(
         _require_positive_kernel_hparams(lengthscale=lengthscale, output_scale=output_scale)
         tau = jnp.abs(x1[:, None, :] - x2[None, :, :])
         tau = jnp.sum(tau, axis=-1) / lengthscale  # (n, m); assumes 1-D time inputs
-        # Per-component contribution: acf[j] * exp(ar_roots[j] * tau)
-        # ar_roots has negative real part for stationarity so exp decays.
-        ar_roots_complex = ar_roots.astype(jnp.complex64)
-        acf_complex = acf.astype(jnp.complex64)
-        exponents = ar_roots_complex[None, None, :] * tau[..., None].astype(jnp.complex64)
+        # Per-component contribution: acf[j] * exp(ar_roots[j] * tau).
+        # Promote complex precision from the working real dtype (complex64 for float32,
+        # complex128 for float64) so float64 lags are not truncated to float32.
+        work_complex = jnp.result_type(tau.dtype, ar_roots.dtype, acf.dtype, 1j)
+        ar_roots_complex = ar_roots.astype(work_complex)
+        acf_complex = acf.astype(work_complex)
+        exponents = ar_roots_complex[None, None, :] * tau[..., None].astype(work_complex)
         contributions = acf_complex[None, None, :] * jnp.exp(exponents)
-        return (output_scale**2) * jnp.real(jnp.sum(contributions, axis=-1))
+        out = (output_scale**2) * jnp.real(jnp.sum(contributions, axis=-1))
+        return out.astype(tau.dtype)
 
     return _carma
 
