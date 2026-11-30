@@ -16,6 +16,7 @@ Conventions:
 from __future__ import annotations
 
 import dataclasses as dc
+from fractions import Fraction
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +28,36 @@ def _import_selective():
     from opifex.uncertainty import selective
 
     return selective
+
+
+def _exact_aurc_weights(confidences: list[Fraction]) -> list[Fraction]:
+    """Per-sample weights of the discrete AURC with tie-averaged errors, in exact rationals.
+
+    AURC = (1/n) sum_k (1/k) sum_{j <= k} e_(j) over samples sorted by descending confidence,
+    with each tied group's errors replaced by the group mean (Geifman et al. 2019).
+    """
+    n = len(confidences)
+    order = sorted(range(n), key=lambda i: -confidences[i])
+    groups: list[list[int]] = []
+    for i in order:
+        if groups and confidences[groups[-1][0]] == confidences[i]:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    weights = [Fraction(0)] * n
+    position = 0
+    for group in groups:
+        for j in range(position, position + len(group)):
+            share = sum((Fraction(1, k) for k in range(j + 1, n + 1)), Fraction(0)) / n
+            for i in group:
+                weights[i] += share / len(group)
+        position += len(group)
+    return weights
+
+
+# Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a
+# convention rather than a derived algorithm-independent constant.
+_LAPACK_C = 30
 
 
 # ---------------------------------------------------------------------------
@@ -231,8 +262,128 @@ def test_public_selective_surface() -> None:
     expected = {
         "risk_coverage_curve",
         "area_under_risk_coverage",
+        "excess_aurc",
         "abstention_decision",
         "AbstentionDecision",
     }
     missing = expected - set(dir(selective))
     assert not missing, f"missing public selective symbols: {sorted(missing)}"
+
+
+def _binary_errors_and_tied_confidences() -> tuple[jax.Array, jax.Array]:
+    """Binary errors ``[0, 1, 0, 1, 1, 0]`` and partially tied confidences, both float32."""
+    errors = jnp.array([0.0, 1.0, 0.0, 1.0, 1.0, 0.0], dtype=jnp.float32)
+    tied_conf = jnp.array([0.9, 0.9, 0.5, 0.5, 0.5, 0.1], dtype=jnp.float32)
+    return errors, tied_conf
+
+
+def test_risk_coverage_curve_tie_invariance() -> None:
+    """Tied confidences are permutation-invariant, and mismatched shapes are refused."""
+    selective = _import_selective()
+    errors, tied_conf = _binary_errors_and_tied_confidences()
+    # Constant confidences on [0, 1, 0, 1, 1, 0]: group mean 3 / 6 = 0.5 and k * 0.5 / k == 0.5
+    # are exact binary powers of two in IEEE-754:
+    const_conf = jnp.full_like(errors, 0.5)
+    _, const_risks = selective.risk_coverage_curve(confidences=const_conf, errors=errors)
+    np.testing.assert_array_equal(np.asarray(const_risks), np.full(6, 0.5, dtype=np.float32))
+
+    # Partial ties on binary {0, 1} errors: integer group sums/counts make tie-averaged risks
+    # bit-for-bit invariant across arbitrary sample shuffles:
+    ref_cov, ref_risks = selective.risk_coverage_curve(confidences=tied_conf, errors=errors)
+    rng = np.random.default_rng(7)
+    for _ in range(10):
+        perm = rng.permutation(tied_conf.shape[0])
+        p_cov, p_risks = selective.risk_coverage_curve(
+            confidences=tied_conf[perm], errors=errors[perm]
+        )
+        np.testing.assert_array_equal(np.asarray(p_cov), np.asarray(ref_cov))
+        np.testing.assert_array_equal(np.asarray(p_risks), np.asarray(ref_risks))
+
+    with pytest.raises(ValueError, match=r"matching shape"):
+        selective.risk_coverage_curve(confidences=jnp.zeros((3,)), errors=jnp.zeros((4,)))
+
+
+def test_excess_aurc_contracts() -> None:
+    """``excess_aurc`` is ``0.0`` at oracle rankings, matches its exact value and gradient, and
+    composes under ``jit``, ``vmap``, ``grad`` and ``float64``."""
+    from substrax.testing import TraceCounter
+
+    selective = _import_selective()
+    errors, tied_conf = _binary_errors_and_tied_confidences()
+    u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+    oracle_conf = jnp.array([0.95, 0.2, 0.85, 0.1, 0.3, 0.8], dtype=jnp.float32)
+    # excess_aurc(c, e) = AURC(c, e) - AURC(-e, e) is linear in e for a fixed ranking and tie
+    # structure, with coefficients that depend only on the ranking and n, which the rule holds
+    # fixed. The reversed ranking's exact excess is sum_i coeff_i e_i = 97/120 - 23/120 = 37/60.
+    # Rice's kappa over the errors is 1 here: relative perturbations keep the zero errors at
+    # zero, and every errored item's coefficient is positive (Gohberg & Koltracht 1993, Eq. 2.7;
+    # Beltrán, Noferini & Vannieuwenhoven 2024, Theorem 5.11).
+    conf_q = [-Fraction(float(v)) for v in np.asarray(oracle_conf)]
+    err_q = [Fraction(int(v)) for v in np.asarray(errors)]
+    coeff = [
+        a - b
+        for a, b in zip(
+            _exact_aurc_weights(conf_q), _exact_aurc_weights([-e for e in err_q]), strict=True
+        )
+    ]
+    exact_excess = sum((c * e for c, e in zip(coeff, err_q, strict=True)), Fraction(0))
+    assert exact_excess == Fraction(37, 60)
+    exact_reversed_eaurc = float(exact_excess)
+    kappa_eaurc = max(
+        1.0,
+        float(
+            sum((abs(c) * e for c, e in zip(coeff, err_q, strict=True)), Fraction(0)) / exact_excess
+        ),
+    )
+    # The gradient of excess_aurc with respect to the errors is coeff, which depends only on the
+    # ranking and n, so its kappa is max(1, 0) = 1:
+    coeff_np = np.array([float(c) for c in coeff])
+    grad_eaurc = np.asarray(
+        jax.grad(lambda e: selective.excess_aurc(confidences=-oracle_conf, errors=e))(errors),
+        dtype=np.float64,
+    )
+    grad_ratio = float(np.linalg.norm(grad_eaurc - coeff_np, 1)) / (
+        float(np.linalg.norm(coeff_np, 1)) * u_32
+    )
+    assert grad_ratio < _LAPACK_C
+    e_oracle = selective.excess_aurc(confidences=oracle_conf, errors=errors)
+    e_bad = selective.excess_aurc(confidences=-oracle_conf, errors=errors)
+    assert float(e_oracle) == 0.0
+    eaurc_ratio = abs(float(e_bad) - exact_reversed_eaurc) / (
+        kappa_eaurc * exact_reversed_eaurc * u_32
+    )
+    assert eaurc_ratio < _LAPACK_C
+
+    # Single-trace jit + vmap + grad + float64
+    counter = TraceCounter()
+    jitted_eaurc = jax.jit(
+        counter.wrap(lambda c, e: selective.excess_aurc(confidences=c, errors=e))
+    )
+    with counter.expect(new_traces=1):
+        val1 = jitted_eaurc(tied_conf, errors)
+    with counter.expect(new_traces=0):
+        _ = jitted_eaurc(oracle_conf, errors)
+    assert float(val1) >= 0.0
+
+    batched = jax.vmap(lambda c: selective.excess_aurc(confidences=c, errors=errors))(
+        jnp.stack([oracle_conf, -oracle_conf])
+    )
+    assert batched.shape == (2,)
+    assert float(batched[0]) == 0.0
+    batched_eaurc_ratio = abs(float(batched[1]) - exact_reversed_eaurc) / (
+        kappa_eaurc * exact_reversed_eaurc * u_32
+    )
+    assert batched_eaurc_ratio < _LAPACK_C
+
+    grad_err = jax.grad(lambda e: selective.excess_aurc(confidences=tied_conf, errors=e))(
+        jnp.array([0.1, 0.8, 0.2, 0.9, 0.7, 0.3], dtype=jnp.float32)
+    )
+    assert bool(jnp.all(jnp.isfinite(grad_err)))
+
+    with jax.enable_x64(True):
+        e64 = selective.excess_aurc(
+            confidences=oracle_conf.astype(jnp.float64),
+            errors=errors.astype(jnp.float64),
+        )
+        assert e64.dtype == jnp.float64
+        assert float(e64) == 0.0
