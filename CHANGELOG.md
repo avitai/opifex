@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - `optimistix_minimise` in `opifex.optimization.l2o` (replaced by `bfgs_minimise`).
+- Runtime `diffrax` and `optimistix` package dependencies in `pyproject.toml` (replaced by the in-tree pure-JAX solvers).
 
 ## [0.2.14] - 2026-11-21
 
