@@ -12,10 +12,12 @@
 """
 
 import typing
+from decimal import Decimal, localcontext
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
 from flax import nnx
 from jax.typing import DTypeLike
@@ -31,6 +33,11 @@ from opifex.uncertainty.active.batch_active import (
     q_expected_hypervolume_improvement,
 )
 from opifex.uncertainty.types import PredictiveDistribution
+
+
+# Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a
+# convention rather than a derived algorithm-independent constant.
+_LAPACK_C = 30
 
 
 def _redundant_predictive() -> PredictiveDistribution:
@@ -1064,3 +1071,231 @@ class TestQEHVITransformsAgree:
                 f"objective {axis}: autodiff {float(gradient[0, axis])!r} against central "
                 f"difference {central!r}, budget {budget!r}"
             )
+
+
+class TestLocalPenalizationSafeNorm:
+    """Gradient stability of ``local_penalization`` at coinciding candidate/pending points."""
+
+    def test_gradient_at_coinciding_pending_point_is_zero_not_nan(self) -> None:
+        """``optax.safe_norm`` yields finite ``0.0`` gradient when ``candidate == pending_point``."""
+        from substrax.testing import TraceCounter
+
+        from opifex.uncertainty.active.batch_active import local_penalization
+
+        pending_single = jnp.array([[0.5, -0.25]], dtype=jnp.float32)
+        pending = jnp.array([[0.5, -0.25], [1.0, 2.0]], dtype=jnp.float32)
+        candidates = jnp.array([[0.5, -0.25], [0.8, 0.1]], dtype=jnp.float32)
+        base_scores = jnp.array([1.2, 0.9], dtype=jnp.float32)
+
+        grads_single = jax.grad(
+            lambda cands: jnp.sum(
+                local_penalization(
+                    candidates=cands,
+                    pending_points=pending_single,
+                    base_scores=base_scores,
+                    lipschitz_constant=2.0,
+                    max_value=1.5,
+                )
+            )
+        )(candidates)
+        assert bool(jnp.all(jnp.isfinite(grads_single)))
+        np.testing.assert_array_equal(np.asarray(grads_single[0]), np.zeros(2, dtype=np.float32))
+
+        def objective(cands: jax.Array) -> jax.Array:
+            return jnp.sum(
+                local_penalization(
+                    candidates=cands,
+                    pending_points=pending,
+                    base_scores=base_scores,
+                    lipschitz_constant=2.0,
+                    max_value=1.5,
+                )
+            )
+
+        counter = TraceCounter()
+        jitted_grad = jax.jit(counter.wrap(jax.grad(objective)))
+        with counter.expect(new_traces=1):
+            grads = jitted_grad(candidates)
+        with counter.expect(new_traces=0):
+            _ = jitted_grad(candidates + 0.01)
+
+        assert bool(jnp.all(jnp.isfinite(grads)))
+        # Closed-form Gaussian-CDF derivative checks in float64 (both at x_0 == p_0
+        # and away from coincidence):
+        with jax.enable_x64(True):
+            u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+            x0_64 = candidates[0].astype(jnp.float64)
+            p0_64 = pending[0].astype(jnp.float64)
+            p1_64 = pending[1].astype(jnp.float64)
+            s0_64 = base_scores[0].astype(jnp.float64)
+
+            # At x_0 == p_0, safe_norm gives grad_{x_0} pi_00(p_0) = 0, so the single surviving
+            # closed-form product-rule term is s_0 * pi_00(0) * pi'_01(r_01) * (x_0 - p_1) / r_01;
+            # mixed condition kappa = max(1, || |J| |x| ||_1 / ||f||_1) over all real inputs
+            # (x_0, p_0, p_1, s_0, L, M) (Gohberg & Koltracht 1993, Eq. 2.7; Beltrán, Noferini &
+            # Vannieuwenhoven 2024, Theorem 5.11):
+            def _closed_form_coinc_grad(
+                x0: jax.Array,
+                p0: jax.Array,
+                p1: jax.Array,
+                s0: jax.Array,
+                lip: jax.Array,
+                mval: jax.Array,
+            ) -> jax.Array:
+                r_00 = optax.safe_norm(x0 - p0, min_norm=0.0)
+                pi_00 = 0.5 * jax.scipy.special.erfc(-(lip * r_00 - mval) / jnp.sqrt(2.0))
+                diff_01 = x0 - p1
+                r_01 = jnp.linalg.norm(diff_01)
+                z_01 = (lip * r_01 - mval) / jnp.sqrt(2.0)
+                dpi_01 = (lip / jnp.sqrt(2.0 * jnp.pi)) * jnp.exp(-z_01 * z_01)
+                return s0 * pi_00 * (dpi_01 / r_01) * diff_01
+
+            coinc_in = (
+                x0_64,
+                p0_64,
+                p1_64,
+                s0_64,
+                jnp.float64(2.0),
+                jnp.float64(1.5),
+            )
+            ref_p0_64 = np.asarray(_closed_form_coinc_grad(*coinc_in))
+            ref_p0_norm_1 = float(np.linalg.norm(ref_p0_64, 1))
+            coinc_jacs = jax.jacrev(_closed_form_coinc_grad, argnums=(0, 1, 2, 3, 4, 5))(*coinc_in)
+            coinc_num_1 = sum(
+                float(
+                    np.sum(
+                        np.abs(np.asarray(j).reshape(ref_p0_64.size, -1))
+                        @ np.abs(np.ravel(np.asarray(x)))
+                    )
+                )
+                for j, x in zip(coinc_jacs, coinc_in, strict=True)
+            )
+            # pi_00 = Phi(L r_00 - M) has the one-sided slope L phi(M) at r_00 = 0, where
+            # safe_norm's derivative is 0. Relative perturbations of x_0 and p_0 move r_00 by at
+            # most eta * || |x_0| + |p_0| ||_2, so the kink adds
+            # L phi(M) / Phi(-M) * || |x_0| + |p_0| ||_2 to kappa. Added to the derivative sum,
+            # this bounds Rice's kappa (35.84 here) from above.
+            phi_m = float(jnp.exp(-0.5 * 1.5**2) / jnp.sqrt(2.0 * jnp.pi))
+            cdf_neg_m = float(0.5 * jax.scipy.special.erfc(1.5 / jnp.sqrt(2.0)))
+            kink_1 = (
+                2.0 * phi_m / cdf_neg_m * float(jnp.linalg.norm(jnp.abs(x0_64) + jnp.abs(p0_64)))
+            )
+            cond_coinc_1 = max(1.0, coinc_num_1 / ref_p0_norm_1 + kink_1)
+            # LAPACK dget04: coinciding-point closed-form gradient forward error (1-norm, mixed kappa).
+            coinc_ratio = float(
+                np.linalg.norm(np.asarray(grads[0], dtype=np.float64) - ref_p0_64, 1)
+            ) / (cond_coinc_1 * ref_p0_norm_1 * u_32)
+            assert coinc_ratio < _LAPACK_C
+
+    @staticmethod
+    def _decimal_noncoinciding_penalization_grad(
+        c_np: np.ndarray,
+        p_np: np.ndarray,
+        s_np: np.ndarray,
+    ) -> np.ndarray:
+        """Evaluate exact 60-digit Decimal closed-form gradient of ``sum(local_penalization)``."""
+        with localcontext() as ctx:
+            ctx.prec = 60
+            d_pi = Decimal("3.1415926535897932384626433832795028841971693993751058209749445923")
+            d_sqrt2 = Decimal(2).sqrt()
+            d_sqrt2pi = (Decimal(2) * d_pi).sqrt()
+
+            def _dec_erfc_neg(z_d: Decimal) -> Decimal:
+                term = z_d
+                acc = z_d
+                z_sq = z_d * z_d
+                k = 1
+                while abs(term) > Decimal("1e-55"):
+                    term = -term * z_sq / Decimal(k)
+                    acc += term / Decimal(2 * k + 1)
+                    k += 1
+                return Decimal(1) + (Decimal(2) / d_pi.sqrt()) * acc
+
+            exact_g_np = np.zeros_like(c_np)
+            for i in range(2):
+                d_r = [Decimal(0), Decimal(0)]
+                d_pi_val = [Decimal(0), Decimal(0)]
+                d_dpi = [Decimal(0), Decimal(0)]
+                for j in range(2):
+                    dx0 = Decimal(float(c_np[i, 0])) - Decimal(float(p_np[j, 0]))
+                    dx1 = Decimal(float(c_np[i, 1])) - Decimal(float(p_np[j, 1]))
+                    d_r[j] = (dx0 * dx0 + dx1 * dx1).sqrt()
+                    z_ij = (Decimal(2) * d_r[j] - Decimal("1.5")) / d_sqrt2
+                    d_pi_val[j] = Decimal("0.5") * _dec_erfc_neg(z_ij)
+                    d_dpi[j] = (Decimal(2) / d_sqrt2pi) * (-(z_ij * z_ij)).exp()
+                for axis in range(2):
+                    acc_g = Decimal(0)
+                    for j in range(2):
+                        dx_ax = Decimal(float(c_np[i, axis])) - Decimal(float(p_np[j, axis]))
+                        acc_g += (d_pi_val[1 - j] * d_dpi[j] / d_r[j]) * dx_ax
+                    exact_g_np[i, axis] = float(Decimal(float(s_np[i])) * acc_g)
+            return exact_g_np
+
+    def test_local_penalization_float64_noncoinciding_closed_form_gradient(self) -> None:
+        """Away from coincidence, float64 ``jax.grad`` matches the closed-form Gaussian-CDF product rule."""
+        from opifex.uncertainty.active.batch_active import local_penalization
+
+        pending = jnp.array([[0.5, -0.25], [1.0, 2.0]], dtype=jnp.float32)
+        base_scores = jnp.array([1.2, 0.9], dtype=jnp.float32)
+
+        with jax.enable_x64(True):
+            c64 = jnp.array([[0.2, 0.4], [0.8, 0.1]], dtype=jnp.float64)
+            p64 = pending.astype(jnp.float64)
+            s64 = base_scores.astype(jnp.float64)
+
+            def obj64(x: jax.Array) -> jax.Array:
+                return jnp.sum(
+                    local_penalization(
+                        candidates=x,
+                        pending_points=p64,
+                        base_scores=s64,
+                        lipschitz_constant=2.0,
+                        max_value=1.5,
+                    )
+                )
+
+            g64 = jax.grad(obj64)(c64)
+            u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+            c_np = np.asarray(c64, dtype=np.float64)
+            p_np = np.asarray(p64, dtype=np.float64)
+            s_np = np.asarray(s64, dtype=np.float64)
+            exact_g_np = self._decimal_noncoinciding_penalization_grad(c_np, p_np, s_np)
+
+            def _cf_noncoinc_grad_flat(
+                c_in: jax.Array,
+                p_in: jax.Array,
+                s_in: jax.Array,
+                lip: jax.Array,
+                mval: jax.Array,
+            ) -> jax.Array:
+                diff = c_in[:, None, :] - p_in[None, :, :]
+                r = jnp.linalg.norm(diff, axis=-1)
+                z = (lip * r - mval) / jnp.sqrt(2.0)
+                pi = 0.5 * jax.scipy.special.erfc(-z)
+                dpi_dr = (lip / jnp.sqrt(2.0 * jnp.pi)) * jnp.exp(-z * z)
+                other_pi = jnp.stack([pi[:, 1], pi[:, 0]], axis=1)
+                return jnp.ravel(
+                    s_in[:, None] * jnp.sum((other_pi * dpi_dr / r)[:, :, None] * diff, axis=1)
+                )
+
+            noncoinc_in = (c64, p64, s64, jnp.float64(2.0), jnp.float64(1.5))
+            noncoinc_jacs = jax.jacrev(_cf_noncoinc_grad_flat, argnums=(0, 1, 2, 3, 4))(
+                *noncoinc_in
+            )
+            ref_norm_1 = float(np.linalg.norm(np.ravel(exact_g_np), 1))
+            noncoinc_num_1 = sum(
+                float(
+                    np.sum(
+                        np.abs(np.asarray(j).reshape(exact_g_np.size, -1))
+                        @ np.abs(np.ravel(np.asarray(x)))
+                    )
+                )
+                for j, x in zip(noncoinc_jacs, noncoinc_in, strict=True)
+            )
+            cond_noncoinc_1 = max(1.0, noncoinc_num_1 / ref_norm_1)
+            # Mixed condition over (candidates, pending, base_scores, L, M) via jax.jacrev
+            # (Gohberg & Koltracht 1993, Eq. 2.7; Beltrán, Noferini & Vannieuwenhoven 2024, Thm. 5.11).
+            noncoinc_ratio = float(np.linalg.norm(np.ravel(np.asarray(g64) - exact_g_np), 1)) / (
+                cond_noncoinc_1 * ref_norm_1 * u_64
+            )
+            assert noncoinc_ratio < _LAPACK_C
