@@ -586,7 +586,9 @@ def test_matern_variance_gradients_across_exact_laplace_svgp_and_multi_fidelity_
     )
     from opifex.uncertainty.multi_fidelity import (
         fit_linear_multi_fidelity_gp,
+        fit_nonlinear_multi_fidelity_gp,
         predict_linear_multi_fidelity_gp,
+        predict_nonlinear_multi_fidelity_gp,
     )
 
     def _var_sum(dist: object) -> jax.Array:
@@ -638,6 +640,14 @@ def test_matern_variance_gradients_across_exact_laplace_svgp_and_multi_fidelity_
         noise_std=0.1,
         base_kernel_fn=matern32_kernel,
     )
+    st_nmf = fit_nonlinear_multi_fidelity_gp(
+        x_train_per_level=(x_tr, x_tr[:2]),
+        y_train_per_level=(y_reg, y_reg[:2]),
+        lengthscales=(0.6, 0.6),
+        output_scales=(1.0, 0.5),
+        noise_std=0.1,
+        base_kernel_fn=matern32_kernel,
+    )
 
     for q_pt in (x_tr[:1], jnp.array([[0.1, 0.15]], dtype=jnp.float32)):
         assert bool(
@@ -678,6 +688,23 @@ def test_matern_variance_gradients_across_exact_laplace_svgp_and_multi_fidelity_
                     jax.grad(
                         lambda x: _var_sum(
                             predict_linear_multi_fidelity_gp(state=st_lmf, x_test=x, target_level=1)
+                        )
+                    )(q_pt)
+                )
+            )
+        )
+        assert bool(
+            jnp.all(
+                jnp.isfinite(
+                    jax.grad(
+                        lambda x: _var_sum(
+                            predict_nonlinear_multi_fidelity_gp(
+                                state=st_nmf,
+                                x_test=x,
+                                target_level=1,
+                                num_samples=16,
+                                rng_key=jax.random.key(0),
+                            )
                         )
                     )(q_pt)
                 )
