@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `lsmr` in `opifex.core.solver` freezes the solution iterate once Fong & Saunders' (2011, §3.5-3.6) working-precision stopping criteria S1 or S2 (`istop` 4 or 5, shared with `solve_unit_lsmr_stopping`) hold, treating `num_matvecs` as an upper iteration budget so steps past `rank(A)` preserve the minimum-norm least-squares solution instead of drifting into `ker(A)`.
+- `ipcw_conformal_quantile` and `weighted_conformal_quantile` rescale finite weights by an exact power of two (`frexp`/`ldexp`) and evaluate `1 - decimal_fraction(alpha)` via contraction-safe exact two-product rational comparison (Tibshirani et al. 2019, Eqs. 7-8, 10; falling back to `prefix / total` only when `alpha`'s decimal fraction exceeds mantissa precision), select the exact `conformal_quantile_rank(n_active, alpha)` order statistic whenever all strictly positive calibration weights and `test_weight` are equal in `float32` and `float64`, refuse `+inf` calibration weights (`ValueError` eager / `NaN` traced) while returning `+inf` when `test_weight == +inf` (Lei & Candès 2021) or when calibration mass cannot reach `1 - alpha`, and propagate `NaN` inputs.
 
 ### Changed
 
@@ -43,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_compilation_time_ms` in `opifex.benchmarking.profiling.profiling_harness` read lower
   wherever a first run was slow.
 - **Breaking:** Moved `lsmr` from `opifex.uncertainty.linalg.lstsq` to `opifex.core.solver.lsmr` and updated `opifex.fields.pressure` and `opifex.solvers.nonlinear_least_squares` to import it from `opifex.core.solver`.
+- **Breaking:** All conformal quantile, jackknife+, CV+, Mondrian, and censored entry points validate static `alpha` via `calibrax.statistics` (raising `ValueError` outside `(0, 1)` and `TypeError` on `bfloat16` or traced `alpha`).
 
 ## [0.2.14] - 2026-11-21
 
