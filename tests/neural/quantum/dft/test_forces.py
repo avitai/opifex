@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 
 from opifex.core.quantum.molecular_system import MolecularSystem
-from opifex.core.solver import ImplicitAdjoint, lsmr_tangent_solve
+from opifex.core.solver import ImplicitAdjoint, lsmr_tangent_solve, RecursiveCheckpointAdjoint
 from opifex.neural.quantum.dft._energy import Functional, total_energy
 from opifex.neural.quantum.dft.scf import SCFSolver
 
@@ -166,14 +166,13 @@ def _with_positions(system: MolecularSystem, positions: jnp.ndarray) -> Molecula
 
 
 def test_implicit_diff_matches_unrolled_gradient_h2() -> None:
-    """Implicit-diff energy gradient matches a short unrolled-SCF gradient."""
+    """The implicit-function-theorem energy gradient matches the gradient through the executed
+    SCF iterations (RecursiveCheckpointAdjoint)."""
     with jax.enable_x64(True):
         system = _h2_system()
-        solver = SCFSolver(system)
-        implicit_grad = jax.grad(solver.energy_from_positions)(system.positions)
-        unrolled_grad = jax.grad(
-            lambda r: solver.energy_from_positions(r, differentiable="unroll")
-        )(system.positions)
+        implicit_grad = jax.grad(SCFSolver(system).energy_from_positions)(system.positions)
+        unrolled = SCFSolver(system, adjoint=RecursiveCheckpointAdjoint())
+        unrolled_grad = jax.grad(unrolled.energy_from_positions)(system.positions)
     assert np.all(np.isfinite(np.asarray(implicit_grad)))
     assert np.all(np.isfinite(np.asarray(unrolled_grad)))
     np.testing.assert_allclose(

@@ -33,7 +33,8 @@ Differentiable energy and analytic forces
 :meth:`SCFSolver.energy_from_positions` returns the converged total energy as a
 pure, differentiable function of the nuclear coordinates: the integrals, grid and
 XC matrix are rebuilt from ``positions`` and the self-consistent density is found
-as an implicit fixed point (:mod:`opifex.neural.quantum.dft._energy`).
+as a fixed point (:mod:`opifex.neural.quantum.dft._energy`). Under the default
+:class:`~opifex.core.solver.ImplicitAdjoint`,
 :func:`~opifex.neural.quantum.dft._fixed_point.anderson_fixed_point` differentiates
 the converged fixed point via :func:`jax.lax.custom_root` +
 :func:`~opifex.core.solver.dense_tangent_solve` (or a caller-selected matrix-free
@@ -80,9 +81,8 @@ from opifex.neural.quantum.dft._energy import (
     _symmetric_orthogonaliser,
     assemble_integrals,
     build_fock,
+    converged_density,
     converged_density_direct,
-    converged_density_implicit,
-    converged_density_unrolled,
     DensitySolve,
     Functional,
     NeuralXCSpec,
@@ -216,36 +216,30 @@ class SCFSolver:
             positions, self._system, self._basis, self._grid_template, self._functional
         )
 
-    def energy_from_positions(self, positions: Array, *, differentiable: str = "implicit") -> Array:
+    def energy_from_positions(self, positions: Array) -> Array:
         """Converged Kohn-Sham total energy as a function of nuclear positions.
 
-        The self-consistent density is found as an *implicit fixed point* of the
-        Roothaan step regardless of the forward :class:`SolverMode` (direct
-        minimisation and the DIIS/fixed-point iteration converge to the same
-        Kohn-Sham density). Differentiating the implicit fixed point gives exact,
-        memory-cheap gradients via the implicit function theorem and avoids the
-        gauge-singular Hessian of the direct-minimisation parametrisation, so
-        :meth:`compute_forces` is robust for both modes.
+        The self-consistent density is found as a fixed point of the Roothaan step
+        regardless of the forward :class:`SolverMode` (direct minimisation and the
+        DIIS/fixed-point iteration converge to the same Kohn-Sham density), and is
+        differentiated as the solver's ``adjoint`` chooses. The default
+        :class:`~opifex.core.solver.ImplicitAdjoint` gives exact, memory-cheap gradients via
+        the implicit function theorem and avoids the gauge-singular Hessian of the
+        direct-minimisation parametrisation, so :meth:`compute_forces` is robust for both
+        modes.
 
         Args:
             positions: Nuclear positions in Bohr [Shape: (n_atoms, 3)].
-            differentiable: ``"implicit"`` (default) finds the density as an
-                implicit fixed point (IFT gradient); ``"unroll"`` runs a fixed
-                number of differentiable SCF steps (gradient cross-check).
 
         Returns:
             The scalar converged total energy (Hartree).
         """
-        return self._energy_from_positions(
-            positions, self._neural_spec, differentiable=differentiable
-        )
+        return self._energy_from_positions(positions, self._neural_spec)
 
     def _energy_from_positions(
         self,
         positions: Array,
         neural_spec: NeuralXCSpec | None,
-        *,
-        differentiable: str = "implicit",
     ) -> Array:
         """Converged total energy for ``positions`` with an explicit XC spec.
 
@@ -254,24 +248,15 @@ class SCFSolver:
         the converged energy with respect to the *traced* parameter state.
         """
         integrals = self._integrals(positions)
-        if differentiable == "unroll":
-            density = converged_density_unrolled(
-                integrals,
-                self._functional,
-                self._n_occupied,
-                n_steps=self._max_iterations,
-                neural_spec=neural_spec,
-            )
-        else:
-            density = converged_density_implicit(
-                integrals,
-                self._functional,
-                self._n_occupied,
-                tolerance=self._convergence_tolerance,
-                max_steps=self._max_iterations,
-                neural_spec=neural_spec,
-                adjoint=self._adjoint,
-            )
+        density = converged_density(
+            integrals,
+            self._functional,
+            self._n_occupied,
+            tolerance=self._convergence_tolerance,
+            max_steps=self._max_iterations,
+            neural_spec=neural_spec,
+            adjoint=self._adjoint,
+        )
         return total_energy(density, integrals, self._functional, neural_spec)
 
     def energy_from_state(self, state: nnx.State, positions: Array | None = None) -> Array:

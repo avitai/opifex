@@ -6,16 +6,16 @@ exchange-correlation-parameter gradients. Everything is a pure function of the
 the exchange-correlation matrix are all rebuilt from ``positions`` so that
 :func:`jax.grad` flows from the total energy down to the coordinates.
 
-Two differentiation paths are provided for the self-consistent density:
+The Roothaan/Kohn-Sham step ``D -> SCF_step(D)`` is solved by
+:func:`~opifex.neural.quantum.dft._fixed_point.anderson_fixed_point` and the self-consistent
+density is differentiated as its ``adjoint`` chooses, as in optimistix:
 
-* **Implicit (default)** -- the Roothaan/Kohn-Sham step ``D -> SCF_step(D)`` is
-  solved by :func:`~opifex.neural.quantum.dft._fixed_point.anderson_fixed_point`,
-  which wraps the converged fixed point in :func:`jax.lax.custom_root` using
-  :func:`~opifex.core.solver.dense_tangent_solve` by default (or a caller-selected
-  matrix-free tangent solver) so the gradient is exact via the implicit function
-  theorem (Zhang & Chan 2022, ``arXiv:2207.13836``).
-* **Unrolled** -- a fixed number of differentiable SCF steps, used only as a
-  sanity cross-check of the implicit gradient in the tests.
+* :class:`~opifex.core.solver.ImplicitAdjoint` (default) wraps the converged fixed point in
+  :func:`jax.lax.custom_root` with :func:`~opifex.core.solver.dense_tangent_solve` (or a
+  caller-selected matrix-free tangent solver), so the gradient is exact via the implicit
+  function theorem (Zhang & Chan 2022, ``arXiv:2207.13836``).
+* :class:`~opifex.core.solver.RecursiveCheckpointAdjoint` differentiates the executed SCF
+  iterations in reverse mode, which the tests use to cross-check the implicit gradient.
 
 The exchange-correlation matrix supports both the LDA (a single density-dependent
 potential) and the PBE GGA (the ``v_rho`` and ``v_sigma`` pair contracted with
@@ -427,7 +427,7 @@ def scf_fixed_point(
     """Solve the Kohn-Sham density fixed point with pure-JAX Anderson acceleration.
 
     The single self-consistency engine shared by the differentiable energy path
-    (:func:`converged_density_implicit`) and the forward solve
+    (:func:`converged_density`) and the forward solve
     (:meth:`opifex.neural.quantum.dft.scf.SCFSolver.solve`). Returns the full
     :class:`~opifex.neural.quantum.dft._fixed_point.FixedPointSolution` so callers
     can read the converged density (``.value``), iteration count
@@ -475,7 +475,7 @@ def scf_fixed_point(
     )
 
 
-def converged_density_implicit(
+def converged_density(
     integrals: _Integrals,
     functional: Functional,
     n_occupied: int,
@@ -485,13 +485,14 @@ def converged_density_implicit(
     neural_spec: NeuralXCSpec | None = None,
     adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint | None = None,
 ) -> Array:
-    r"""Converged density matrix via the implicit-function-theorem fixed point.
+    r"""Converged Kohn-Sham density matrix, differentiable as ``adjoint`` chooses.
 
     Solves the Roothaan step :math:`D \to f(D)` with
-    :class:`~opifex.neural.quantum.dft._fixed_point.AndersonAcceleration` and
-    differentiates the bare step ``f`` at the converged fixed point via
-    :func:`jax.lax.custom_root` with the adjoint's ``linear_solver`` (defaulting to
-    :func:`~opifex.core.solver.dense_tangent_solve`).
+    :class:`~opifex.neural.quantum.dft._fixed_point.AndersonAcceleration`. Under the default
+    :class:`~opifex.core.solver.ImplicitAdjoint` the bare step ``f`` is differentiated at the
+    converged fixed point via :func:`jax.lax.custom_root` with the adjoint's ``linear_solver``
+    (:func:`~opifex.core.solver.dense_tangent_solve` by default); under
+    :class:`~opifex.core.solver.RecursiveCheckpointAdjoint` the executed iterations are.
     """
     return scf_fixed_point(
         integrals,
@@ -502,27 +503,6 @@ def converged_density_implicit(
         neural_spec=neural_spec,
         adjoint=adjoint,
     ).value
-
-
-def converged_density_unrolled(
-    integrals: _Integrals,
-    functional: Functional,
-    n_occupied: int,
-    *,
-    n_steps: int,
-    neural_spec: NeuralXCSpec | None = None,
-) -> Array:
-    """Converged density via a fixed number of differentiable SCF steps.
-
-    Backpropagation flows through every step; used only to cross-check the
-    implicit-diff gradient.
-    """
-    density = _density_from_fock(integrals.core_hamiltonian, integrals.orthogonaliser, n_occupied)[
-        0
-    ]
-    for _ in range(n_steps):
-        density = _scf_step(density, integrals, functional, n_occupied, neural_spec)
-    return density
 
 
 def _cayley_orthonormal(parameters: Array, reference: Array, n_orbitals: int) -> Array:
@@ -681,9 +661,8 @@ __all__ = [
     "NeuralXCSpec",
     "assemble_integrals",
     "build_fock",
+    "converged_density",
     "converged_density_direct",
-    "converged_density_implicit",
-    "converged_density_unrolled",
     "scf_fixed_point",
     "total_energy",
 ]
