@@ -411,8 +411,9 @@ class TestUDESolver:
         # Create a network with zero output
         net = nnx.Linear(2, 2, rngs=rngs)
         # Zero out the weights and bias
-        net.kernel = nnx.Param(jnp.zeros_like(net.kernel.value))
-        net.bias = nnx.Param(jnp.zeros_like(net.bias.value))  # type: ignore[reportOptionalMemberAccess]
+        net.kernel = nnx.Param(jnp.zeros_like(net.kernel[...]))
+        assert net.bias is not None  # nnx.Linear has a bias by default
+        net.bias = nnx.Param(jnp.zeros_like(net.bias[...]))
 
         solver = UDESolver(
             known_dynamics_fn=exponential_decay,
@@ -552,8 +553,9 @@ class TestUDESolver:
             )
 
         net = nnx.Linear(3, 3, rngs=rngs)
-        net.kernel = nnx.Param(jnp.zeros_like(net.kernel.value))
-        net.bias = nnx.Param(jnp.zeros_like(net.bias.value))  # type: ignore[reportOptionalMemberAccess]
+        net.kernel = nnx.Param(jnp.zeros_like(net.kernel[...]))
+        assert net.bias is not None  # nnx.Linear has a bias by default
+        net.bias = nnx.Param(jnp.zeros_like(net.bias[...]))
 
         solver = UDESolver(
             known_dynamics_fn=lorenz,
