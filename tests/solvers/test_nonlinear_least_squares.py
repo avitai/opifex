@@ -3,19 +3,20 @@
 Covers three verification pillars:
 1. Numerical and theoretical accuracy in ``float32`` and ``float64`` for both primal
    solutions and reverse-mode gradients (closed-form weighted linear least squares,
-   SciPy MINPACK ``least_squares(method="lm")`` parity, pyadjoint Taylor remainder
-   convergence rate >= 1.9 on non-zero-residual nonlinear curves, ill-conditioned
-   ``float32`` QR vs Cholesky comparison, and ``float32``-vs-``float64`` accuracy).
+   exact ``1 / 1.1`` nonzero-residual strong-convexity minimiser and full-Hessian IFT
+   sensitivity bounds, pyadjoint Taylor remainder convergence rate >= 1.9 on
+   non-zero-residual nonlinear curves, ill-conditioned ``float32`` QR vs Cholesky
+   comparison, and ``float32``-vs-``float64`` accuracy).
 2. JAX and ``flax.nnx`` transformation compatibility (``jit``/``vmap`` ULP gradient
    agreement, ``expect_compiles`` single-trace caching, ``check_input_gradients``, and
    end-to-end ``@nnx.jit`` + ``nnx.Optimizer`` bi-level module training).
 3. Speed, FLOP accounting, and architectural contracts (10,000-curve batched ``vmap``
-   fit timed via ``calibrax.profiling.time_calls`` + ``FlopsCounter``, zero ``equinox``
-   stack imports, and ``opifex.core.solver`` / ``SolutionDistribution`` integration).
+   fit timed via ``calibrax.profiling.time_calls`` + ``FlopsCounter``, declared import
+   isolation, and ``opifex.core.solver`` / ``SolutionDistribution`` integration).
 """
 
-import ast
 import typing
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import jax
@@ -26,9 +27,9 @@ import pytest
 from calibrax.profiling import FlopsCounter, time_calls
 from flax import nnx
 from jax.test_util import check_grads
-from scipy.optimize import least_squares
 from substrax.testing.compiles import expect_compiles
 from substrax.testing.gradients import check_input_gradients, check_parameter_gradients
+from tests.core.solver._import_isolation import assert_allowed_imports
 from tests.fields.staggered_support import (
     gradient_transform_agreement,
     gradient_versus_central_difference,
@@ -36,13 +37,18 @@ from tests.fields.staggered_support import (
     TAYLOR_RATE_FLOOR,
     taylor_remainder_rates,
 )
+from tests.unrolled_differentiation_support import unrolled_fd_defect_check
 
 import opifex.solvers.nonlinear_least_squares as nls_mod
 from opifex.capabilities import UQ_CAPABILITIES
 from opifex.core.solver import (
+    dense_tangent_solve,
+    ForwardMode,
+    ImplicitAdjoint,
     IncompatibleProblemError,
     is_successful,
     Problem,
+    RecursiveCheckpointAdjoint,
     solve,
     Status,
 )
@@ -88,19 +94,24 @@ class _ObservationWeightNet(nnx.Module):
         return jax.nn.softplus(self.head(features).squeeze(-1)) + 0.1
 
 
-def test_zero_equinox_imports_and_capability_contracts() -> None:
-    """Module must have zero equinox-stack imports and register solver capabilities."""
-    source = Path(nls_mod.__file__).read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    banned = {"equinox", "optimistix", "lineax", "diffrax"}
-    imported_roots: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported_roots.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            imported_roots.add(node.module.split(".")[0])
+# Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a
+# convention rather than a derived algorithm-independent constant.
+_LAPACK_C = 30
 
-    assert imported_roots.isdisjoint(banned)
+
+def test_nls_import_isolation_and_capability_contracts() -> None:
+    """Module imports only declared JAX/Flax/Optax/Opifex foundations and registers capabilities."""
+    source = Path(nls_mod.__file__).read_text(encoding="utf-8")
+    allowed_roots = {
+        "__future__",
+        "collections",
+        "flax",
+        "jax",
+        "opifex",
+        "optax",
+        "typing",
+    }
+    assert_allowed_imports(nls_mod, allowed_roots)
     assert "TYPE_CHECKING" not in source
     for obj in (NonlinearLeastSquaresProblem, LevenbergMarquardt, levenberg_marquardt):
         assert typing.get_type_hints(obj)
@@ -163,15 +174,13 @@ def test_exact_weighted_linear_least_squares_values_and_jacobians(
 
         xtw = design.T * weights[None, :]
         xtwx = xtw @ design
-        exact_jac_y = jnp.linalg.solve(xtwx, xtw)
-        exact_theta = exact_jac_y @ y_obs
+        u_work = 0.5 * float(jnp.finfo(dtype).eps)
 
-        tol_val = 1e-12 if enable_x64 else 2e-5
         method = LevenbergMarquardt(
-            max_iterations=35,
-            gtol=tol_val,
-            xtol=tol_val,
-            ftol=tol_val,
+            max_iterations=50,
+            gtol=u_work,
+            xtol=u_work,
+            ftol=u_work,
             initial_damping=1e-6,
             linear_solver=linear_solver,
             lsmr_iterations=24,
@@ -187,17 +196,51 @@ def test_exact_weighted_linear_least_squares_values_and_jacobians(
             )
             return sol.fields["params"]
 
-        theta_hat = fit_params(y_obs)
+        sol_primal = levenberg_marquardt(
+            lambda th, y_t: design @ th - y_t,
+            theta0,
+            data=y_obs,
+            weights=weights,
+            method=method,
+        )
+        assert bool(sol_primal.is_converged)
+        assert int(sol_primal.stats["num_iterations"]) >= 1
+        theta_hat = sol_primal.fields["params"]
         jac_hat = jax.jacrev(fit_params)(y_obs)
 
-        eps = float(jnp.finfo(dtype).eps)
-        cond = float(np.linalg.cond(np.asarray(xtwx, dtype=np.float64)))
-        bound = (128.0 if linear_solver != "lsmr" else 1024.0) * cond * eps
+        with jax.enable_x64(True):
+            design_64 = np.asarray(design, dtype=np.float64)
+            w_sqrt_64 = np.sqrt(np.asarray(weights, dtype=np.float64))
+            a_w_64 = w_sqrt_64[:, None] * design_64
+            y_64 = np.asarray(y_obs, dtype=np.float64)
+            b_w_64 = w_sqrt_64 * y_64
+            xtw_64 = np.asarray(xtw, dtype=np.float64)
+            xtwx_64 = np.asarray(xtwx, dtype=np.float64)
+            th_64 = np.asarray(theta_hat, dtype=np.float64)
+            exact_th_64 = np.linalg.solve(xtwx_64, xtw_64 @ y_64)
+            exact_jac_64 = np.linalg.solve(xtwx_64, xtw_64)
+            cond_xtwx_1 = float(np.linalg.cond(xtwx_64, 1))
+            r_w_64 = b_w_64 - a_w_64 @ th_64
 
-        rel_val = float(jnp.linalg.norm(theta_hat - exact_theta) / jnp.linalg.norm(exact_theta))
-        rel_jac = float(jnp.linalg.norm(jac_hat - exact_jac_y) / jnp.linalg.norm(exact_jac_y))
-        assert rel_val <= bound
-        assert rel_jac <= bound
+        # LAPACK dqrt17 (IRESID=2): nonzero-residual weighted least-squares optimality (max(6, 3, 1)).
+        bwd_ratio = float(np.linalg.norm(r_w_64.reshape(1, -1) @ a_w_64, 1)) / (
+            float(np.linalg.norm(a_w_64, 1))
+            * float(np.linalg.norm(r_w_64, np.inf))
+            * max(6, 3, 1)
+            * u_work
+        )
+        # LAPACK dget04: weighted least-squares forward error (1-norm, kappa_1, no dim factor).
+        fwd_ratio = float(np.linalg.norm(th_64 - exact_th_64, 1)) / (
+            cond_xtwx_1 * float(np.linalg.norm(exact_th_64, 1)) * u_work
+        )
+        jac_ratio = float(
+            np.linalg.norm(
+                np.ravel(np.asarray(jac_hat, dtype=np.float64)) - np.ravel(exact_jac_64), 1
+            )
+        ) / (cond_xtwx_1 * float(np.linalg.norm(np.ravel(exact_jac_64), 1)) * u_work)
+        assert bwd_ratio < _LAPACK_C
+        assert fwd_ratio < _LAPACK_C
+        assert jac_ratio < _LAPACK_C
 
 
 def test_qr_outperforms_cholesky_on_ill_conditioned_float32_jacobian() -> None:
@@ -240,69 +283,150 @@ def test_qr_outperforms_cholesky_on_ill_conditioned_float32_jacobian() -> None:
                 scaling="identity",
             ),
         )
-        err_qr = float(jnp.linalg.norm(sol_qr.fields["params"] - theta_true_32))
         err_cho = float(jnp.linalg.norm(sol_cho.fields["params"] - theta_true_32))
-        assert err_qr < 1e-4
+        u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+        a_lauchli_64 = np.asarray(a_32, dtype=np.float64)
+        cond_a_1 = float(
+            np.linalg.norm(a_lauchli_64, 1) * np.linalg.norm(np.linalg.pinv(a_lauchli_64), 1)
+        )
+        theta_true_64 = np.asarray(theta_true_32, dtype=np.float64)
+        err_qr_1 = float(
+            np.linalg.norm(np.asarray(sol_qr.fields["params"], dtype=np.float64) - theta_true_64, 1)
+        )
+        # LAPACK dget04: consistent least-squares forward error (1-norm, kappa_1, no dim factor).
+        qr_ratio = err_qr_1 / (cond_a_1 * float(np.linalg.norm(theta_true_64, 1)) * u_32)
+        assert qr_ratio < _LAPACK_C
         assert err_cho > 1.0
 
 
-def test_matches_scipy_least_squares_within_conditioning_bound() -> None:
-    """float64 fit on noisy weighted 4PL Hill data matches SciPy TRF SVD within 64*cond*eps64."""
+def _verify_1_over_1_1_method(
+    method: LevenbergMarquardt,
+    residual_fn: typing.Callable[[jax.Array, tuple[jax.Array, jax.Array]], jax.Array],
+    theta0: jax.Array,
+    a_vec: jax.Array,
+    b_vec: jax.Array,
+    c_vec: jax.Array,
+    s_zero: jax.Array,
+    dtype: jnp.dtype,
+) -> None:
+    """Assert LAPACK dqrt17 optimality and dget04 forward/IFT bounds."""
+    u_round = 0.5 * float(jnp.finfo(dtype).eps)
+    sol = levenberg_marquardt(residual_fn, theta0, data=(c_vec, s_zero), method=method)
+    assert bool(sol.is_converged)
+    assert int(sol.stats["num_iterations"]) >= 1
+
+    th_64 = np.asarray(sol.fields["params"], dtype=np.float64)
+    c_64 = np.asarray(c_vec, dtype=np.float64)
+    a_64 = np.asarray(a_vec, dtype=np.float64)
+    b_64 = np.asarray(b_vec, dtype=np.float64)
+    th_star_64 = c_64 / 1.1
+    u_64_vec = 1.1 * th_64 - c_64
+    r_top_64 = np.sqrt(2.0 * a_64) * u_64_vec
+    r_bot_64 = np.sqrt(2.0) * (0.1 * (u_64_vec**2) + b_64)
+    r_64 = np.concatenate([r_top_64, r_bot_64])
+    j_top_64 = np.diag(1.1 * np.sqrt(2.0 * a_64))
+    j_bot_64 = np.diag(1.1 * np.sqrt(2.0) * 0.2 * u_64_vec)
+    j_64 = np.vstack([j_top_64, j_bot_64])
+    dist_1 = float(np.linalg.norm(th_64 - th_star_64, 1))
+    with localcontext() as ctx:
+        ctx.prec = 60
+        exact_cost = float(sum(Decimal(float(x)) ** 2 for x in b_64))
+    # At the minimiser 1.1 theta = c the minimum cost is sum_i b_i^2 for any a, c and s
+    # (the residual above), so a, c and s have zero partials and kappa over b is 2.
     with jax.enable_x64(True):
-        log_conc = jnp.linspace(-9.0, -4.0, 16, dtype=jnp.float64)
-        true_params = jnp.array([5.0, 95.0, -6.5, 1.35], dtype=jnp.float64)
-        rng = np.random.default_rng(17)
-        noise = jnp.asarray(rng.normal(0.0, 0.6, size=log_conc.shape), dtype=jnp.float64)
-        weights = jnp.linspace(0.8, 1.5, 16, dtype=jnp.float64)
-        sqrt_w_np = np.sqrt(np.asarray(weights))
-        y_obs = _hill_4pl(true_params, log_conc) + noise
-        init_params = jnp.array([0.0, 100.0, -6.0, 1.0], dtype=jnp.float64)
+        b_in_64 = jnp.asarray(b_64, dtype=jnp.float64)
+        cost_grad = jax.grad(lambda b_in: jnp.sum(b_in * b_in))(b_in_64)
+        cond_cost_1 = max(1.0, float(jnp.sum(jnp.abs(cost_grad) * jnp.abs(b_in_64))) / exact_cost)
+    th_star_norm_1 = float(np.linalg.norm(th_star_64, 1))
+    hess_star_diag = 2.0 * (1.1**2) * (a_64 + b_64 / 5.0)
+    cond_h = float(np.max(hess_star_diag) / np.min(hess_star_diag))
+    exact_jac_c_64 = np.eye(3, dtype=np.float64) / 1.1
+    exact_jac_s_64 = np.diag(1.0 / (2.2 * (a_64 + b_64 / 5.0)))
 
-        sol = levenberg_marquardt(
-            _hill_residual,
-            init_params,
-            data=(log_conc, y_obs),
-            weights=weights,
-            method=LevenbergMarquardt(
+    # Mixed condition of the minimum cost sum(b_i^2) is kappa = 2.0, derived above (Gohberg &
+    # Koltracht 1993, Eq. 2.7; Beltrán, Noferini & Vannieuwenhoven 2024, Thm. 5.11).
+    cost_ratio = abs(float(np.asarray(sol.metrics["cost"], dtype=np.float64)) - exact_cost) / (
+        cond_cost_1 * exact_cost * u_round
+    )
+    assert cost_ratio < _LAPACK_C
+    # LAPACK dqrt17 (IRESID=2): nonzero-residual least-squares optimality (max(6, 3, 1)).
+    opt_ratio = float(np.linalg.norm(r_64.reshape(1, -1) @ j_64, 1)) / (
+        float(np.linalg.norm(j_64, 1))
+        * float(np.linalg.norm(r_64, np.inf))
+        * max(6, 3, 1)
+        * u_round
+    )
+    assert opt_ratio < _LAPACK_C
+    # LAPACK dget04: nonlinear least-squares minimizer forward error (1-norm, kappa_1, no dim factor).
+    assert dist_1 / (cond_h * th_star_norm_1 * u_round) < _LAPACK_C
+
+    jac_c, jac_s = jax.jacrev(
+        lambda c_in, s_in, m=method: levenberg_marquardt(
+            residual_fn, theta0, data=(c_in, s_in), method=m
+        ).fields["params"],
+        argnums=(0, 1),
+    )(c_vec, s_zero)
+
+    for jac_num, jac_ref_np in ((jac_c, exact_jac_c_64), (jac_s, exact_jac_s_64)):
+        jac_num_flat = np.ravel(np.asarray(jac_num, dtype=np.float64))
+        jac_ref_flat = np.ravel(jac_ref_np)
+        ref_norm_1 = float(np.linalg.norm(jac_ref_flat, 1))
+        err_norm_1 = float(np.linalg.norm(jac_num_flat - jac_ref_flat, 1))
+        # LAPACK dget04: full-Hessian IFT Jacobian forward error (1-norm, kappa_1, no dim factor).
+        assert err_norm_1 / (cond_h * ref_norm_1 * u_round) < _LAPACK_C
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("linear_solver", ["qr", "cholesky", "lsmr"])
+def test_nonzero_residual_exact_1_over_1_1_minimiser_and_full_hessian_ift(
+    dtype: jnp.dtype,
+    linear_solver: LinearSolverKind,
+) -> None:
+    r"""Verify nonzero-residual nonlinear least squares against exact closed-form solution.
+
+    Consider residual ``r(theta, c, s)`` in ``R^{2d}`` with ``u = 1.1 * theta - c``:
+      ``r_top = sqrt(2 a) * u - s / sqrt(2 a)``,
+      ``r_bot = sqrt(2) * (0.1 * u^2 + b)``  (with ``a_i, b_i > 0``).
+    At ``s = 0``, ``0.5 * ||r||_2^2 = sum_i a_i u_i^2 + sum_i (0.1 u_i^2 + b_i)^2`` is
+    strictly strongly convex with global modulus ``mu = 2 * 1.1^2 * min_i(a_i + b_i / 5)``,
+    unique minimiser ``theta*(c, 0) = c / 1.1`` with strictly nonzero residual cost
+    ``sum_i b_i^2``, exact ``d(theta*)/dc = (1 / 1.1) I``, and exact full-Hessian IFT
+    sensitivity ``d(theta*)/ds|_{s=0} = diag(1 / (2.2 * (a_i + b_i / 5)))`` (which differs
+    from the Gauss-Newton ``J^T J`` inverse ``diag(1 / (2.2 * a_i))`` whenever ``b_i > 0``).
+    """
+    enable_x64 = dtype == jnp.float64
+    with jax.enable_x64(enable_x64):
+        u_round = 0.5 * float(jnp.finfo(dtype).eps)
+        a_vec = jnp.array([1.0, 2.0, 1.5], dtype=dtype)
+        b_vec = jnp.array([2.5, 1.5, 2.0], dtype=dtype)
+        c_vec = jnp.array([1.3, -2.1, 0.8], dtype=dtype)
+        s_zero = jnp.zeros(3, dtype=dtype)
+        theta0 = jnp.zeros(3, dtype=dtype)
+
+        def residual_fn(theta: jax.Array, data: tuple[jax.Array, jax.Array]) -> jax.Array:
+            c_in, s_in = data
+            u = jnp.asarray(1.1, dtype=dtype) * theta - c_in
+            sqrt_2a = jnp.sqrt(2.0 * a_vec)
+            r_top = sqrt_2a * u - s_in / sqrt_2a
+            r_bot = jnp.sqrt(jnp.asarray(2.0, dtype=dtype)) * (
+                jnp.asarray(0.1, dtype=dtype) * (u * u) + b_vec
+            )
+            return jnp.concatenate([r_top, r_bot])
+
+        methods = [
+            LevenbergMarquardt(
                 max_iterations=80,
-                gtol=1e-14,
-                xtol=1e-14,
-                ftol=1e-14,
-                linear_solver="qr",
-            ),
-        )
-        assert bool(sol.is_converged)
-
-        def scipy_res_fn(th_np: np.ndarray) -> np.ndarray:
-            r = np.asarray(_hill_residual(jnp.asarray(th_np), (log_conc, y_obs)))
-            return sqrt_w_np * r
-
-        jac_jit = jax.jit(
-            jax.jacfwd(lambda th: jnp.sqrt(weights) * _hill_residual(th, (log_conc, y_obs)))
-        )
-
-        def scipy_jac_fn(th_np: np.ndarray) -> np.ndarray:
-            return np.asarray(jac_jit(jnp.asarray(th_np)))
-
-        scipy_res = least_squares(
-            scipy_res_fn,
-            np.asarray(init_params),
-            jac=scipy_jac_fn,  # type: ignore[arg-type]
-            method="trf",
-            x_scale="jac",
-            ftol=3e-16,
-            xtol=1e-14,
-            gtol=1e-14,
-        )
-        jac_opt = scipy_jac_fn(scipy_res.x)
-        cond_jtj = float(np.linalg.cond(jac_opt.T @ jac_opt))
-        eps64 = float(np.finfo(np.float64).eps)
-
-        rel_err = float(
-            np.linalg.norm(np.asarray(sol.fields["params"]) - scipy_res.x)
-            / np.linalg.norm(scipy_res.x)
-        )
-        assert rel_err <= 64.0 * cond_jtj * eps64
+                gtol=u_round,
+                xtol=u_round,
+                ftol=u_round,
+                linear_solver=linear_solver,
+                lsmr_iterations=48,
+            )
+        ]
+        for method in methods:
+            _verify_1_over_1_1_method(
+                method, residual_fn, theta0, a_vec, b_vec, c_vec, s_zero, dtype
+            )
 
 
 @pytest.mark.parametrize("linear_solver", ["qr", "cholesky", "lsmr"])
@@ -326,7 +450,7 @@ def test_nonzero_residual_implicit_diff_taylor_test_and_central_diff(
             ftol=1e-14,
             linear_solver=linear_solver,
             lsmr_iterations=64,
-            implicit_diff=True,
+            adjoint=ImplicitAdjoint(),
         )
 
         def scalar_loss(inputs: tuple[jax.Array, ...]) -> jax.Array:
@@ -367,7 +491,8 @@ def test_float32_value_and_gradient_accuracy_against_float64_oracle() -> None:
     probe_64 = np.array([0.2, -0.1, 1.5, 0.8], dtype=np.float64)
 
     with jax.enable_x64(True):
-        method_64 = LevenbergMarquardt(max_iterations=60, gtol=1e-12, xtol=1e-12, ftol=1e-12)
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        method_64 = LevenbergMarquardt(max_iterations=80, gtol=u_64, xtol=u_64, ftol=u_64)
         sol_64 = levenberg_marquardt(
             _hill_residual,
             jnp.asarray(init_64),
@@ -385,17 +510,21 @@ def test_float32_value_and_gradient_accuracy_against_float64_oracle() -> None:
                 jnp.asarray(probe_64),
             )
         )(jnp.asarray(y_64))
-        jac_64 = jax.jacfwd(
-            lambda th: _hill_residual(th, (jnp.asarray(log_conc_64), jnp.asarray(y_64)))
+        hess_64 = jax.hessian(
+            lambda th: (
+                0.5
+                * jnp.sum(_hill_residual(th, (jnp.asarray(log_conc_64), jnp.asarray(y_64))) ** 2)
+            )
         )(sol_64.fields["params"])
-        cond_j = float(np.linalg.cond(np.asarray(jac_64)))
+        cond_h_1 = float(np.linalg.cond(np.asarray(hess_64), 1))
 
+    u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
     with jax.enable_x64(False):
         log_conc_32 = jnp.asarray(log_conc_64, dtype=jnp.float32)
         y_32 = jnp.asarray(y_64, dtype=jnp.float32)
         init_32 = jnp.asarray(init_64, dtype=jnp.float32)
         probe_32 = jnp.asarray(probe_64, dtype=jnp.float32)
-        method_32 = LevenbergMarquardt(max_iterations=50, gtol=1e-5, xtol=1e-6, ftol=1e-6)
+        method_32 = LevenbergMarquardt(max_iterations=80, gtol=u_32, xtol=u_32, ftol=u_32)
 
         sol_32 = levenberg_marquardt(
             _hill_residual,
@@ -415,47 +544,201 @@ def test_float32_value_and_gradient_accuracy_against_float64_oracle() -> None:
             )
         )(y_32)
 
-    eps32 = float(np.finfo(np.float32).eps)
-    val_rel = float(
-        np.linalg.norm(np.asarray(sol_32.fields["params"]) - np.asarray(sol_64.fields["params"]))
-        / np.linalg.norm(np.asarray(sol_64.fields["params"]))
+    with jax.enable_x64(True):
+        th_64 = np.asarray(sol_64.fields["params"], dtype=np.float64)
+        th_32_64_jax = sol_32.fields["params"].astype(jnp.float64)
+        data_64 = (jnp.asarray(log_conc_64), jnp.asarray(y_64))
+        r_hill_64 = np.asarray(_hill_residual(th_32_64_jax, data_64))
+        j_hill_64 = np.asarray(jax.jacfwd(lambda th: _hill_residual(th, data_64))(th_32_64_jax))
+    val_err_1 = float(
+        np.linalg.norm(np.asarray(sol_32.fields["params"], dtype=np.float64) - th_64, 1)
     )
-    grad_rel = float(
-        np.linalg.norm(np.asarray(grad_32) - np.asarray(grad_64))
-        / np.linalg.norm(np.asarray(grad_64))
-    )
+    grad_64_np = np.asarray(grad_64, dtype=np.float64)
+    grad_err_1 = float(np.linalg.norm(np.asarray(grad_32, dtype=np.float64) - grad_64_np, 1))
     assert bool(sol_32.is_converged)
-    assert val_rel <= 64.0 * cond_j * eps32
-    assert grad_rel <= 128.0 * cond_j * eps32
-
-
-@pytest.mark.parametrize("implicit_diff", [True, False])
-def test_stationary_initial_guess_and_dict_pytree_params(implicit_diff: bool) -> None:
-    """Zero-residual start converges in 0 steps with finite gradients and dict pytree support."""
-    target = {"offset": jnp.array(1.5), "slope": jnp.array([-0.5, 2.0])}
-    method = LevenbergMarquardt(max_iterations=15, gtol=1e-6, implicit_diff=implicit_diff)
-
-    def solve_loss(tgt_slope: jax.Array) -> jax.Array:
-        sol = levenberg_marquardt(
-            lambda p, s_t: jnp.concatenate([jnp.atleast_1d(p["offset"] - 1.5), p["slope"] - s_t]),
-            {"offset": jnp.array(1.5), "slope": tgt_slope},
-            data=tgt_slope,
-            method=method,
-        )
-        return jnp.sum(sol.fields["params"]["slope"] ** 2)
-
-    sol0 = levenberg_marquardt(
-        lambda p: jnp.concatenate(
-            [jnp.atleast_1d(p["offset"] - 1.5), p["slope"] - target["slope"]]
-        ),
-        target,
-        method=method,
+    # LAPACK dqrt17 (IRESID=2): nonzero-residual least-squares optimality (max(12, 4, 1)).
+    bwd_32_ratio = float(np.linalg.norm(r_hill_64.reshape(1, -1) @ j_hill_64, 1)) / (
+        float(np.linalg.norm(j_hill_64, 1))
+        * float(np.linalg.norm(r_hill_64, np.inf))
+        * max(12, 4, 1)
+        * u_32
     )
-    assert int(sol0.status) == int(Status.SUCCESS)
-    assert int(sol0.stats["num_iterations"]) == 0
+    # LAPACK dget04: nonlinear least-squares parameter and gradient forward error (1-norm, kappa_1).
+    fwd_32_ratio = val_err_1 / (cond_h_1 * float(np.linalg.norm(th_64, 1)) * u_32)
+    grad_32_ratio = grad_err_1 / (cond_h_1 * float(np.linalg.norm(grad_64_np, 1)) * u_32)
+    assert bwd_32_ratio < _LAPACK_C
+    assert fwd_32_ratio < _LAPACK_C
+    assert grad_32_ratio < _LAPACK_C
 
-    grad_at_zero = jax.grad(solve_loss)(jnp.zeros((2,)))
-    assert bool(jnp.all(jnp.isfinite(grad_at_zero)))
+
+def test_singular_tangent_consistency_and_both_loop_modes_ad() -> None:
+    """Singular Hessian r = th0 + th1 - y returns [nan, nan] tangents in both jacrev and
+    jacfwd across LM (qr, cholesky, lsmr), Gauss-Newton, and BFGSSolver, while well-posed
+    fits differentiate under each adjoint in the modes it supports."""
+    y_val = jnp.float32(2.0)
+    th_init = jnp.array([0.5, 0.5], dtype=jnp.float32)
+
+    for method in (
+        LevenbergMarquardt(linear_solver="qr"),
+        LevenbergMarquardt(linear_solver="cholesky"),
+        LevenbergMarquardt(linear_solver="lsmr"),
+    ):
+        sing_fn = lambda y, m=method: levenberg_marquardt(
+            lambda th, rhs: jnp.atleast_1d(th[0] + th[1] - rhs),
+            th_init,
+            data=y,
+            method=m,
+        ).fields["params"]
+        jac_rev_y = jax.jacrev(sing_fn)(y_val)
+        jac_fwd_y = jax.jacfwd(sing_fn)(y_val)
+        assert jac_rev_y.shape == (2,)
+        assert bool(jnp.all(jnp.isnan(jac_rev_y)))
+        assert bool(jnp.all(jnp.isnan(jac_fwd_y)))
+
+    # Early exit, and AD in the modes each adjoint supports: ImplicitAdjoint both, the
+    # checkpointed unrolled loop reverse only (it refuses forward mode, as optimistix's does):
+    with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        target = jnp.array([1.5, -0.8], dtype=jnp.float64)
+        init_p = jnp.zeros(2, dtype=jnp.float64)
+        half_eye_flat = np.ravel(0.5 * np.eye(2, dtype=np.float64))
+        half_norm_1 = float(np.linalg.norm(half_eye_flat, 1))
+        for adjoint in (ImplicitAdjoint(), RecursiveCheckpointAdjoint()):
+            m = LevenbergMarquardt(
+                max_iterations=40, gtol=u_64, xtol=u_64, ftol=u_64, adjoint=adjoint
+            )
+            sol = levenberg_marquardt(lambda th, t: 2.0 * th - t, init_p, data=target, method=m)
+            assert bool(sol.is_converged)
+            assert int(sol.stats["num_iterations"]) <= 5
+
+            def fit_fn(t_in: jax.Array, method_i=m) -> jax.Array:
+                return levenberg_marquardt(
+                    lambda th, t: 2.0 * th - t, init_p, data=t_in, method=method_i
+                ).fields["params"]
+
+            jacobians = [jax.jacrev(fit_fn)(target)]
+            if isinstance(adjoint, ImplicitAdjoint):
+                jacobians.append(jax.jacfwd(fit_fn)(target))
+            else:
+                with pytest.raises(TypeError, match="custom_vjp"):
+                    jax.jacfwd(fit_fn)(target)
+            for jacobian_ad in jacobians:
+                # LAPACK dget04: scaled-identity Jacobian forward error (1-norm, kappa_1 = 1).
+                assert (
+                    float(np.linalg.norm(np.ravel(np.asarray(jacobian_ad)) - half_eye_flat, 1))
+                    / (1.0 * half_norm_1 * u_64)
+                    < _LAPACK_C
+                )
+
+
+def test_stationary_initial_guess_and_dict_pytree_params() -> None:
+    """Dict pytree params: implicit mode recovers exact J* = I / 1.1 at d in {0, 1e-12}."""
+    with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        w_obs = jnp.array([1.0, 2.5, 4.0], dtype=jnp.float64)
+        kappa_h = 4.0
+        exact_j_flat = np.ravel(np.eye(3, dtype=np.float64) / 1.1)
+        j_norm_1 = float(np.linalg.norm(exact_j_flat, 1))
+
+        def dict_residual(params: dict[str, jax.Array], c_vec: jax.Array) -> jax.Array:
+            p_flat = jnp.concatenate([jnp.atleast_1d(params["offset"]), params["slope"]])
+            u = 1.1 * p_flat - c_vec
+            return jnp.sqrt(w_obs) * (u + 0.05 * (u * u))
+
+        def pack_dict(vec: jax.Array) -> dict[str, jax.Array]:
+            return {"offset": vec[0], "slope": vec[1:]}
+
+        def unpack_dict(params: dict[str, jax.Array]) -> jax.Array:
+            return jnp.concatenate([jnp.atleast_1d(params["offset"]), params["slope"]])
+
+        c0 = jnp.array([1.65, -0.55, 2.2], dtype=jnp.float64)
+        u_dir = jnp.array([0.6, -0.6, 0.5], dtype=jnp.float64)
+
+        imp_method = LevenbergMarquardt(
+            max_iterations=40, gtol=u_64, xtol=u_64, ftol=u_64, adjoint=ImplicitAdjoint()
+        )
+        x_star = c0 / 1.1
+        x_star_norm_1 = float(np.linalg.norm(np.asarray(x_star), 1))
+        for d_off in (0.0, 1e-12):
+            init_dict = pack_dict(x_star + d_off * u_dir)
+            sol0 = levenberg_marquardt(dict_residual, init_dict, data=c0, method=imp_method)
+            assert bool(sol0.is_converged)
+            if d_off == 0.0:
+                assert int(sol0.status) == int(Status.SUCCESS)
+                assert int(sol0.stats["num_iterations"]) == 0
+            th_hat = unpack_dict(sol0.fields["params"])
+            x_err_1 = float(np.linalg.norm(np.asarray(th_hat - x_star), 1))
+            # LAPACK dget04: square minimizer & Jacobian forward error (1-norm, kappa_1 = 4).
+            assert x_err_1 / (kappa_h * x_star_norm_1 * u_64) < _LAPACK_C
+            fn_imp = lambda c, p0=init_dict: unpack_dict(
+                levenberg_marquardt(dict_residual, p0, data=c, method=imp_method).fields["params"]
+            )
+            assert (
+                float(
+                    np.linalg.norm(np.ravel(np.asarray(jax.jacfwd(fn_imp)(c0))) - exact_j_flat, 1)
+                )
+                / (kappa_h * j_norm_1 * u_64)
+                < _LAPACK_C
+            )
+            assert (
+                float(
+                    np.linalg.norm(np.ravel(np.asarray(jax.jacrev(fn_imp)(c0))) - exact_j_flat, 1)
+                )
+                / (kappa_h * j_norm_1 * u_64)
+                < _LAPACK_C
+            )
+
+
+def test_unrolled_recursive_checkpoint_dict_pytree_params() -> None:
+    """Unrolled LM (RecursiveCheckpointAdjoint) differentiates the executed map in reverse mode
+    (0 steps -> 0; >0 -> FD) and refuses forward mode."""
+    with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        w_obs = jnp.array([1.0, 2.5, 4.0], dtype=jnp.float64)
+
+        def dict_residual(params: dict[str, jax.Array], c_vec: jax.Array) -> jax.Array:
+            p_flat = jnp.concatenate([jnp.atleast_1d(params["offset"]), params["slope"]])
+            u = 1.1 * p_flat - c_vec
+            return jnp.sqrt(w_obs) * (u + 0.05 * (u * u))
+
+        def pack_dict(vec: jax.Array) -> dict[str, jax.Array]:
+            return {"offset": vec[0], "slope": vec[1:]}
+
+        def unpack_dict(params: dict[str, jax.Array]) -> jax.Array:
+            return jnp.concatenate([jnp.atleast_1d(params["offset"]), params["slope"]])
+
+        c0 = jnp.array([1.65, -0.55, 2.2], dtype=jnp.float64)
+        unr_method = LevenbergMarquardt(
+            max_iterations=4,
+            gtol=1e-12,
+            xtol=1e-12,
+            ftol=1e-12,
+            adjoint=RecursiveCheckpointAdjoint(),
+        )
+        # At d = 0 (0 steps executed), output equals init_dict independent of c: dx_0/dc == 0
+        exact_init = pack_dict(c0 / 1.1)
+        sol_unr0 = levenberg_marquardt(dict_residual, exact_init, data=c0, method=unr_method)
+        assert int(sol_unr0.stats["num_iterations"]) == 0
+        fn_unr_zero = lambda c: unpack_dict(
+            levenberg_marquardt(dict_residual, exact_init, data=c, method=unr_method).fields[
+                "params"
+            ]
+        )
+        np.testing.assert_array_equal(np.asarray(jax.jacrev(fn_unr_zero)(c0)), np.zeros((3, 3)))
+        with pytest.raises(TypeError, match="custom_vjp"):
+            jax.jacfwd(fn_unr_zero)(c0)
+
+        # Away from stationary start (fixed 4-step executed trajectory):
+        cold_init = pack_dict(jnp.zeros(3, dtype=jnp.float64))
+        fn_unr_cold = lambda c: unpack_dict(
+            levenberg_marquardt(dict_residual, cold_init, data=c, method=unr_method).fields[
+                "params"
+            ]
+        )
+        j_unr_rev = jax.jit(jax.jacrev(fn_unr_cold))(c0)
+        # Labelled numerical-differentiation defect detector: piecewise trust-region trajectory
+        # has no closed-form or complex-step derivative.
+        assert unrolled_fd_defect_check(fn_unr_cold, c0, j_unr_rev, u_64) < _LAPACK_C
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -650,3 +933,21 @@ def test_vmap_10000_hill_curves_single_compile_and_profile() -> None:
     timing = time_calls(lambda: fit_batch(y_batch_a), warmup=1, iterations=2)
     assert flops.total_flops > 0
     assert timing.median_sec > 0.0
+
+
+def test_the_adjoint_defaults_to_implicit_with_a_dense_tangent_solve() -> None:
+    """The default differentiates the solution, as optimistix's default does."""
+    adjoint = LevenbergMarquardt().adjoint
+    assert isinstance(adjoint, ImplicitAdjoint)
+    assert adjoint.linear_solver is dense_tangent_solve
+
+
+def test_an_ode_adjoint_is_refused() -> None:
+    """Only ImplicitAdjoint and RecursiveCheckpointAdjoint differentiate a least-squares fit."""
+    with pytest.raises(TypeError, match="ImplicitAdjoint or RecursiveCheckpointAdjoint"):
+        levenberg_marquardt(
+            lambda th, t: th - t,
+            jnp.zeros(2),
+            data=jnp.ones(2),
+            method=LevenbergMarquardt(adjoint=ForwardMode()),  # pyright: ignore[reportArgumentType]
+        )

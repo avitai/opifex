@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fit_exact_gp`, `fit_heteroscedastic_exact_gp`, and `nonpositive_message` preserve input floating dtypes and delegate concrete scalar extraction to `calibrax.core.eager_scalar_float`.
 - `predict_linear_multi_fidelity_gp` and `predict_nonlinear_multi_fidelity_gp` validate `target_level` bounds via `ValueError`, and `predict_linear_multi_fidelity_gp` clamps posterior variance at `0.0` instead of `1e-6`.
 - `local_penalization` in `opifex.uncertainty.active` uses `optax.safe_norm` so gradients at coinciding pending points are finite `0.0`.
+- `LevenbergMarquardt` in `opifex.solvers.nonlinear_least_squares` replaces `implicit_diff: bool` with
+  `adjoint`, optimistix's choice: `ImplicitAdjoint()` (default) differentiates the solution by the
+  implicit function theorem with its `linear_solver`, `dense_tangent_solve` by default (returning
+  `NaN` on singular Hessians consistently across `linear_solver` choices and `BFGSSolver`, and
+  guarded via `is_successful(status)`), and `RecursiveCheckpointAdjoint()` differentiates the
+  executed finite iteration map in reverse mode. Either way the fit runs one early-exiting loop.
 - `solve_stiff_ode` in `opifex.solvers.stiff_ode` deduplicates working floating-dtype inference and pytree casting through `opifex.core.solver`.
 
 ### Changed
