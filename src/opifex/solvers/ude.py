@@ -36,7 +36,7 @@ from jaxtyping import Array, Float
 from opifex.core.solver.adjoint import DirectAdjoint, ForwardMode, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import infer_inexact_dtype
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
+from opifex.core.solver.status import is_successful, Status
 
 
 # Tsitouras (2011, Table 1) 7-stage FSAL 5(4) explicit Runge-Kutta tableau.
@@ -609,6 +609,25 @@ def tsit5_solve(
     )
 
 
+def _validate_ode_module_mode(module: nnx.Module) -> None:
+    """Reject active stochastic Dropout or batch-statistics BatchNorm in ODE vector fields."""
+    for _path, sub in nnx.iter_graph(module):
+        if not isinstance(sub, nnx.Module):
+            continue
+        det = getattr(sub, "deterministic", None)
+        if det is False and not (isinstance(sub, nnx.Dropout) and sub.rate == 0.0):
+            raise ValueError(
+                "Adaptive ODE integration requires a deterministic vector field; found "
+                f"{type(sub).__name__} with deterministic=False (call .eval() first)."
+            )
+        if getattr(sub, "use_running_average", None) is False:
+            raise ValueError(
+                "Adaptive ODE integration evaluates single state vectors (batch=1) and "
+                f"cannot compute batch statistics; found {type(sub).__name__} with "
+                "use_running_average=False (call .eval() first)."
+            )
+
+
 class NeuralODE(nnx.Module):
     """Neural ODE wrapping an ``nnx.Module`` vector field integrated via pure-JAX Tsit5."""
 
@@ -655,8 +674,8 @@ class NeuralODE(nnx.Module):
         y0: Float[Array, "dim"],
         ts: Float[Array, "n_times"],
         config: UDEConfig | None = None,
-    ) -> Float[Array, "n_times dim"]:
-        """Integrate the Neural ODE from ``y0`` over ``ts``.
+    ) -> Solution:
+        """Integrate the Neural ODE from ``y0`` over ``ts`` and return a :class:`Solution`.
 
         Args:
             y0: Initial state ``(state_dim,)``.
@@ -664,17 +683,10 @@ class NeuralODE(nnx.Module):
             config: Optional override configuration.
 
         Returns:
-            Trajectory array of shape ``(n_times, state_dim)``.
+            :class:`Solution` carrying ``fields["y"]``, ``fields["t"]``, ``status``,
+            and ``stats["num_steps"]``.
         """
-        cfg = config or self.config
-        graphdef, params, rest_state = nnx.split(self, nnx.Param, ...)
-
-        def rhs(t_val: Array, y_val: Array, mod_params: nnx.State) -> Array:
-            """Evaluate the merged module vector field at ``(t_val, y_val)``."""
-            merged = nnx.merge(graphdef, mod_params, rest_state)
-            return merged.vector_field(t_val, y_val)
-
-        return tsit5_solve(rhs, y0, ts, config=cfg, args=params).fields["y"]
+        return _solve_nnx_ode(self, y0, ts, config)
 
 
 class UDESolver(nnx.Module):
@@ -728,8 +740,8 @@ class UDESolver(nnx.Module):
         y0: Float[Array, "dim"],
         ts: Float[Array, "n_times"],
         config: UDEConfig | None = None,
-    ) -> Float[Array, "n_times dim"]:
-        """Integrate the UDE from ``y0`` over ``ts``.
+    ) -> Solution:
+        """Integrate the UDE from ``y0`` over ``ts`` and return a :class:`Solution`.
 
         Args:
             y0: Initial state ``(state_dim,)``.
@@ -737,17 +749,10 @@ class UDESolver(nnx.Module):
             config: Optional override configuration.
 
         Returns:
-            Trajectory array of shape ``(n_times, state_dim)``.
+            :class:`Solution` carrying ``fields["y"]``, ``fields["t"]``, ``status``,
+            and ``stats["num_steps"]``.
         """
-        cfg = config or self.config
-        graphdef, params, rest_state = nnx.split(self, nnx.Param, ...)
-
-        def rhs(t_val: Array, y_val: Array, mod_params: nnx.State) -> Array:
-            """Evaluate the merged module vector field at ``(t_val, y_val)``."""
-            merged = nnx.merge(graphdef, mod_params, rest_state)
-            return merged.vector_field(t_val, y_val)
-
-        return tsit5_solve(rhs, y0, ts, config=cfg, args=params).fields["y"]
+        return _solve_nnx_ode(self, y0, ts, config)
 
     def trajectory_loss(
         self,
@@ -755,7 +760,7 @@ class UDESolver(nnx.Module):
         t_obs: Float[Array, "n_obs"],
         y_obs: Float[Array, "n_obs dim"],
     ) -> Float[Array, ""]:
-        """Compute MSE loss between predicted and observed trajectory.
+        """Compute MSE trajectory loss, returning ``NaN`` if integration fails.
 
         Args:
             y0: Initial state ``(state_dim,)``.
@@ -763,10 +768,35 @@ class UDESolver(nnx.Module):
             y_obs: Observed states ``(n_obs, state_dim)``.
 
         Returns:
-            Scalar MSE loss.
+            Scalar MSE loss when ``is_successful(sol.status)``, else ``NaN``.
         """
-        y_pred = self.solve(y0, t_obs)
-        return jnp.mean((y_pred - y_obs) ** 2)
+        sol = self.solve(y0, t_obs)
+        y_pred = sol.fields["y"]
+        mse = jnp.mean((y_pred - jnp.asarray(y_obs, dtype=y_pred.dtype)) ** 2)
+        return jnp.where(
+            is_successful(sol.status),
+            mse,
+            jnp.asarray(jnp.nan, dtype=y_pred.dtype),
+        )
+
+
+def _solve_nnx_ode(
+    module: NeuralODE | UDESolver,
+    y0: Array,
+    ts: Array,
+    config: UDEConfig | None,
+) -> Solution:
+    """Validate NNX mode, split trainable parameters, and integrate ``module.vector_field``."""
+    cfg = config or module.config
+    _validate_ode_module_mode(module)
+    graphdef, params, rest_state = nnx.split(module, nnx.Param, ...)
+
+    def rhs(t_val: Array, y_val: Array, mod_params: nnx.State) -> Array:
+        """Reconstruct ``module`` with traced parameters and dispatch ``vector_field``."""
+        merged = nnx.merge(graphdef, mod_params, rest_state)
+        return merged.vector_field(t_val, y_val)
+
+    return tsit5_solve(rhs, y0, ts, config=cfg, args=params)
 
 
 class _ResidualMLP(nnx.Module):
