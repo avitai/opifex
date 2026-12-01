@@ -15,6 +15,8 @@ Key features:
   acceleration and a direct-minimisation mode.
 - **Analytic forces**: Implicit differentiation of the converged SCF fixed point
   (as in Zhang & Chan 2022, arXiv:2207.13836) gives exact, memory-cheap `F = -dE/dR`.
+  This is `SCFSolver`'s default `adjoint=ImplicitAdjoint()`;
+  `adjoint=RecursiveCheckpointAdjoint()` differentiates the executed SCF iterations instead.
 - **Trainable XC**: A constrained `NeuralXCFunctional` can replace the analytic
   XC inside the same SCF, with exact `dE/dtheta` for end-to-end learning.
 - **Flax NNX / JAX**: Fully compatible with `jit`, `grad`, and `vmap`.
