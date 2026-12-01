@@ -125,26 +125,9 @@ git commit -m "Your commit message"
 
 #### Configuration
 
-The framework uses a full `pyproject.toml` configuration for pyright:
-
-```toml
-[tool.pyright]
-include = ["src", "tests"]
-exclude = [
-  "**/__pycache__", "**/.venv", "scripts", "memory-bank",
-  "documents", "examples",
-]
-pythonVersion = "3.12"
-pythonPlatform = "Linux"
-typeCheckingMode = "basic"
-reportMissingImports = true
-reportMissingTypeStubs = false
-reportUnusedImport = true
-reportDuplicateImport = true
-reportOptionalSubscript = "warning"
-reportOptionalMemberAccess = "warning"
-reportOptionalCall = "warning"
-```
+Pyright reads its configuration, the checked and excluded paths, the Python version and each
+report level, from the `[tool.pyright]` section of `pyproject.toml`, which is the one source
+for it.
 
 #### Key Features
 
@@ -248,11 +231,8 @@ def _check_dirichlet_boundary_condition(self, ...):
 
 #### Configuration
 
-```toml
-[tool.bandit]
-exclude_dirs = ["tests", "scripts", "memory-bank", "documents", "custom_modes", ".cursor"]
-skips = ["B404", "B603", "B607", "B602", "B110", "B403", "B301"]
-```
+Bandit's excluded directories and skipped checks are set in the `[tool.bandit]` section of
+`pyproject.toml`, the one source for them.
 
 #### Security Features
 
