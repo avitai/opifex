@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was 0.1.32. A closed range refuses an untested sibling release, as an exact pin does, and
   co-resolves with a consumer that pins the same release. The lock moves flax 0.12.9 to 0.12.12,
   since calibrax 0.1.26 requires flax 0.12.10 or later.
+- The resource-monitor test waits for its first sample with substrax's `wait_until`, which
+  names what it awaited when the wait fails; the test's own deadline loop is removed.
 - `.python-version` pins 3.12, the oldest Python the package supports, so `./setup.sh` and
   any uv command without `--python` build on it rather than on the newest interpreter
   installed (a free-threaded 3.14 on one development machine).

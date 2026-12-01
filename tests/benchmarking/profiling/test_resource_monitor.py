@@ -1,11 +1,10 @@
 """The ResourceMonitor opifex's profiling package serves: a window ends with a reading."""
 
-import threading
-import time
 import types
 
 import psutil
 import pytest
+from substrax.testing.waiting import wait_until
 
 from opifex.benchmarking.profiling import ResourceMonitor
 
@@ -24,13 +23,6 @@ class _ProcessHolding:
         return types.SimpleNamespace(rss=next(self._readings, self._then) * 1024 * 1024)
 
 
-def _wait_for_a_sample(monitor: ResourceMonitor, timeout_sec: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout_sec
-    while not monitor.samples:
-        assert time.monotonic() < deadline, "no sample within the timeout"
-        threading.Event().wait(0.01)
-
-
 def test_peak_growth_and_duration_reach_the_end_of_the_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -42,7 +34,7 @@ def test_peak_growth_and_duration_reach_the_end_of_the_block(
     monkeypatch.setattr(psutil, "Process", lambda: _ProcessHolding(100.0, then=300.0))
 
     with ResourceMonitor(sample_interval_sec=60.0) as monitor:
-        _wait_for_a_sample(monitor)
+        wait_until(lambda: len(monitor.samples) >= 1, seconds=5.0, what="the first sample")
 
     summary = monitor.summary
     assert summary.num_samples == 2
