@@ -53,6 +53,12 @@ from opifex.core.solver import (
     Status,
 )
 from opifex.core.solver.report import timed_solve
+from opifex.optimization.second_order.config import GaussNewtonConfig
+from opifex.optimization.second_order.wrappers import (
+    BFGSSolver,
+    create_gauss_newton_solver,
+    create_levenberg_marquardt_solver,
+)
 from opifex.solvers import (
     levenberg_marquardt,
     LevenbergMarquardt,
@@ -423,6 +429,11 @@ def test_nonzero_residual_exact_1_over_1_1_minimiser_and_full_hessian_ift(
                 lsmr_iterations=48,
             )
         ]
+        if linear_solver == "qr":
+            gn_cfg = GaussNewtonConfig(max_iterations=80, rtol=u_round, atol=u_round)
+            methods.append(create_gauss_newton_solver(gn_cfg))
+            methods.append(create_levenberg_marquardt_solver(gn_cfg))
+
         for method in methods:
             _verify_1_over_1_1_method(
                 method, residual_fn, theta0, a_vec, b_vec, c_vec, s_zero, dtype
@@ -582,6 +593,8 @@ def test_singular_tangent_consistency_and_both_loop_modes_ad() -> None:
         LevenbergMarquardt(linear_solver="qr"),
         LevenbergMarquardt(linear_solver="cholesky"),
         LevenbergMarquardt(linear_solver="lsmr"),
+        create_gauss_newton_solver(),
+        create_levenberg_marquardt_solver(),
     ):
         sing_fn = lambda y, m=method: levenberg_marquardt(
             lambda th, rhs: jnp.atleast_1d(th[0] + th[1] - rhs),
@@ -594,6 +607,14 @@ def test_singular_tangent_consistency_and_both_loop_modes_ad() -> None:
         assert jac_rev_y.shape == (2,)
         assert bool(jnp.all(jnp.isnan(jac_rev_y)))
         assert bool(jnp.all(jnp.isnan(jac_fwd_y)))
+
+    bfgs_sing_fn = lambda y: (
+        BFGSSolver()
+        .minimise(lambda th, rhs: 0.5 * (th[0] + th[1] - rhs) ** 2, th_init, args=y)
+        .fields["params"]
+    )
+    assert bool(jnp.all(jnp.isnan(jax.jacrev(bfgs_sing_fn)(y_val))))
+    assert bool(jnp.all(jnp.isnan(jax.jacfwd(bfgs_sing_fn)(y_val))))
 
     # Early exit, and AD in the modes each adjoint supports: ImplicitAdjoint both, the
     # checkpointed unrolled loop reverse only (it refuses forward mode, as optimistix's does):

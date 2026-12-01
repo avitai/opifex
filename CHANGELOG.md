@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tree of scans, forward mode, or the implicit function theorem at the solution.
 - Implicit-differentiation helpers (`TangentSolverFn`, `dense_tangent_solve`, `lsmr_tangent_solve`, `gmres_tangent_solve`, `solve_custom_root_with_aux`, `infer_inexact_dtype`, `cast_inexact_pytree`, and `guard_unconverged_tangents`) in `opifex.core.solver`: `dense_tangent_solve` materializes and LU-factors the Jacobian once per operator across batched right-hand sides with an `O(n^2)` alternating triangular-solve condition gate and normwise backward-error contract (returning `NaN` on every singular or ill-conditioned operator); `lsmr_tangent_solve` (Fong & Saunders 2011, with optional sliding-window or full two-pass Gram-Schmidt `reorthogonalize` shared with `lsmr` and `solve_unit_lsmr_stopping`) and `gmres_tangent_solve` (Saad & Schultz 1986) are matrix-free Krylov solvers enforcing the Paige & Saunders (1982, §6) / Higham (2002, §17.5) backward-error S1 + S3 acceptance criteria (`lsmr_tangent_solve` additionally refusing inconsistent singular systems via normal-equation criterion S2, while both return a solution in `K(A, b)` when `K(A, b)` excludes `ker(A)`), with `guard_unconverged_tangents` poisoning first- and higher-order derivatives whenever a primal root or tangent solve is refused.
 - Adaptive and constant-step 7-stage FSAL Tsitouras (2011) 5(4) integrator `tsit5_solve` in `opifex.solvers.ude` (`UDEConfig.adaptive=True` by default) differentiated as `UDEConfig.adjoint` chooses (`RecursiveCheckpointAdjoint` by default, `DirectAdjoint` or `ForwardMode`), with batch early exit, in-step pointer-driven 4th-degree continuous-extension dense output (`O(h^5)` global dense accuracy) across `ts`, Hairer-Nørsett-Wanner (§II.4) deadbeat I-controller step-size adaptation (`dtmin`, `force_dtmin`, and number-spacing floor returning `Status.STEP_TOO_SMALL`), traced `ts` monotonicity validation (`Status.INITIAL_FAILURE`), and discretize-then-optimize reverse-mode AD.
+- `OptimizationProblem`, `BFGSSolver` (Nocedal & Wright 2006 Algorithm 6.1 with zoom line search and scale-aware Cauchy stopping), and `bfgs_minimise` in `opifex.optimization.second_order` and `opifex.optimization.l2o`.
 - Public `kernel_diagonal` helper in `opifex.uncertainty.gp` for `O(m)` marginal prior variance evaluation across `ExactGP`, `SVGP`, `LaplaceGP`, `StochasticSVGP`, `LinearMultiFidelityGP`, and `NonLinearMultiFidelityGP` (replacing `output_scale**2` prior variance assumptions on composite or multi-output kernels).
 - Optional discrete candidate-grid parameter `x_grid` `(g, d)` on `mumbo_acquisition` in `opifex.uncertainty.multi_fidelity` for target-level Gumbel max-value estimation on discrete candidate domains, preserving `float32` candidate dtypes when `jax_enable_x64` is enabled.
 
@@ -38,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NaN` on singular Hessians consistently across `linear_solver` choices and `BFGSSolver`, and
   guarded via `is_successful(status)`), and `RecursiveCheckpointAdjoint()` differentiates the
   executed finite iteration map in reverse mode. Either way the fit runs one early-exiting loop.
+- `BFGSSolver` takes `adjoint`, optimistix's choice: `ImplicitAdjoint()` (default) differentiates
+  `x*` by the implicit function theorem, guarded with `is_successful(status)`, and
+  `RecursiveCheckpointAdjoint()` differentiates the executed finite iteration map in reverse mode.
 - `solve_stiff_ode` in `opifex.solvers.stiff_ode` deduplicates working floating-dtype inference and pytree casting through `opifex.core.solver`.
 
 ### Changed
@@ -65,12 +69,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `NeuralODE.solve` and `UDESolver.solve` return `Solution` directly (`fields["y"]`, `fields["t"]`, `status`, and `stats["num_steps"]`) rather than a raw trajectory array, and `UDESolver.trajectory_loss` returns `NaN` when `not is_successful(sol.status)`.
 - **Breaking:** `NeuralODE.solve` and `UDESolver.solve` dispatch through `self.vector_field` and reject active `.train()` stochastic `Dropout` (`deterministic=False`) or batch-statistics `BatchNorm` (`use_running_average=False`) with `ValueError`.
 - Re-exported `nonlinear_least_squares`, `stiff_ode`, and `ude` symbols from `opifex.solvers`.
+- **Breaking:** `create_gauss_newton_solver`, `create_levenberg_marquardt_solver`, and `create_bfgs_solver` in `opifex.optimization.second_order` return `LevenbergMarquardt` and `BFGSSolver` (`opifex.core.solver.Method`) instances, mapping `GaussNewtonConfig.atol` to `gtol` and `GaussNewtonConfig.rtol` to `xtol`/`ftol` with optional `tangent_solver`.
+- **Breaking:** `bfgs_minimise` in `opifex.optimization.l2o` returns `NaN` parameters and loss when the solve is unsuccessful (`not is_successful(sol.status)`), whereas previous versions returned the last iterate.
 - **Breaking:** Keyword-only `flax.struct.dataclass` `LinearMultiFidelityGPState` stores `lengthscales`, `output_scales`, `scaling_factors`, and `noise_std` as traceable `jax.Array` PyTree leaves rather than static Python tuples and floats so `fit_linear_multi_fidelity_gp` and `predict_linear_multi_fidelity_gp` compose under `jax.jit` and `jax.grad` over hyperparameters.
 - **Breaking:** `fit_nonlinear_multi_fidelity_gp` and keyword-only `flax.struct.dataclass` `NonLinearMultiFidelityGPState` evaluate the Perdikaris et al. (2017, Eq. 2.12) two-term composite kernel (`nargp_composite_kernel`) on unnormalized `[x, f_{*,i-1}(x)]` with unit output scale on `k_f` for multiplicative variance identifiability and traceable `jax.Array` PyTree leaves (`lengthscales`, `output_scales`, `noise_stds`, `f_lengthscales`, `bias_lengthscales`, `bias_output_scales`).
 - **Breaking:** `weighted_conformal_quantile` requires keyword-only `test_weight` and `weighted_split_conformal_intervals` requires keyword-only `test_weights` alongside 1-D `predictions`.
 - **Breaking:** `CensoredSplitConformalRegressor` delegates left-continuous reverse Kaplan-Meier censoring survival `P(C >= t)` to `calibrax.metrics.functional.reverse_kaplan_meier(..., left_continuous=True)` over the full risk set `observed_times >= u_k` (Uno et al. 2011; Candès, Lei & Ren 2023), preserves `G_hat(c_0)` at the cutoff as `default_test_survival` under general right censoring, validates `censoring_survival` `(0, 1]` bounds and 1-D shapes, and requires test `censoring_survival` in `predict()` whenever `fit()` calibrated against explicit `censoring_survival`.
 - **Breaking:** All conformal quantile, jackknife+, CV+, Mondrian, and censored entry points validate static `alpha` via `calibrax.statistics` (raising `ValueError` outside `(0, 1)` and `TypeError` on `bfloat16` or traced `alpha`).
 - **Breaking:** `AbstentionDecision` in `opifex.uncertainty.selective` stores `threshold` and count metadata entries as traceable `jax.Array` PyTree leaves rather than static Python scalars.
+
+### Removed
+
+- `optimistix_minimise` in `opifex.optimization.l2o` (replaced by `bfgs_minimise`).
 
 ## [0.2.14] - 2026-11-21
 
