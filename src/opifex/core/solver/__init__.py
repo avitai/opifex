@@ -5,6 +5,14 @@ one to the other after checking that they belong together. Time-stepping methods
 :func:`integrate`; every result is a :class:`Solution` whose ``status`` says how it went.
 """
 
+from opifex.core.solver.adjoint import (
+    AbstractAdjoint,
+    DirectAdjoint,
+    ForwardMode,
+    ImplicitAdjoint,
+    LoopKind,
+    RecursiveCheckpointAdjoint,
+)
 from opifex.core.solver.implicit import (
     call_unary_or_binary,
     cast_inexact_pytree,
@@ -26,9 +34,15 @@ from opifex.core.solver.status import is_successful, Status
 
 __all__ = [
     "FINAL_STATE",
+    "AbstractAdjoint",
+    "DirectAdjoint",
+    "ForwardMode",
+    "ImplicitAdjoint",
     "IncompatibleProblemError",
+    "LoopKind",
     "Method",
     "Problem",
+    "RecursiveCheckpointAdjoint",
     "Snapshots",
     "Solution",
     "Status",
