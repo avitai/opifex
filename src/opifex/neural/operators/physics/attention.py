@@ -351,9 +351,7 @@ class PhysicsCrossAttention(nnx.Module):
         # Apply system coupling weights if available
         if hasattr(self, "coupling_matrix"):
             # Apply coupling weights: (num_systems, num_systems) @ (batch, num_systems, seq_len, embed_dim)  # noqa: E501
-            coupled_outputs = jnp.einsum(
-                "ij,bjkl->bikl", self.coupling_matrix.value, system_outputs
-            )
+            coupled_outputs = jnp.einsum("ij,bjkl->bikl", self.coupling_matrix[...], system_outputs)
         else:
             coupled_outputs = system_outputs
 
@@ -388,10 +386,10 @@ class PhysicsCrossAttention(nnx.Module):
         # Apply adaptive weighting based on physics constraint strengths
         if self.adaptive_weighting:
             # Use learned adaptive weights modulated by physics info
-            constraint_weights = self.adaptive_weights.value * physics_info
+            constraint_weights = self.adaptive_weights[...] * physics_info
         else:
             # Use physics info directly with fixed weights
-            constraint_weights = self.adaptive_weights.value * physics_info
+            constraint_weights = self.adaptive_weights[...] * physics_info
 
         # Compute physics-aware bias
         # scores shape: (batch, seq_len, num_constraints)

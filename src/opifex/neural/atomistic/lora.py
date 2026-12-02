@@ -89,14 +89,14 @@ class LoRALinear(nnx.Module):
         self.scaling = float(alpha) / float(rank)
 
         a_init = _LORA_A_INIT_STD * jax.random.normal(
-            rngs.params(), (in_features, rank), dtype=base.kernel.value.dtype
+            rngs.params(), (in_features, rank), dtype=base.kernel[...].dtype
         )
         self.lora_a = nnx.Param(a_init)
-        self.lora_b = nnx.Param(jnp.zeros((rank, out_features), dtype=base.kernel.value.dtype))
+        self.lora_b = nnx.Param(jnp.zeros((rank, out_features), dtype=base.kernel[...].dtype))
 
     def effective_kernel(self) -> Float[Array, "in_features out_features"]:
         """Return the fused kernel ``W + (alpha / rank) * A @ B``."""
-        return self.base.kernel.value + self.scaling * (self.lora_a.value @ self.lora_b.value)
+        return self.base.kernel[...] + self.scaling * (self.lora_a[...] @ self.lora_b[...])
 
     def __call__(self, x: Float[Array, "... in_features"]) -> Float[Array, "... out_features"]:
         """Apply the LoRA-adapted linear map ``x @ W_eff + b``.
@@ -109,7 +109,7 @@ class LoRALinear(nnx.Module):
         """
         out = x @ self.effective_kernel()
         if self.base.bias is not None:
-            out = out + self.base.bias.value
+            out = out + self.base.bias[...]
         return out
 
 

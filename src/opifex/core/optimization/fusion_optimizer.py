@@ -233,7 +233,7 @@ class FusedFourierLayer(nnx.Module):
         # Spectral path with fused operations
         spectral_out = fused_spectral_conv_activation(
             x,
-            self.weights.value,
+            self.weights[...],
             self.modes,
             activation=lambda y: y,  # No activation here
         )
@@ -242,9 +242,9 @@ class FusedFourierLayer(nnx.Module):
         # Convert to NHWC for linear operation
         x_nhwc = optimize_memory_layout_for_fusion(x, "NHWC")
         # Skip connection path - fused linear + activation
-        skip_kernel = self.skip_linear.kernel.value
+        skip_kernel = self.skip_linear.kernel[...]
         skip_bias = getattr(self.skip_linear, "bias", None)
-        skip_bias_value = skip_bias.value if skip_bias is not None else None
+        skip_bias_value = skip_bias[...] if skip_bias is not None else None
 
         skip_out = fused_linear_activation(
             x_nhwc,

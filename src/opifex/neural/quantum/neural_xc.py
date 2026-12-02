@@ -212,7 +212,7 @@ class DensityFeatureExtractor(nnx.Module):
             )
 
         # Ensure numerical stability for density
-        safe_density = jnp.maximum(density, self.density_cutoff.value)
+        safe_density = jnp.maximum(density, self.density_cutoff[...])
 
         # Create enhanced density features
         log_density = jnp.log(safe_density + self.eps)

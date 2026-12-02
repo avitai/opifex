@@ -152,7 +152,7 @@ class MeanFieldGaussian(nnx.Module):
             Array of shape (num_samples, num_params) containing parameter samples.
         """
         eps = jax.random.normal(rngs.sample(), (num_samples, self.num_params))
-        return self.mean.value + jnp.exp(self.log_std.value) * eps
+        return self.mean[...] + jnp.exp(self.log_std[...]) * eps
 
     def log_prob(self, samples: Float[Array, "samples params"]) -> Float[Array, "samples"]:  # noqa: F821, UP037 — jaxtyping shape string, not a forward ref
         """Compute log probability of samples.
@@ -165,7 +165,7 @@ class MeanFieldGaussian(nnx.Module):
         """
         distrax = jax.tree.map(lambda x: x, _get_distrax())  # type: ignore # noqa: PGH003
         return jnp.asarray(
-            distrax.MultivariateNormalDiag(self.mean.value, jnp.exp(self.log_std.value)).log_prob(
+            distrax.MultivariateNormalDiag(self.mean[...], jnp.exp(self.log_std[...])).log_prob(
                 samples
             )
         )
@@ -187,12 +187,10 @@ class MeanFieldGaussian(nnx.Module):
         prior_mean = self._prior_mean if prior_mean is None else prior_mean
         prior_std = self._prior_std if prior_std is None else prior_std
         distrax = jax.tree.map(lambda x: x, _get_distrax())  # type: ignore # noqa: PGH003
-        posterior_dist = distrax.MultivariateNormalDiag(
-            self.mean.value, jnp.exp(self.log_std.value)
-        )
+        posterior_dist = distrax.MultivariateNormalDiag(self.mean[...], jnp.exp(self.log_std[...]))
         prior_dist = distrax.MultivariateNormalDiag(
-            jnp.full_like(self.mean.value, prior_mean),
-            jnp.full_like(self.mean.value, prior_std),
+            jnp.full_like(self.mean[...], prior_mean),
+            jnp.full_like(self.mean[...], prior_std),
         )
         return jnp.array(posterior_dist.kl_divergence(prior_dist))
 
@@ -212,10 +210,10 @@ class MeanFieldGaussian(nnx.Module):
                 "input feature dimension must equal num_params="
                 f"{self.num_params}; got x.shape={x.shape}."
             )
-        weight_variance = jnp.exp(2.0 * self.log_std.value)
-        predictive_mean = x @ self.mean.value
+        weight_variance = jnp.exp(2.0 * self.log_std[...])
+        predictive_mean = x @ self.mean[...]
         epistemic_variance = (x**2) @ weight_variance
-        observation_variance = jnp.exp(2.0 * self.log_observation_std.value)
+        observation_variance = jnp.exp(2.0 * self.log_observation_std[...])
         return predictive_mean, epistemic_variance, observation_variance
 
     def predict_distribution(

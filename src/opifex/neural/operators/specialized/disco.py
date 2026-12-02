@@ -131,9 +131,9 @@ class DiscreteContinuousConv2d(nnx.Module):
     def __call__(self, x: Float[Array, "batch num_in in_channels"]) -> jax.Array:
         """Apply the DISCO convolution: quadrature over input samples and the continuous kernel."""
         # out[b, o, d] = sum_{i, k} filter[o, i, k] * x[b, i, c] * weight[k, c, d]
-        output = jnp.einsum("oik,bic,kcd->bod", self.filter.value, x, self.weight.value)
+        output = jnp.einsum("oik,bic,kcd->bod", self.filter[...], x, self.weight[...])
         if self.bias is not None:
-            output = output + self.bias.value
+            output = output + self.bias[...]
         return output
 
 

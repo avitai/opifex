@@ -375,8 +375,8 @@ class GINOBlock(nnx.Module):
         # We want output shape (..., out_channels, height, width)
         x_ft_slice = x_ft[..., :h_slice, :w_slice]  # (..., in_channels, h_slice, w_slice)
         weights_slice = (
-            self.weights_real.value[:, :, :h_slice, :w_slice]
-            + 1j * self.weights_imag.value[:, :, :h_slice, :w_slice]
+            self.weights_real[...][:, :, :h_slice, :w_slice]
+            + 1j * self.weights_imag[...][:, :, :h_slice, :w_slice]
         )  # (in_channels, out_channels, h_slice, w_slice)
 
         # Correct einsum: "...ihw,iohw->...ohw"

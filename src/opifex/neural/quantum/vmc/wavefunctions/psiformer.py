@@ -331,8 +331,8 @@ class PsiFormer(nnx.Module):
         for index, spin in enumerate(self._active_spins):
             orbitals = self.orbital_projections[index](h_channels[index])
             # Isotropic envelope: sum_atom pi * exp(-sigma * r_ae).
-            decay = jnp.exp(-r_ae_channels[index] * self.envelope_sigma[index].value)
-            envelope = jnp.sum(decay * self.envelope_pi[index].value, axis=1)
+            decay = jnp.exp(-r_ae_channels[index] * self.envelope_sigma[index][...])
+            envelope = jnp.sum(decay * self.envelope_pi[index][...], axis=1)
             orbitals = orbitals * envelope
             matrices.append(orbitals.reshape(spin, self.determinants, nelectron))
         return matrices
@@ -353,7 +353,7 @@ class PsiFormer(nnx.Module):
         # Stack spin channels along the row axis into one dense determinant of
         # shape (determinants, nelectron, nelectron).
         dense = jnp.concatenate([jnp.moveaxis(m, 0, 1) for m in matrices], axis=1)
-        return logdet_matmul([dense], self.determinant_weights.value)
+        return logdet_matmul([dense], self.determinant_weights[...])
 
 
 __all__ = ["PsiFormer"]

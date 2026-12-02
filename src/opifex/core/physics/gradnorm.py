@@ -251,7 +251,7 @@ class GradNormBalancer(nnx.Module):
         Args:
             losses: Initial loss values
         """
-        self._initial_losses.value = losses
+        self._initial_losses.set_value(losses)
 
     def get_initial_losses(self) -> Float[Array, ...] | None:
         """Get stored initial losses.
@@ -259,4 +259,4 @@ class GradNormBalancer(nnx.Module):
         Returns:
             Initial losses if set, None otherwise
         """
-        return self._initial_losses.value
+        return self._initial_losses.get_value()

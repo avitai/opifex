@@ -326,7 +326,7 @@ class MultiFidelityDeepONet(nnx.Module):
             # Linear combination with learned weights
             # fusion_weights: (n_fidelities,)
             # stacked_outputs: (..., n_fidelities)
-            fused_output = jnp.sum(stacked_outputs * self.fusion_weights.value, axis=-1)
+            fused_output = jnp.sum(stacked_outputs * self.fusion_weights[...], axis=-1)
         elif self.fusion_strategy == "nonlinear":
             # Nonlinear fusion - apply fusion network pointwise
             original_shape = stacked_outputs.shape[:-1]
@@ -347,5 +347,5 @@ class MultiFidelityDeepONet(nnx.Module):
             Fusion weights if using linear strategy, None otherwise
         """
         if self.fusion_strategy == "linear":
-            return self.fusion_weights.value
+            return self.fusion_weights[...]
         return None

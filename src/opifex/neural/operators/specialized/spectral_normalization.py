@@ -611,7 +611,7 @@ def _extract_spectral_layer_weight(obj: Any) -> Any:
             layer = getattr(obj, attr_name)
             weight = getattr(layer, "kernel", getattr(layer, "weight", None))
             if weight is not None:
-                return weight.value
+                return weight[...]
     return None
 
 

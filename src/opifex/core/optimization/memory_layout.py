@@ -181,14 +181,14 @@ class OptimizedConvolution(nnx.Module):
         # Perform convolution with optimal layout
         conv_result = jax.lax.conv_general_dilated(
             x_optimized,
-            self.kernel.value,
+            self.kernel[...],
             window_strides=self.strides,
             padding=self.padding,
             dimension_numbers=("NHWC", "HWIO", "NHWC"),
         )
 
         # Add bias
-        return conv_result + self.bias.value
+        return conv_result + self.bias[...]
 
 
 class OptimizedLinear(nnx.Module):
@@ -223,14 +223,14 @@ class OptimizedLinear(nnx.Module):
         input_shape = x.shape
         padded_x = jnp.pad(
             x,
-            [(0, 0)] * (len(input_shape) - 1) + [(0, self.kernel.value.shape[0] - input_shape[-1])],
+            [(0, 0)] * (len(input_shape) - 1) + [(0, self.kernel[...].shape[0] - input_shape[-1])],
         )
 
         # Optimize layout for matrix multiplication
         padded_x = self.layout_optimizer.optimize_for_operation(padded_x, "matmul")
 
         # Perform matrix multiplication
-        result = padded_x @ self.kernel.value + self.bias.value
+        result = padded_x @ self.kernel[...] + self.bias[...]
 
         # Trim to original output dimensions
         return result[..., : self.original_out]

@@ -134,19 +134,19 @@ class FactorizedFourierLayer(nnx.Module):
         """Reconstruct full tensor from Tucker factorization."""
         return jnp.einsum(
             "rst,ir,js,kt->ijk",
-            self.tucker_core.value,
-            self.tucker_u1.value,
-            self.tucker_u2.value,
-            self.tucker_u3.value,
+            self.tucker_core[...],
+            self.tucker_u1[...],
+            self.tucker_u2[...],
+            self.tucker_u3[...],
         )
 
     def _reconstruct_cp_weights(self) -> jax.Array:
         """Reconstruct full tensor from CP factorization."""
         return jnp.einsum(
             "ir,jr,kr->ijk",
-            self.cp_factor_a.value,
-            self.cp_factor_b.value,
-            self.cp_factor_c.value,
+            self.cp_factor_a[...],
+            self.cp_factor_b[...],
+            self.cp_factor_c[...],
         )
 
     def __call__(self, x: jax.Array) -> jax.Array:

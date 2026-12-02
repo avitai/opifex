@@ -161,7 +161,7 @@ class PhysicsAttention(nnx.Module):
             n=max(dim_head, slice_num),
             dtype=self.param_dtype,
         )[:dim_head, :slice_num]
-        self.in_project_slice.kernel.value = ortho_weight
+        self.in_project_slice.kernel.set_value(ortho_weight)
 
         # QKV projections (no bias)
         self.to_q = nnx.Linear(
@@ -476,7 +476,7 @@ class Transolver(nnx.Module):
         h = self.preprocess(h)
 
         # Add learnable placeholder bias
-        h = h + self.placeholder.value.astype(self.compute_dtype)[None, None, :]
+        h = h + self.placeholder[...].astype(self.compute_dtype)[None, None, :]
 
         # Pass through Transolver blocks
         for block in self.blocks:

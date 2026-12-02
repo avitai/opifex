@@ -167,7 +167,7 @@ def _simulate_training_data(
     if backend != _DEFAULT_BACKEND_NAME:
         _trigger_optional_backend_import(backend)
     batch = sample_joint(simulator, num_simulations=num_simulations, rngs=rngs)
-    data = batch.data.value
+    data = batch.data.get_value()
     return data["theta"], data["x"]
 
 
