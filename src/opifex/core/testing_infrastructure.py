@@ -89,6 +89,8 @@ class CUDAEnvironment:
 class TestEnvironment:
     """Test environment configuration."""
 
+    __test__ = False  # a product class whose name starts with Test, not a test
+
     backend: BackendType
     environment_type: EnvironmentType
     gpu_available: bool

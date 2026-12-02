@@ -193,6 +193,8 @@ class TestTimeAugmentationState:
     ``model_fn`` maps ``x -> y``.
     """
 
+    __test__ = False  # a product class whose name starts with Test, not a test
+
     model_fn: Callable[[jax.Array], jax.Array] = struct.field(pytree_node=False)
     augmentations: tuple[Callable[[jax.Array], jax.Array], ...] = struct.field(pytree_node=False)
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
@@ -513,6 +515,8 @@ class TestTimeAugmentationAdapter:
     augmentation axis — identical aggregation to :class:`DeepEnsembleAdapter`.
     No RNG: the wrapper is jit/grad/vmap-friendly.
     """
+
+    __test__ = False  # a product class whose name starts with Test, not a test
 
     def wrap(
         self, model: TestTimeAugmentationState, capability: UQCapability
