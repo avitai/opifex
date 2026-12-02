@@ -206,8 +206,6 @@ class UncertaintyQuantificationNeuralOperator(nnx.Module):
     :class:`opifex.uncertainty.adapters.operators.FNOConformalAdapterSpec`.
     """
 
-    calibrator: nnx.Data[UQNOConformalCalibrator | None]
-
     def __init__(
         self,
         *,
@@ -217,7 +215,7 @@ class UncertaintyQuantificationNeuralOperator(nnx.Module):
     ) -> None:
         self.base = base
         self.residual = residual
-        self.calibrator = calibrator
+        self.calibrator = nnx.data(calibrator)
 
     # ------------------------------------------------------------------
     # Forward + per-stage helpers
