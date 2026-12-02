@@ -311,30 +311,9 @@ def fourier_neural_operator(
 
 #### Test Configuration
 
-```toml
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-addopts = [
-    "-vv",
-    "--tb=short",
-    "--strict-markers",
-    "--disable-warnings",
-    "--cov=src/opifex",
-    "--cov-report=html",
-    "--cov-report=term-missing",
-    "--cov-fail-under=50",
-    "--timeout=300",
-]
-markers = [
-    "slow: marks tests as slow",
-    "gpu: marks tests as requiring GPU",
-    "integration: marks tests as integration tests",
-    "benchmark: marks tests as performance benchmarks",
-]
-```
+Pytest reads its options, markers and warning filters from the `[tool.pytest.ini_options]`
+section of `pyproject.toml`, the one source for them. Warnings are shown, and a call to a
+deprecated flax API or a 64-bit dtype requested without `jax_enable_x64` fails the test.
 
 #### Running Tests
 
