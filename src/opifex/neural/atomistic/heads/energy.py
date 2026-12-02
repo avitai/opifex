@@ -17,17 +17,12 @@ sum-of-atomic-energies readout that the conservative force/stress heads
 differentiate.
 """
 
-from __future__ import annotations
-
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
-
-# Eager (not TYPE_CHECKING): the ``nnx.Data[AtomicScaleShift | None]`` class
-# annotation below is resolved by Flax NNX at runtime, so the name must exist.
-from opifex.neural.atomistic.scale_shift import AtomicScaleShift  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
+from opifex.neural.atomistic.scale_shift import AtomicScaleShift
 from opifex.neural.dtypes import default_float_dtype
 
 
@@ -43,10 +38,6 @@ class EnergyHead(nnx.Module):
         rngs: Random number generators (keyword-only) seeding the MLP weights.
     """
 
-    # The scale-shift carries (frozen) data arrays, so it is an nnx data leaf
-    # (it travels with the model state under split/merge), not a static attr.
-    scale_shift: nnx.Data[AtomicScaleShift | None]
-
     def __init__(
         self,
         *,
@@ -60,7 +51,9 @@ class EnergyHead(nnx.Module):
         dtype = default_float_dtype()
         self.hidden = nnx.Linear(feature_dim, width, param_dtype=dtype, rngs=rngs)
         self.readout = nnx.Linear(width, 1, param_dtype=dtype, rngs=rngs)
-        self.scale_shift = scale_shift
+        # The scale-shift carries (frozen) data arrays, so it is an nnx data leaf that
+        # travels with the model state under split/merge, not a static attribute.
+        self.scale_shift = nnx.data(scale_shift)
 
     @property
     def implemented_properties(self) -> tuple[str, ...]:
