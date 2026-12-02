@@ -88,7 +88,14 @@ def _bfgs_rank2_update(
     y_vec: jax.Array,
     step_count: jax.Array,
 ) -> jax.Array:
-    """Nocedal & Wright (2006) Algorithm 6.1 inverse-Hessian update with curvature guard."""
+    """Nocedal & Wright (2006) Algorithm 6.1 inverse-Hessian update with curvature guard.
+
+    Evaluates (6.17), ``(I - rho s y^T) H (I - rho y s^T) + rho s s^T``, expanded with
+    ``u = H y`` into ``H - rho (s u^T + u s^T) + (rho^2 y^T u + rho) s s^T``. That equals (6.17)
+    for the symmetric ``H`` BFGS keeps and costs O(n^2), with no matrix-matrix product, as
+    N&W (p. 140) state for the method and optimistix evaluates it
+    (``optimistix/_solver/quasi_newton.py``, v0.1.0).
+    """
     dtype = inv_hess.dtype
     dim = inv_hess.shape[0]
     eye = jnp.eye(dim, dtype=dtype)
@@ -102,8 +109,14 @@ def _bfgs_rank2_update(
     base_h = jnp.where((step_count == 0) & valid, init_scaled, inv_hess)
 
     rho = 1.0 / jnp.where(valid, ys, jnp.asarray(1.0, dtype=dtype))
-    proj = eye - rho * jnp.outer(s_vec, y_vec)
-    cand_h = proj @ base_h @ proj.T + rho * jnp.outer(s_vec, s_vec)
+    h_y = base_h @ y_vec
+    s_coef = rho * rho * jnp.dot(y_vec, h_y) + rho
+    cand_h = (
+        base_h
+        - rho * (jnp.outer(s_vec, h_y) + jnp.outer(h_y, s_vec))
+        + s_coef * jnp.outer(s_vec, s_vec)
+    )
+    # Symmetric in exact arithmetic; averaging removes the asymmetry a fused multiply-add can leave.
     sym_h = 0.5 * (cand_h + cand_h.T)
     return jnp.where(valid, sym_h, inv_hess)
 

@@ -1,7 +1,9 @@
 """Tests for pure-JAX second-order optimization wrappers."""
 
 import functools
+from collections.abc import Callable
 from decimal import Decimal, localcontext
+from fractions import Fraction
 
 import jax
 import jax.numpy as jnp
@@ -647,6 +649,191 @@ class TestCreateBFGSSolver:
                     / (1.0 * float(np.linalg.norm(np.ravel(np.asarray(single_jac)), 1)) * u_64)
                     < _LAPACK_C
                 )
+
+
+# Nocedal & Wright (2006), (6.17): H+ = (I - rho s y^T) H (I - rho y s^T) + rho s s^T, rho = 1/(y^T s),
+# with the first step's H scaled to (y^T s / y^T y) I by (6.20). Every case below is chosen so that
+# all intermediates are small dyadic rationals, exactly representable in float32: then any correct
+# evaluation of (6.17) returns the exact value, and the comparisons need no tolerance.
+_UPDATE_H = (
+    (4, 1, 0, 0, 1),
+    (1, 3, 1, 0, 0),
+    (0, 1, 4, 1, 0),
+    (0, 0, 1, 3, 1),
+    (1, 0, 0, 1, 4),
+)
+# (s, y, step_count): y^T s is a power of two, so rho is exact; with step_count == 0, y^T y is too,
+# so the (6.20) scaling is exact. The last case has y^T s < 0 (no curvature), where H is kept.
+_UPDATE_CASES = (
+    ((2, 0, 1, 0, 1), (3, 1, 2, 0, 0), 3),
+    ((1, 0, 1, 0, 2), (2, 0, 2, 0, 0), 0),
+    ((1, 1, 0, 0, 0), (1, 1, 1, -1, 0), 1),
+    ((1, 0, 0, 1, 0), (-1, 0, 0, -1, 0), 2),
+)
+_CURVED_CASES = _UPDATE_CASES[:3]
+
+
+def _exact_inverse_hessian_update(
+    h: tuple[tuple[int, ...], ...],
+    s: tuple[int, ...],
+    y: tuple[int, ...],
+    step_count: int,
+) -> np.ndarray:
+    """Nocedal & Wright (2006) (6.17) with the (6.20) first-step scaling, in exact arithmetic."""
+    n = len(s)
+    ys = sum(Fraction(y_i) * s_i for y_i, s_i in zip(y, s, strict=True))
+    if ys <= 0:
+        return np.asarray(h, dtype=np.float64)
+    yy = sum(Fraction(y_i) * y_i for y_i in y)
+    base = [
+        [
+            (ys / yy if i == j else Fraction(0)) if step_count == 0 else Fraction(h[i][j])
+            for j in range(n)
+        ]
+        for i in range(n)
+    ]
+    rho = 1 / ys
+    v = [[Fraction(int(i == j)) - rho * s[i] * y[j] for j in range(n)] for i in range(n)]
+    v_base = [[sum(v[i][k] * base[k][j] for k in range(n)) for j in range(n)] for i in range(n)]
+    out = [
+        [sum(v_base[i][k] * v[j][k] for k in range(n)) + rho * s[i] * s[j] for j in range(n)]
+        for i in range(n)
+    ]
+    return np.asarray([[float(entry) for entry in row] for row in out], dtype=np.float64)
+
+
+def _nocedal_wright_6_17(
+    h: jax.Array, s: jax.Array, y: jax.Array, step_count: jax.Array
+) -> jax.Array:
+    """(6.17) with (6.20) as N&W write it, with two matrix-matrix products; a test oracle."""
+    eye = jnp.eye(h.shape[0], dtype=h.dtype)
+    ys = y @ s
+    base = jnp.where(step_count == 0, (ys / (y @ y)) * eye, h)
+    rho = 1.0 / ys
+    v = eye - rho * jnp.outer(s, y)
+    return v @ base @ v.T + rho * jnp.outer(s, s)
+
+
+def _matrix_matrix_dot_generals(fn: Callable[..., jax.Array], *args: jax.Array) -> int:
+    """Count the ``dot_general`` equations with two matrix operands in ``fn``'s jaxpr."""
+    count = 0
+
+    def walk(jaxpr: object) -> None:
+        nonlocal count
+        for eqn in jaxpr.eqns:  # type: ignore[attr-defined]
+            if eqn.primitive.name == "dot_general" and all(
+                var.aval.ndim == 2 for var in eqn.invars
+            ):
+                count += 1
+            for value in eqn.params.values():
+                sub = getattr(value, "jaxpr", value)
+                if hasattr(sub, "eqns"):
+                    walk(sub)
+
+    walk(jax.make_jaxpr(fn)(*args).jaxpr)
+    return count
+
+
+class TestBFGSInverseHessianUpdate:
+    """The BFGS inverse-Hessian update: N&W (6.17), O(n^2), under JAX transforms."""
+
+    @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+    @pytest.mark.parametrize("jit", [False, True])
+    @pytest.mark.parametrize(("s", "y", "step_count"), _UPDATE_CASES)
+    def test_update_is_nocedal_wright_6_17_exactly(
+        self,
+        dtype: jnp.dtype,
+        jit: bool,
+        s: tuple[int, ...],
+        y: tuple[int, ...],
+        step_count: int,
+    ) -> None:
+        """The update returns (6.17) exactly on inputs whose arithmetic is exact."""
+        expected = _exact_inverse_hessian_update(_UPDATE_H, s, y, step_count)
+        assert np.array_equal(expected.astype(np.float32).astype(np.float64), expected)
+        if sum(a * b for a, b in zip(s, y, strict=True)) > 0:
+            # N&W (6.17) keeps H positive definite when y^T s > 0: the case is a real update.
+            assert float(np.linalg.eigvalsh(expected)[0]) > 0.0
+        update = wrappers_mod._bfgs_rank2_update
+        update = jax.jit(update) if jit else update
+        with jax.enable_x64(dtype == jnp.float64):
+            out = update(
+                jnp.asarray(_UPDATE_H, dtype=dtype),
+                jnp.asarray(s, dtype=dtype),
+                jnp.asarray(y, dtype=dtype),
+                jnp.asarray(step_count, dtype=jnp.int32),
+            )
+            assert out.dtype == dtype
+            np.testing.assert_array_equal(np.asarray(out, dtype=np.float64), expected)
+
+    def test_update_has_no_matrix_matrix_product(self) -> None:
+        """N&W (2006, p. 140): a BFGS iteration costs O(n^2), with no matrix-matrix operation."""
+        n = 16
+        h = jnp.eye(n, dtype=jnp.float32)
+        s = jnp.ones(n, dtype=jnp.float32)
+        y = jnp.linspace(1.0, 2.0, n, dtype=jnp.float32)
+        step = jnp.asarray(1, dtype=jnp.int32)
+        # Positive control: the counter sees (6.17)'s two matrix-matrix products.
+        assert _matrix_matrix_dot_generals(_nocedal_wright_6_17, h, s, y, step) >= 2
+        assert _matrix_matrix_dot_generals(wrappers_mod._bfgs_rank2_update, h, s, y, step) == 0
+
+    def test_update_under_vmap_matches_each_case(self) -> None:
+        """A vmapped batch of updates equals each case's exact (6.17)."""
+        h = jnp.broadcast_to(
+            jnp.asarray(_UPDATE_H, dtype=jnp.float32), (len(_UPDATE_CASES), *np.shape(_UPDATE_H))
+        )
+        s = jnp.asarray([case[0] for case in _UPDATE_CASES], dtype=jnp.float32)
+        y = jnp.asarray([case[1] for case in _UPDATE_CASES], dtype=jnp.float32)
+        steps = jnp.asarray([case[2] for case in _UPDATE_CASES], dtype=jnp.int32)
+        out = jax.jit(jax.vmap(wrappers_mod._bfgs_rank2_update))(h, s, y, steps)
+        for idx, (s_i, y_i, step_i) in enumerate(_UPDATE_CASES):
+            np.testing.assert_array_equal(
+                np.asarray(out[idx], dtype=np.float64),
+                _exact_inverse_hessian_update(_UPDATE_H, s_i, y_i, step_i),
+            )
+
+    @pytest.mark.parametrize(("s", "y", "step_count"), _CURVED_CASES)
+    def test_update_derivatives_match_6_17(
+        self, s: tuple[int, ...], y: tuple[int, ...], step_count: int
+    ) -> None:
+        """Forward and reverse derivatives equal those of (6.17) for a symmetric H.
+
+        The O(n^2) form uses y^T H = (H y)^T, so it equals (6.17) on symmetric H, which BFGS
+        keeps: the JVP along a symmetric H tangent, the gradients in s and y, and the symmetric
+        part of the gradient in H agree exactly (the arithmetic is exact on these inputs).
+        """
+        h = jnp.asarray(_UPDATE_H, dtype=jnp.float32)
+        s_arr = jnp.asarray(s, dtype=jnp.float32)
+        y_arr = jnp.asarray(y, dtype=jnp.float32)
+        step = jnp.asarray(step_count, dtype=jnp.int32)
+        weights = jnp.asarray(np.arange(25).reshape(5, 5) % 3 - 1, dtype=jnp.float32)
+        dh = jnp.asarray(np.add.outer(np.arange(5), np.arange(5)) % 2, dtype=jnp.float32)
+        ds = jnp.asarray([1, 0, -1, 0, 1], dtype=jnp.float32)
+        dy = jnp.asarray([0, 1, 0, 1, 0], dtype=jnp.float32)
+
+        def tangent(fn: Callable[..., jax.Array]) -> jax.Array:
+            def at(a: jax.Array, b: jax.Array, c: jax.Array) -> jax.Array:
+                return fn(a, b, c, step)
+
+            return jax.jit(lambda: jax.jvp(at, (h, s_arr, y_arr), (dh, ds, dy))[1])()
+
+        def gradients(fn: Callable[..., jax.Array]) -> tuple[jax.Array, ...]:
+            def loss(a: jax.Array, b: jax.Array, c: jax.Array) -> jax.Array:
+                return jnp.sum(weights * fn(a, b, c, step))
+
+            return jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(h, s_arr, y_arr)
+
+        update = wrappers_mod._bfgs_rank2_update
+        np.testing.assert_array_equal(
+            np.asarray(tangent(update)), np.asarray(tangent(_nocedal_wright_6_17))
+        )
+        g_h, g_s, g_y = gradients(update)
+        r_h, r_s, r_y = gradients(_nocedal_wright_6_17)
+        np.testing.assert_array_equal(np.asarray(g_s), np.asarray(r_s))
+        np.testing.assert_array_equal(np.asarray(g_y), np.asarray(r_y))
+        np.testing.assert_array_equal(
+            np.asarray(0.5 * (g_h + g_h.T)), np.asarray(0.5 * (r_h + r_h.T))
+        )
 
 
 class TestJITCompatibility:
