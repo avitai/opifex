@@ -717,12 +717,13 @@ class TestPDEBenchIntegration:
         loader = PDEBenchLoader()
 
         # Synthetic data must be opted into explicitly (no real PDEBench files present).
-        dataset = loader.load_dataset(
-            dataset_name="advection",
-            subset_size=10,  # Small subset for testing
-            resolution="low",
-            synthetic_key=jax.random.key(0),
-        )
+        with pytest.warns(UserWarning, match="Returning SYNTHETIC data"):
+            dataset = loader.load_dataset(
+                dataset_name="advection",
+                subset_size=10,  # Small subset for testing
+                resolution="low",
+                synthetic_key=jax.random.key(0),
+            )
         assert dataset["metadata"]["is_synthetic"] is True
 
         assert "input_data" in dataset
@@ -736,9 +737,13 @@ class TestPDEBenchIntegration:
         from opifex.benchmarking.pdebench_integration import PDEBenchLoader
 
         loader = PDEBenchLoader()
-        dataset = loader.load_dataset(
-            dataset_name="burgers", subset_size=5, resolution="low", synthetic_key=jax.random.key(0)
-        )
+        with pytest.warns(UserWarning, match="Returning SYNTHETIC data"):
+            dataset = loader.load_dataset(
+                dataset_name="burgers",
+                subset_size=5,
+                resolution="low",
+                synthetic_key=jax.random.key(0),
+            )
 
         assert "input_data" in dataset
         assert "target_data" in dataset
@@ -750,12 +755,13 @@ class TestPDEBenchIntegration:
         from opifex.benchmarking.pdebench_integration import PDEBenchLoader
 
         loader = PDEBenchLoader()
-        dataset = loader.load_dataset(
-            dataset_name="darcy_flow",
-            subset_size=5,
-            resolution="low",
-            synthetic_key=jax.random.key(0),
-        )
+        with pytest.warns(UserWarning, match="Returning SYNTHETIC data"):
+            dataset = loader.load_dataset(
+                dataset_name="darcy_flow",
+                subset_size=5,
+                resolution="low",
+                synthetic_key=jax.random.key(0),
+            )
 
         assert "input_data" in dataset
         assert "target_data" in dataset
@@ -771,9 +777,10 @@ class TestPDEBenchIntegration:
         baseline_repo = BaselineRepository()
 
         # Load a small dataset
-        loader.load_dataset(
-            "advection", subset_size=3, resolution="low", synthetic_key=jax.random.key(0)
-        )
+        with pytest.warns(UserWarning, match="Returning SYNTHETIC data"):
+            loader.load_dataset(
+                "advection", subset_size=3, resolution="low", synthetic_key=jax.random.key(0)
+            )
 
         # Get baseline performance metrics
         baseline_metrics = baseline_repo.get_baseline_metrics(

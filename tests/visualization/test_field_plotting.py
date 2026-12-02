@@ -10,6 +10,7 @@ This module tests the field_plotting module, covering:
 - Field evolution snapshot selection
 """
 
+import jax
 import jax.numpy as jnp
 import matplotlib as mpl
 import pytest
@@ -204,8 +205,8 @@ class TestPlotSpectralAnalysis:
         plt.close(fig)
 
     def test_spectral_analysis_log_scale(self):
-        """Test spectral analysis with log scale."""
-        field = jnp.ones((16, 16))
+        """Test spectral analysis with log scale on a field with power at every mode."""
+        field = jax.random.normal(jax.random.key(0), (16, 16))
         fig = plot_spectral_analysis(field, log_scale=True)
 
         assert fig is not None
@@ -215,7 +216,7 @@ class TestPlotSpectralAnalysis:
 
     def test_spectral_analysis_linear_scale(self):
         """Test spectral analysis with linear scale."""
-        field = jnp.ones((16, 16))
+        field = jax.random.normal(jax.random.key(1), (16, 16))
         fig = plot_spectral_analysis(field, log_scale=False)
 
         assert fig is not None
@@ -225,7 +226,7 @@ class TestPlotSpectralAnalysis:
 
     def test_spectral_analysis_with_3d_input(self):
         """Test spectral analysis with 3D input (extracts first channel)."""
-        field = jnp.ones((16, 16, 3))
+        field = jax.random.normal(jax.random.key(2), (16, 16, 3))
         fig = plot_spectral_analysis(field)
 
         assert fig is not None
@@ -235,7 +236,7 @@ class TestPlotSpectralAnalysis:
 
     def test_spectral_analysis_save_path(self, temp_directory):
         """Test saving spectral analysis to file."""
-        field = jnp.ones((16, 16))
+        field = jax.random.normal(jax.random.key(3), (16, 16))
         save_path = str(temp_directory / "spectral.png")
 
         fig = plot_spectral_analysis(field, save_path=save_path)

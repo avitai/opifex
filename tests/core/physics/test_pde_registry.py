@@ -368,8 +368,8 @@ class TestErrorMessages:
         """Test that error message suggests similar registered names."""
         from opifex.core.physics.pde_registry import PDEResidualRegistry
 
+        # Clearing re-registers the built-in PDEs, "poisson" among them.
         PDEResidualRegistry._clear_registry()
-        PDEResidualRegistry.register("poisson", lambda m, x, e: x)
 
         with pytest.raises(KeyError) as exc_info:
             PDEResidualRegistry.get("possion")  # Typo
