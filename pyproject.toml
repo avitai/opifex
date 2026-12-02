@@ -475,7 +475,10 @@ filterwarnings = [
   "error:'.value' access is now deprecated:DeprecationWarning",
   "error:'.value' setter is now deprecated:DeprecationWarning",
   # flax deprecates nnx.Data[...] annotations; a data attribute is assigned with nnx.data(...).
-  "error:'Data' is deprecated:DeprecationWarning"
+  "error:'Data' is deprecated:DeprecationWarning",
+  # Without jax_enable_x64 a 64-bit request silently runs in 32 bits; ask for the default
+  # float, or request 64 bits inside jax.enable_x64(True).
+  "error:Explicitly requested dtype (float64|complex128):UserWarning"
 ]
 markers = [
   "slow: marks tests as slow (deselect with '-m \"not slow\"')",

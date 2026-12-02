@@ -68,9 +68,7 @@ def _complete_edges(offset: int, n_atoms: int) -> tuple[list[int], list[int]]:
 def _water() -> tuple[jax.Array, jax.Array]:
     """Water (O, H, H) atomic numbers and positions in Bohr."""
     atomic_numbers = jnp.array([8, 1, 1])
-    positions = jnp.array(
-        [[0.0, 0.0, 0.0], [0.0, 1.43, 1.11], [0.0, -1.43, 1.11]], dtype=jnp.float64
-    )
+    positions = jnp.array([[0.0, 0.0, 0.0], [0.0, 1.43, 1.11], [0.0, -1.43, 1.11]], dtype=float)
     return atomic_numbers, positions
 
 

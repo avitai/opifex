@@ -81,7 +81,7 @@ class FactorizedFourierLayer(nnx.Module):
             std = jnp.sqrt(2.0 / (fan_in + fan_out)) / jnp.sqrt(2)  # Complex adjustment
             real = jax.random.normal(key, shape) * std
             imag = jax.random.normal(key, shape) * std
-            return jnp.complex_(real + 1j * imag)
+            return real + 1j * imag
 
         # Specialized initialization for core tensor
         def init_core_tensor(shape, key):
@@ -91,7 +91,7 @@ class FactorizedFourierLayer(nnx.Module):
             std = jnp.sqrt(2.0 / total_elements) / jnp.sqrt(2)
             real = jax.random.normal(key, shape) * std
             imag = jax.random.normal(key, shape) * std
-            return jnp.complex_(real + 1j * imag)
+            return real + 1j * imag
 
         # Split keys for all components
         key_core, key_u1, key_u2, key_u3 = jax.random.split(rngs.params(), 4)
@@ -120,7 +120,7 @@ class FactorizedFourierLayer(nnx.Module):
             std = jnp.sqrt(2.0 / (fan_in + fan_out + self.modes)) / jnp.sqrt(2)
             real = jax.random.normal(key, shape) * std
             imag = jax.random.normal(key, shape) * std
-            return jnp.complex_(real + 1j * imag)
+            return real + 1j * imag
 
         # Split keys for all factors
         key_a, key_b, key_c = jax.random.split(rngs.params(), 3)

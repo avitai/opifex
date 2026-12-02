@@ -208,9 +208,9 @@ def test_the_net_force_on_an_isolated_molecule_vanishes() -> None:
     """
     with jax.enable_x64(True):
         forces = SCFSolver(_h2o_system()).compute_forces()
-    assert forces.shape == (3, 3)
-    assert float(jnp.max(jnp.abs(forces))) > 1e-3  # a non-trivial force field
-    np.testing.assert_allclose(np.asarray(jnp.sum(forces, axis=0)), 0.0, atol=1e-8)
+        assert forces.shape == (3, 3)
+        assert float(jnp.max(jnp.abs(forces))) > 1e-3  # a non-trivial force field
+        np.testing.assert_allclose(np.asarray(jnp.sum(forces, axis=0)), 0.0, atol=1e-8)
 
 
 def test_energy_and_forces_is_jittable() -> None:

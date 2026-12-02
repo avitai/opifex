@@ -48,12 +48,12 @@ def _rotation_z(angle: float) -> Array:
 def _embeddings(seed: int = 0, n_atoms: int = 3) -> dict[str, Array]:
     """Return per-atom invariant ``node_features``."""
     key = jax.random.PRNGKey(seed)
-    return {"node_features": jax.random.normal(key, (n_atoms, _FEATURE_DIM), dtype=jnp.float64)}
+    return {"node_features": jax.random.normal(key, (n_atoms, _FEATURE_DIM), dtype=float)}
 
 
 def _system(charge: int = 0, positions: Array | None = None) -> MolecularSystem:
     """Return a neutral 3-atom free system."""
-    default = jnp.asarray([[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [-0.3, 1.1, 0.0]], dtype=jnp.float64)
+    default = jnp.asarray([[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [-0.3, 1.1, 0.0]], dtype=float)
     return MolecularSystem(
         atomic_numbers=jnp.asarray([8, 1, 1]),
         positions=default if positions is None else positions,

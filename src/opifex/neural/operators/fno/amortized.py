@@ -287,7 +287,7 @@ class AmortizedFourierNeuralOperator(nnx.Module):
                 # Upsample
                 idx = jnp.asarray(
                     jnp.round(jnp.linspace(0, current_size - 1, target_size)),
-                    dtype=jnp.int_,
+                    dtype=int,
                 )
             indices.append(idx)
 

@@ -36,8 +36,8 @@ _ROTATION_KEY = jax.random.PRNGKey(11)
 
 
 def _positions() -> Array:
-    """Return a non-symmetric 3-atom geometry (float64)."""
-    return jnp.asarray([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=jnp.float64)
+    """Return a non-symmetric 3-atom geometry in the default float dtype."""
+    return jnp.asarray([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=float)
 
 
 def _system(positions: Array | None = None) -> MolecularSystem:
@@ -51,7 +51,7 @@ def _system(positions: Array | None = None) -> MolecularSystem:
 def _embeddings(seed: int = 0) -> dict[str, Array]:
     """Return per-atom invariant ``node_features`` for a 3-atom system."""
     key = jax.random.PRNGKey(seed)
-    return {"node_features": jax.random.normal(key, (3, _FEATURE_DIM), dtype=jnp.float64)}
+    return {"node_features": jax.random.normal(key, (3, _FEATURE_DIM), dtype=float)}
 
 
 class TestPolarizabilityHead:

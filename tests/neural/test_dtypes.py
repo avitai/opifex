@@ -32,5 +32,8 @@ def test_canonicalize_dtype_default() -> None:
 
 def test_as_compute_array_casts_to_requested_dtype() -> None:
     """Inputs are cast to the requested compute dtype."""
-    out = as_compute_array(jnp.ones((3,), dtype=jnp.float64), dtype=jnp.float32)
+    with jax.enable_x64(True):
+        value = jnp.ones((3,), dtype=jnp.float64)
+        assert value.dtype == jnp.float64
+        out = as_compute_array(value, dtype=jnp.float32)
     assert out.dtype == jnp.dtype(jnp.float32)

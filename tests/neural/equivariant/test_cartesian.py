@@ -47,7 +47,7 @@ def _random_rotation(seed: int) -> jax.Array:
 
 
 def _random_tensor(seed: int, leading: tuple[int, ...] = ()) -> CartesianTensor:
-    array = jax.random.normal(jax.random.PRNGKey(seed), (*leading, 3, 3), dtype=jnp.float64)
+    array = jax.random.normal(jax.random.PRNGKey(seed), (*leading, 3, 3), dtype=float)
     return CartesianTensor(array)
 
 

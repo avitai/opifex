@@ -12,11 +12,10 @@ vectors because each vector is scaled by an invariant gate). ``jit``/``grad``/
 ``vmap`` cleanliness is also checked.
 """
 
-from __future__ import annotations
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 
 from opifex.geometry.algebra import SO3Group
 from opifex.geometry.algebra.wigner import wigner_d
@@ -35,7 +34,7 @@ def _rotate(x: IrrepsArray, rotation: jax.Array) -> IrrepsArray:
     return IrrepsArray(x.irreps, jnp.concatenate(flat, axis=-1))
 
 
-def _random_input(irreps: Irreps, seed: int, dtype: jnp.dtype = jnp.float64) -> IrrepsArray:
+def _random_input(irreps: Irreps, seed: int, dtype: DTypeLike = float) -> IrrepsArray:
     array = jax.random.normal(jax.random.PRNGKey(seed), (irreps.dim,), dtype=dtype)
     return IrrepsArray(irreps, array)
 
@@ -61,7 +60,7 @@ class TestNormGate:
         irreps = Irreps("4x0e + 2x1e + 1x2e")
         layer = NormGate(irreps, rngs=nnx.Rngs(2))
         x = _random_input(irreps, 3)
-        rotation = _RNG.random_element(jax.random.PRNGKey(4)).astype(jnp.float64)
+        rotation = _RNG.random_element(jax.random.PRNGKey(4)).astype(float)
         lhs = _rotate(layer(x), rotation).array
         rhs = layer(_rotate(x, rotation)).array
         assert jnp.allclose(lhs, rhs, atol=1e-5)

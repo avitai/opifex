@@ -44,7 +44,7 @@ def _system() -> MolecularSystem:
             [-0.5, 0.9, 0.0],
             [-0.5, -0.9, 0.0],
         ],
-        dtype=jnp.float64,
+        dtype=float,
     )
     return MolecularSystem(atomic_numbers=jnp.asarray([6, 1, 1, 1]), positions=positions)
 
@@ -53,7 +53,7 @@ def _embeddings(seed: int = 0, *, task_name: str | None = None) -> dict[str, Arr
     """Return per-atom ``node_features`` plus an optional active ``task_name``."""
     key = jax.random.PRNGKey(seed)
     embeddings: dict[str, Array] = {
-        "node_features": jax.random.normal(key, (_N_ATOMS, _FEATURE_DIM), dtype=jnp.float64)
+        "node_features": jax.random.normal(key, (_N_ATOMS, _FEATURE_DIM), dtype=float)
     }
     if task_name is not None:
         embeddings[TASK_NAME_KEY] = task_name  # type: ignore[assignment]

@@ -213,7 +213,7 @@ class SensorOptimization(nnx.Module):
         Returns:
             Multiple sensor measurements
         """
-        sensor_indices = jnp.asarray(sensor_positions, dtype=jnp.int_)
+        sensor_indices = jnp.asarray(sensor_positions, dtype=int)
         if weighted_x.ndim == 3:
             valid_indices = jnp.clip(sensor_indices, 0, weighted_x.shape[1] - 1)
             return weighted_x[:, valid_indices, :]

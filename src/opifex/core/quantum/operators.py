@@ -676,7 +676,7 @@ class KineticEnergyOperator(QuantumOperator):
         # Include dx factor for discrete integration:
         # ∫ ψ*(x) T ψ(x) dx ≈ Σ ψ*[i] T ψ[i] dx
         result = jnp.real(jnp.vdot(state, kinetic_state)) * dx
-        return jnp.complex_(result)
+        return jnp.asarray(result, dtype=complex)
 
 
 class PotentialEnergyOperator(QuantumOperator):
@@ -751,7 +751,7 @@ class PotentialEnergyOperator(QuantumOperator):
             result = jnp.real(jnp.vdot(state, v_state)) * dx
         else:
             result = jnp.real(jnp.vdot(state, v_state))
-        return jnp.complex_(result)
+        return jnp.asarray(result, dtype=complex)
 
 
 class SparseOperator(QuantumOperator):

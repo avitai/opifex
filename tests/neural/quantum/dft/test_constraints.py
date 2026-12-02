@@ -47,10 +47,10 @@ def test_enhancement_factor_is_lieb_oxford_bounded() -> None:
     with jax.enable_x64(True):
         raw = jax.random.normal(jax.random.PRNGKey(0), (10_000,)) * 50.0
         enhancement = lieb_oxford_bounded_enhancement(raw)
-    # The logistic squashes into [0, 1+kappa]=[0, 1.804] by construction; the
-    # tiny slack absorbs single-precision roundoff of the reduction.
-    assert float(jnp.max(enhancement)) <= 1.804 + 1e-5
-    assert float(jnp.min(enhancement)) >= 0.0 - 1e-9
+        # The logistic squashes into [0, 1+kappa]=[0, 1.804] by construction; the
+        # tiny slack absorbs roundoff at the cap.
+        assert float(jnp.max(enhancement)) <= 1.804 + 1e-5
+        assert float(jnp.min(enhancement)) >= 0.0 - 1e-9
 
 
 def test_enhancement_factor_recovers_lda_at_zero_signal() -> None:
@@ -69,8 +69,8 @@ def test_lieb_oxford_bound_never_violated_on_random_densities() -> None:
         epsilon_xc = constrained_xc_energy_density(raw, density, sigma)
         energy_density = density * epsilon_xc
         bound = lieb_oxford_lower_bound_density(density)
-    # Energy density must lie at or above the Lieb-Oxford floor everywhere.
-    assert bool(jnp.all(energy_density >= bound - 1e-12))
+        # Energy density must lie at or above the Lieb-Oxford floor everywhere.
+        assert bool(jnp.all(energy_density >= bound - 1e-12))
 
 
 def test_uniform_coordinate_scaling_identity() -> None:
