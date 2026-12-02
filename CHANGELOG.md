@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The sibling dependencies are pinned exactly: `avitai-artifex==0.1.15` and `datarax==0.1.17`,
-  where those were floors; `calibrax[publication]==0.1.24`, where the floor was 0.1.21; and
-  `substrax==0.1.40` (also in the `modal`, `mlflow` and `test` extras), where the floor was
-  0.1.32. The lock moves flax 0.12.9 to 0.12.12, since calibrax 0.1.24 requires flax 0.12.10
-  or later.
+- The sibling dependencies are declared as tested closed ranges, each admitting the one release
+  the lock tests: `avitai-artifex>=0.1.15,<0.1.16` and `datarax>=0.1.17,<0.1.18`, where those
+  were floors; `calibrax[publication]>=0.1.24,<0.1.25`, where the floor was 0.1.21; and
+  `substrax>=0.1.40,<0.1.41` (also in the `modal`, `mlflow` and `test` extras), where the floor
+  was 0.1.32. A closed range refuses an untested sibling release, as an exact pin does, and
+  co-resolves with a consumer that pins the same release. The lock moves flax 0.12.9 to 0.12.12,
+  since calibrax 0.1.24 requires flax 0.12.10 or later.
 - `.python-version` pins 3.12, the oldest Python the package supports, so `./setup.sh` and
   any uv command without `--python` build on it rather than on the newest interpreter
   installed (a free-threaded 3.14 on one development machine).
