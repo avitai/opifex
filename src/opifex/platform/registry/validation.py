@@ -31,6 +31,8 @@ class ValidationStatus(Enum):
 class TestType(Enum):
     """Types of validation tests."""
 
+    __test__ = False  # a product class whose name starts with Test, not a test
+
     FUNCTIONAL = "functional"
     PERFORMANCE = "performance"
     COMPATIBILITY = "compatibility"
