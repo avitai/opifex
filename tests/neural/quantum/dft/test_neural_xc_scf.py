@@ -60,8 +60,8 @@ def _perturb_output_layer(
 ) -> None:
     """Move the output layer off its zero (LDA) initialisation for testing."""
     layer = functional.output_layer
-    layer.bias.value = layer.bias.value + bias_shift  # type: ignore[reportOptionalMemberAccess]
-    layer.kernel.value = layer.kernel.value + kernel_shift
+    layer.bias.set_value(layer.bias[...] + bias_shift)  # type: ignore[reportOptionalMemberAccess]
+    layer.kernel.set_value(layer.kernel[...] + kernel_shift)
 
 
 def _dropout_functional(*, use_attention: bool) -> NeuralXCFunctional:

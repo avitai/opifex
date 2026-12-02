@@ -470,7 +470,10 @@ filterwarnings = [
   "ignore:jax.interpreters.xla.pytype_aval_mappings is deprecated:DeprecationWarning",
   "ignore::UserWarning:jax._src.xla_bridge",
   "ignore:.*cuSPARSE.*",
-  "ignore:.*CUDA-enabled jaxlib.*"
+  "ignore:.*CUDA-enabled jaxlib.*",
+  # flax deprecates Variable.value; reads are variable[...] or get_value(), writes set_value().
+  "error:'.value' access is now deprecated:DeprecationWarning",
+  "error:'.value' setter is now deprecated:DeprecationWarning"
 ]
 markers = [
   "slow: marks tests as slow (deselect with '-m \"not slow\"')",

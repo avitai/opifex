@@ -67,8 +67,8 @@ def test_multilevel_adam_update_and_resize():
     # so ``bias`` is always set here; the explicit None check narrows the type
     # for static analysers.
     assert new_model.linear.bias is not None
-    kernel_before = jnp.array(new_model.linear.kernel.value)
-    bias_before = jnp.array(new_model.linear.bias.value)
+    kernel_before = jnp.array(new_model.linear.kernel[...])
+    bias_before = jnp.array(new_model.linear.bias[...])
 
     # Perform update with new model
     grads_new = nnx.grad(lambda m: jnp.mean((m.linear(x) - jnp.ones((1, 4))) ** 2))(new_model)
@@ -78,9 +78,9 @@ def test_multilevel_adam_update_and_resize():
     # prolonged shape (i.e. resize_state plumbed Adam moments through without
     # mismatch). The kernel must change because grads are non-zero there.
     assert new_model.linear.bias is not None
-    assert new_model.linear.kernel.value.shape == kernel_before.shape
-    assert new_model.linear.bias.value.shape == bias_before.shape
-    assert not jnp.allclose(new_model.linear.kernel.value, kernel_before)
+    assert new_model.linear.kernel[...].shape == kernel_before.shape
+    assert new_model.linear.bias[...].shape == bias_before.shape
+    assert not jnp.allclose(new_model.linear.kernel[...], kernel_before)
 
 
 def test_multilevel_adam_masking():
@@ -97,7 +97,7 @@ def test_multilevel_adam_uninitialized_update():
     optimizer = MultilevelAdam(learning_rate=0.01)
 
     # Should not raise error and should initialize internally
-    grads = nnx.grad(lambda m: jnp.sum(m.linear.kernel.value))(model)
+    grads = nnx.grad(lambda m: jnp.sum(m.linear.kernel[...]))(model)
     optimizer.update(model, grads)
 
     assert optimizer.opt_state is not None

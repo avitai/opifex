@@ -328,7 +328,7 @@ class TestLaplaceLayerAdvanced:
         ]:
             # nnx.grad returns a State whose leaves are Variables, not bare arrays, so the
             # array has to be unwrapped before comparing it elementwise.
-            g = getattr(grads, name).value
+            g = getattr(grads, name)[...]
             assert jnp.any(g != 0), f"No gradient for {name}"
 
     def test_skip_connection_contributes(self, rngs):

@@ -35,8 +35,8 @@ def test_diagonal_gaussian_kl_matches_mean_field_gaussian_standard_normal_prior(
     same scalar.
     """
     layer = _make_mean_field_gaussian(num_params=16, seed=1)
-    mean = layer.mean.value
-    logvar = 2.0 * layer.log_std.value
+    mean = layer.mean[...]
+    logvar = 2.0 * layer.log_std[...]
 
     legacy_kl = float(layer.kl_divergence(prior_mean=0.0, prior_std=1.0))
     opifex_kl = float(diagonal_gaussian_kl(mean, logvar, prior_mean=0.0, prior_std=1.0))
@@ -47,8 +47,8 @@ def test_diagonal_gaussian_kl_matches_mean_field_gaussian_standard_normal_prior(
 def test_diagonal_gaussian_kl_matches_mean_field_gaussian_parametric_prior() -> None:
     """For a parametric ``(prior_mean=2, prior_std=3)`` prior, helpers must agree."""
     layer = _make_mean_field_gaussian(num_params=16, seed=2)
-    mean = layer.mean.value
-    logvar = 2.0 * layer.log_std.value
+    mean = layer.mean[...]
+    logvar = 2.0 * layer.log_std[...]
 
     legacy_kl = float(layer.kl_divergence(prior_mean=2.0, prior_std=3.0))
     opifex_kl = float(diagonal_gaussian_kl(mean, logvar, prior_mean=2.0, prior_std=3.0))
@@ -59,8 +59,8 @@ def test_diagonal_gaussian_kl_matches_mean_field_gaussian_parametric_prior() -> 
 def test_diagonal_gaussian_kl_is_jit_grad_safe_on_real_layer_parameters() -> None:
     """Wrap real ``MeanFieldGaussian`` parameters through ``jit(grad(...))``."""
     layer = _make_mean_field_gaussian(num_params=8, seed=3)
-    mean = layer.mean.value
-    logvar = 2.0 * layer.log_std.value
+    mean = layer.mean[...]
+    logvar = 2.0 * layer.log_std[...]
 
     grad_fn = jax.jit(
         jax.grad(lambda m, lv: diagonal_gaussian_kl(m, lv, prior_mean=0.0, prior_std=1.0))

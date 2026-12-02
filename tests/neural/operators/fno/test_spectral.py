@@ -139,11 +139,11 @@ class TestSpectralNeuralOperator:
 
         # Check that gradients exist and are not NaN
         def check_grads(grad):
-            if hasattr(grad, "value"):
-                assert not jnp.any(jnp.isnan(grad.value))
+            if isinstance(grad, nnx.Variable):
+                assert not jnp.any(jnp.isnan(grad[...]))
                 # Gradients can be zero for some parameters, this is normal
 
-        jax.tree.map(check_grads, grads, is_leaf=lambda x: hasattr(x, "value"))
+        jax.tree.map(check_grads, grads, is_leaf=lambda x: isinstance(x, nnx.Variable))
 
     def test_different_hidden_layer_configurations(self, rngs):
         """Test various hidden layer configurations."""

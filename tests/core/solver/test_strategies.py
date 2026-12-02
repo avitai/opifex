@@ -55,7 +55,7 @@ class TestAdaptiveLossBalancing:
         # This avoids potential AttributeError with nnx.Dict string keys in some envs
         weights = list(strategy.weights.values())  # Returns variables
         # We expect one small weight (pde, ~1.0) and one large weight (bc, ~100.0)
-        vals = sorted([float(w.value) for w in weights])
+        vals = sorted([float(w[...]) for w in weights])
 
         # Inverse magnitude logic: 100.0 > 1.0
         assert vals[1] > vals[0] * 50
@@ -95,9 +95,9 @@ class TestCurriculumRegularization:
             target_weight=weight, start_val=0.0, end_val=1.0, total_epochs=10
         )
         strategy.on_epoch_begin(epoch=5, state=None)
-        assert float(weight.value) == 0.5
+        assert float(weight[...]) == 0.5
         strategy.on_epoch_begin(epoch=10, state=None)
-        assert float(weight.value) == 1.0
+        assert float(weight[...]) == 1.0
 
     def test_weight_update_visible_across_jit_boundary(self):
         """Eager per-epoch update is picked up by a subsequent nnx.jit step.
@@ -113,7 +113,7 @@ class TestCurriculumRegularization:
 
         @nnx.jit
         def weighted_loss(weight_var: nnx.Variable, x: jnp.ndarray) -> jnp.ndarray:
-            return weight_var.value * jnp.sum(x**2)
+            return weight_var[...] * jnp.sum(x**2)
 
         x = jnp.array([1.0, 2.0])  # sum(x**2) == 5.0
 

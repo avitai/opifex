@@ -15,7 +15,7 @@ class DummyModel(nnx.Module):
         self.param = nnx.Param(jax.random.uniform(rngs.params(), (size,)))
 
     def __call__(self, x):
-        return x * jnp.mean(self.param.value)
+        return x * jnp.mean(self.param[...])
 
 
 def test_cascade_trainer_lifecycle():
@@ -28,7 +28,7 @@ def test_cascade_trainer_lifecycle():
     # Prolongation fn: pad with zeros
     def prolongate_fn(coarse, fine):
         # simplistic copy
-        fine.param.value = fine.param.value.at[:2].set(coarse.param.value)
+        fine.param.set_value(fine.param[...].at[:2].set(coarse.param[...]))
         return fine
 
     optimizer = MultilevelAdam(learning_rate=0.1)
@@ -43,7 +43,7 @@ def test_cascade_trainer_lifecycle():
     # Let's just check advancing
 
     # Modify coarse param to see if it carries over
-    trainer.get_current_model().param.value = jnp.array([10.0, 10.0])  # pyright: ignore[reportAttributeAccessIssue]
+    trainer.get_current_model().param.set_value(jnp.array([10.0, 10.0]))  # pyright: ignore[reportAttributeAccessIssue]
 
     advanced = trainer.advance_level()
     assert advanced
@@ -51,7 +51,7 @@ def test_cascade_trainer_lifecycle():
     assert trainer.get_current_model().size == 4  # pyright: ignore[reportAttributeAccessIssue]
 
     # Check prolongation
-    fine_vals = trainer.get_current_model().param.value  # pyright: ignore[reportAttributeAccessIssue]
+    fine_vals = trainer.get_current_model().param[...]  # pyright: ignore[reportAttributeAccessIssue]
     assert jnp.allclose(fine_vals[:2], jnp.array([10.0, 10.0]))
 
     # Check optimization state resize
@@ -59,7 +59,7 @@ def test_cascade_trainer_lifecycle():
     # accessing optimizer internal state might be tricky but we check for errors during update
 
     # Mock update
-    grads = nnx.grad(lambda m: jnp.sum(m.param.value))(trainer.get_current_model())
+    grads = nnx.grad(lambda m: jnp.sum(m.param[...]))(trainer.get_current_model())
     trainer.optimizer.update(trainer.get_current_model(), grads)
 
     # Try advancing again (should fail/return False)

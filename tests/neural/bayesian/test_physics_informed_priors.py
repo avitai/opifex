@@ -27,7 +27,7 @@ class TestPhysicsInformedPriors:
             rngs=nnx.Rngs(0),
         )
         assert len(priors.conservation_laws) == 2
-        assert priors.constraint_weights.value.shape == (2,)
+        assert priors.constraint_weights[...].shape == (2,)
 
     def test_init_with_boundary_conditions(self):
         """Initialize with boundary conditions."""
@@ -43,7 +43,7 @@ class TestPhysicsInformedPriors:
             conservation_laws=("energy",),
             rngs=nnx.Rngs(0),
         )
-        assert jnp.allclose(priors.constraint_weights.value, jnp.ones(1))
+        assert jnp.allclose(priors.constraint_weights[...], jnp.ones(1))
 
     def test_apply_constraints_preserves_shape(self):
         """Constraint application preserves parameter shape."""
