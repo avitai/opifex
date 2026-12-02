@@ -128,7 +128,7 @@ class TestNNXSecondOrderOptimizer:
         optimizer = NNXSecondOrderOptimizer(model)
 
         # Get initial weight by accessing the linear layer directly
-        initial_weight = model.linear.kernel.value.copy()
+        initial_weight = model.linear.kernel[...].copy()
 
         x = jnp.array([[1.0, 2.0]])
         y = jnp.array([[5.0]])
@@ -139,7 +139,7 @@ class TestNNXSecondOrderOptimizer:
         optimizer.step(loss_fn)
 
         # Get updated weight
-        new_weight = model.linear.kernel.value
+        new_weight = model.linear.kernel[...]
 
         # Parameters should have changed
         assert not jnp.allclose(initial_weight, new_weight)

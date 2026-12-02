@@ -119,7 +119,7 @@ def test_sample_joint_returns_batch_of_theta_x_element_pairs() -> None:
     # Access the stacked theta / x arrays through the canonical NNX Variable
     # surface. (Datarax 0.1.3 ships a broken ``get_element`` for plain dict
     # data — bypass it by reading the stacked tree.)
-    data = batch.data.value
+    data = batch.data.get_value()
     assert "theta" in data
     assert "x" in data
     assert data["theta"].shape == (8, 2)
@@ -138,15 +138,15 @@ def test_simulator_summary_fn_compresses_observation() -> None:
     batch = sample_joint(sim, num_simulations=4, rngs=nnx.Rngs(sbi_simulate=0))
     # ``summary_fn`` compresses the per-event observation; verify trailing
     # axis collapsed.
-    assert batch.data.value["x"].shape == (4, 1)
+    assert batch.data.get_value()["x"].shape == (4, 1)
 
 
 def test_sample_joint_deterministic_under_fixed_key() -> None:
     sim = Simulator(prior_sampler=_prior_sampler, simulate_fn=_simulate_fn)
     a = sample_joint(sim, num_simulations=4, rngs=nnx.Rngs(sbi_simulate=42))
     b = sample_joint(sim, num_simulations=4, rngs=nnx.Rngs(sbi_simulate=42))
-    assert jnp.allclose(a.data.value["theta"], b.data.value["theta"])
-    assert jnp.allclose(a.data.value["x"], b.data.value["x"])
+    assert jnp.allclose(a.data.get_value()["theta"], b.data.get_value()["theta"])
+    assert jnp.allclose(a.data.get_value()["x"], b.data.get_value()["x"])
 
 
 def test_sample_joint_requires_named_rng_stream() -> None:

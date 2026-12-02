@@ -187,18 +187,18 @@ class TestMeanFieldGaussian:
     def test_init_creates_params(self):
         """Initializes mean and log_std variational parameters."""
         mfg = MeanFieldGaussian(num_params=8, rngs=nnx.Rngs(0))
-        assert mfg.mean.value.shape == (8,)
-        assert mfg.log_std.value.shape == (8,)
+        assert mfg.mean[...].shape == (8,)
+        assert mfg.log_std[...].shape == (8,)
 
     def test_mean_starts_at_zero(self):
         """Mean is initialized to zeros."""
         mfg = MeanFieldGaussian(num_params=4, rngs=nnx.Rngs(0))
-        assert jnp.allclose(mfg.mean.value, jnp.zeros(4))
+        assert jnp.allclose(mfg.mean[...], jnp.zeros(4))
 
     def test_log_std_starts_negative(self):
         """Log std is initialized to -2.0 (small variance)."""
         mfg = MeanFieldGaussian(num_params=4, rngs=nnx.Rngs(0))
-        assert jnp.allclose(mfg.log_std.value, jnp.full(4, -2.0))
+        assert jnp.allclose(mfg.log_std[...], jnp.full(4, -2.0))
 
     def test_sample_shape(self):
         """Samples have correct shape (num_samples, num_params)."""
@@ -212,7 +212,7 @@ class TestMeanFieldGaussian:
         samples = mfg.sample(100, rngs=nnx.Rngs(1))
         sample_mean = jnp.mean(samples, axis=0)
         # With log_std = -2.0, std = exp(-2) ≈ 0.135
-        assert jnp.allclose(sample_mean, mfg.mean.value, atol=0.1)
+        assert jnp.allclose(sample_mean, mfg.mean[...], atol=0.1)
 
     def test_different_rngs_give_different_samples(self):
         """Different RNG keys produce different samples."""

@@ -41,18 +41,18 @@ class TestLoRAInitIsIdentity:
     def test_lora_b_is_zero_at_init(self) -> None:
         """``B`` is zero-initialised so the correction starts at exactly zero."""
         adapter = LoRALinear(_base_linear(), rank=2, alpha=1.0, rngs=nnx.Rngs(1))
-        assert jnp.all(adapter.lora_b.value == 0.0)
+        assert jnp.all(adapter.lora_b[...] == 0.0)
 
     def test_lora_a_is_nonzero_at_init(self) -> None:
         """``A`` is random-small (nonzero) so gradients can flow once ``B`` moves."""
         adapter = LoRALinear(_base_linear(), rank=2, alpha=1.0, rngs=nnx.Rngs(1))
-        assert jnp.any(adapter.lora_a.value != 0.0)
+        assert jnp.any(adapter.lora_a[...] != 0.0)
 
     def test_effective_kernel_equals_base_at_init(self) -> None:
         """The fused effective kernel equals the base kernel at init."""
         base = _base_linear()
         adapter = LoRALinear(base, rank=2, alpha=1.0, rngs=nnx.Rngs(1))
-        assert jnp.allclose(adapter.effective_kernel(), base.kernel.value, atol=1e-6)
+        assert jnp.allclose(adapter.effective_kernel(), base.kernel[...], atol=1e-6)
 
 
 class TestLoRAPerturbedMatchesFormula:
@@ -65,13 +65,13 @@ class TestLoRAPerturbedMatchesFormula:
         new_b = jnp.arange(rank * base.out_features, dtype=jnp.float32).reshape(
             rank, base.out_features
         )
-        adapter.lora_b.value = new_b
+        adapter.lora_b.set_value(new_b)
         x = jax.random.normal(jax.random.PRNGKey(2), (6, base.in_features))
 
         scaling = alpha / rank
-        w_eff = base.kernel.value + scaling * (adapter.lora_a.value @ new_b)
+        w_eff = base.kernel[...] + scaling * (adapter.lora_a[...] @ new_b)
         assert base.bias is not None  # narrow Param | None for the readout
-        expected = x @ w_eff + base.bias.value
+        expected = x @ w_eff + base.bias[...]
         assert jnp.allclose(adapter(x), expected, atol=1e-5)
 
     def test_effective_kernel_matches_formula(self) -> None:
@@ -79,9 +79,9 @@ class TestLoRAPerturbedMatchesFormula:
         base = _base_linear()
         rank, alpha = 3, 2.0
         adapter = LoRALinear(base, rank=rank, alpha=alpha, rngs=nnx.Rngs(1))
-        adapter.lora_b.value = jnp.ones_like(adapter.lora_b.value)
+        adapter.lora_b.set_value(jnp.ones_like(adapter.lora_b[...]))
         scaling = alpha / rank
-        expected = base.kernel.value + scaling * (adapter.lora_a.value @ adapter.lora_b.value)
+        expected = base.kernel[...] + scaling * (adapter.lora_a[...] @ adapter.lora_b[...])
         assert jnp.allclose(adapter.effective_kernel(), expected, atol=1e-6)
 
 
@@ -95,9 +95,9 @@ class TestLoRAEquivariantSafety:
         base = _base_linear(in_features=4, out_features=3)
         adapter = LoRALinear(base, rank=2, alpha=1.0, rngs=nnx.Rngs(1))
         # Set B to affect only output channel 0.
-        b = jnp.zeros_like(adapter.lora_b.value)
+        b = jnp.zeros_like(adapter.lora_b[...])
         b = b.at[:, 0].set(1.0)
-        adapter.lora_b.value = b
+        adapter.lora_b.set_value(b)
         x = jax.random.normal(jax.random.PRNGKey(3), (5, base.in_features))
         delta = adapter(x) - base(x)
         # Only channel 0 changed.
@@ -110,7 +110,7 @@ class TestLoRATransforms:
         """The LoRA forward is ``jit`` / ``grad`` / ``vmap`` clean (REQUIRED)."""
         base = _base_linear(in_features=4, out_features=3)
         adapter = LoRALinear(base, rank=2, alpha=1.0, rngs=nnx.Rngs(1))
-        adapter.lora_b.value = 0.1 * jnp.ones_like(adapter.lora_b.value)
+        adapter.lora_b.set_value(0.1 * jnp.ones_like(adapter.lora_b[...]))
         graphdef, state = nnx.split(adapter)
 
         def forward(state: nnx.State, x: jax.Array) -> jax.Array:
@@ -126,8 +126,8 @@ class TestLoRATransforms:
         # grad wrt the LoRA state -> finite, and the B grad is nonzero.
         grads = jax.grad(forward)(state, x)
         flat = dict(nnx.to_flat_state(grads))
-        assert jnp.all(jnp.isfinite(flat[("lora_b",)].value))
-        assert jnp.any(flat[("lora_b",)].value != 0.0)
+        assert jnp.all(jnp.isfinite(flat[("lora_b",)][...]))
+        assert jnp.any(flat[("lora_b",)][...] != 0.0)
 
         # vmap over a batch of inputs.
         xs = jax.random.normal(jax.random.PRNGKey(5), (8, 5, base.in_features))

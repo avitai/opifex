@@ -141,8 +141,8 @@ class TestMultiGridTuckerDecomposition:
 
         # Check that decomposition components are complex
         for _, band_decomp in mg_tucker.band_decompositions.items():
-            core = band_decomp["core"].value
-            factors = [f.value for f in band_decomp["factors"]]
+            core = band_decomp["core"][...]
+            factors = [f[...] for f in band_decomp["factors"]]
 
             # Core should be complex
             assert jnp.iscomplexobj(core)
@@ -168,7 +168,7 @@ class TestMultiGridTuckerDecomposition:
             assert "factors" in band_decomp
 
             # Core should be tensor
-            core = band_decomp["core"].value
+            core = band_decomp["core"][...]
             assert isinstance(core, jax.Array)
 
             # Should have correct number of factors
@@ -177,8 +177,8 @@ class TestMultiGridTuckerDecomposition:
 
             # Each factor should be matrix
             for factor in factors:
-                assert isinstance(factor.value, jax.Array)
-                assert len(factor.value.shape) == 2  # Matrix
+                assert isinstance(factor[...], jax.Array)
+                assert len(factor[...].shape) == 2  # Matrix
 
     def test_compression_statistics(self, tensor_shape, rngs):
         """Test compression statistics computation."""

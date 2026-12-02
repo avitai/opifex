@@ -94,11 +94,11 @@ class _TinyBayesianMLP(nnx.Module):
         self.head = nnx.Linear(4, 1, rngs=rngs)
 
     def __call__(self, x: jax.Array) -> jax.Array:
-        h = jnp.tanh(x @ self.weight_mean.value)
+        h = jnp.tanh(x @ self.weight_mean[...])
         return self.head(h)
 
     def kl_divergence(self) -> jax.Array:
-        return diagonal_gaussian_kl(self.weight_mean.value, self.weight_logvar.value)
+        return diagonal_gaussian_kl(self.weight_mean[...], self.weight_logvar[...])
 
 
 def _objective_config() -> ObjectiveConfig:

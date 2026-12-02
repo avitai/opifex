@@ -134,7 +134,7 @@ class TestFreezeBackbone:
         """Differentiating wrt the trainable filter zeroes backbone gradients."""
         model = _FineTuneNet(rngs=nnx.Rngs(0))
         # Move B so the head actually has a live gradient.
-        model.head.lora_b.value = 0.1 * jnp.ones_like(model.head.lora_b.value)
+        model.head.lora_b.set_value(0.1 * jnp.ones_like(model.head.lora_b[...]))
         config = FineTuneConfig()
         x = jax.random.normal(jax.random.PRNGKey(1), (4, 3))
 
@@ -144,7 +144,7 @@ class TestFreezeBackbone:
         assert not any("backbone" in str(path) for path in grad_paths)
         # LoRA gradients are present and nonzero.
         flat = dict(nnx.to_flat_state(grads))
-        lora_b_grad = flat[("head", "lora_b")].value
+        lora_b_grad = flat[("head", "lora_b")][...]
         assert jnp.any(lora_b_grad != 0.0)
 
     def test_full_grad_does_touch_backbone(self) -> None:

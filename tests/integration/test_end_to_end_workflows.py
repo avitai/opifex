@@ -589,10 +589,10 @@ class TestCompleteWorkflows:
         assert loss >= 0, "Loss should be non-negative"
 
         def check_gradients(module):
-            if hasattr(module, "weight") and hasattr(module.weight, "value"):
-                return jnp.any(jnp.abs(module.weight.value) > 1e-12)  # More permissive threshold
-            if hasattr(module, "bias") and hasattr(module.bias, "value"):
-                return jnp.any(jnp.abs(module.bias.value) > 1e-12)
+            if hasattr(module, "weight") and isinstance(module.weight, nnx.Variable):
+                return jnp.any(jnp.abs(module.weight[...]) > 1e-12)  # More permissive threshold
+            if hasattr(module, "bias") and isinstance(module.bias, nnx.Variable):
+                return jnp.any(jnp.abs(module.bias[...]) > 1e-12)
             return False
 
         # Validate gradient computation across network structure
@@ -613,7 +613,9 @@ class TestCompleteWorkflows:
             try:
                 # Try to count gradient parameters - if this works, gradients are valid
                 gradient_leaves = jax.tree_util.tree_leaves(gradients)
-                param_count = len([leaf for leaf in gradient_leaves if hasattr(leaf, "value")])
+                param_count = len(
+                    [leaf for leaf in gradient_leaves if isinstance(leaf, nnx.Variable)]
+                )
                 assert param_count > 0, f"Should have gradient parameters: {param_count}"
             except Exception:
                 # If even this fails, just verify loss computation worked
@@ -650,8 +652,8 @@ class TestCompleteWorkflows:
 
             # Test that gradients exist and are finite with detailed validation
             def check_gradients(module):
-                if hasattr(module, "weight") and hasattr(module.weight, "value"):
-                    grad_norm = jnp.linalg.norm(module.weight.value)
+                if hasattr(module, "weight") and isinstance(module.weight, nnx.Variable):
+                    grad_norm = jnp.linalg.norm(module.weight[...])
                     assert jnp.isfinite(grad_norm), f"Gradient norm should be finite: {grad_norm}"
                     return grad_norm > 0  # Non-zero gradients
                 return True
@@ -667,8 +669,8 @@ class TestCompleteWorkflows:
 
             # Verify at least some gradients are computed
             def has_gradients(module):
-                if hasattr(module, "weight") and hasattr(module.weight, "value"):
-                    return jnp.linalg.norm(module.weight.value) > 1e-10
+                if hasattr(module, "weight") and isinstance(module.weight, nnx.Variable):
+                    return jnp.linalg.norm(module.weight[...]) > 1e-10
                 return False
 
             gradient_existence = jax.tree_util.tree_map(
@@ -694,8 +696,8 @@ class TestCompleteWorkflows:
             def apply_gradient_step(model, grads, lr):
                 # Simplified gradient step for validation
                 def update_param(param, grad):
-                    if hasattr(param, "value") and hasattr(grad, "value"):
-                        return param.value - lr * grad.value
+                    if isinstance(param, nnx.Variable) and isinstance(grad, nnx.Variable):
+                        return param[...] - lr * grad[...]
                     return param
 
                 # Note: This is just for testing gradient computation

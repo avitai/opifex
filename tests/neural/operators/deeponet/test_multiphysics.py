@@ -335,7 +335,7 @@ class TestPerPhysicsTrunks:
 
         # Perturb only the second physics operator's trunk first layer.
         kernel = model.physics_operators[1].trunk_net.layers[0].kernel
-        kernel.value = kernel.value + 1.0
+        kernel.set_value(kernel[...] + 1.0)
 
         after = model([branch, branch], trunk)
 

@@ -347,10 +347,10 @@ class TestOperatorNetwork:
 
         # Check that gradients exist
         def check_grads(grad):
-            if hasattr(grad, "value"):
-                assert not jnp.any(jnp.isnan(grad.value))
+            if isinstance(grad, nnx.Variable):
+                assert not jnp.any(jnp.isnan(grad[...]))
 
-        jax.tree.map(check_grads, grads, is_leaf=lambda x: hasattr(x, "value"))
+        jax.tree.map(check_grads, grads, is_leaf=lambda x: isinstance(x, nnx.Variable))
 
     def test_gradient_flow_deeponet(self, rngs):
         """Test gradient flow through DeepONet operator."""
@@ -381,10 +381,10 @@ class TestOperatorNetwork:
 
         # Check that gradients exist
         def check_grads(grad):
-            if hasattr(grad, "value"):
-                assert not jnp.any(jnp.isnan(grad.value))
+            if isinstance(grad, nnx.Variable):
+                assert not jnp.any(jnp.isnan(grad[...]))
 
-        jax.tree.map(check_grads, grads, is_leaf=lambda x: hasattr(x, "value"))
+        jax.tree.map(check_grads, grads, is_leaf=lambda x: isinstance(x, nnx.Variable))
 
     def test_jax_transformations(self, rngs):
         """Test compatibility with JAX transformations."""

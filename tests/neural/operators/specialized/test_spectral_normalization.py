@@ -261,13 +261,13 @@ class TestSpectralNorm:
         input_data = jax.random.normal(jax.random.PRNGKey(42), (4, 32))
 
         # Get original weight
-        original_weight = spectral_layer.layer.kernel.value.copy()
+        original_weight = spectral_layer.layer.kernel[...].copy()
 
         # Forward pass
         _ = spectral_layer(input_data)
 
         # Weight should be restored to original after forward pass
-        restored_weight = spectral_layer.layer.kernel.value
+        restored_weight = spectral_layer.layer.kernel[...]
         assert jnp.allclose(original_weight, restored_weight, rtol=1e-6)
 
     def test_gradient_flow(self, spectral_layer):
@@ -282,8 +282,8 @@ class TestSpectralNorm:
         grads = grad_fn(spectral_layer, input_data)
 
         # Check that gradients exist for the base layer
-        assert hasattr(grads.layer.kernel, "value")
-        assert not jnp.any(jnp.isnan(grads.layer.kernel.value))
+        assert isinstance(grads.layer.kernel, nnx.Variable)
+        assert not jnp.any(jnp.isnan(grads.layer.kernel[...]))
 
     def test_training_vs_inference_mode(self, spectral_layer):
         """Test behavior in training vs inference mode."""
@@ -557,7 +557,7 @@ class TestAdaptiveSpectralNorm:
         # Check that gradients exist for spectral bound if learnable
         if adaptive_spectral_layer.learnable_bound:
             assert hasattr(grads, "bound")
-            assert not jnp.isnan(grads.bound.value)
+            assert not jnp.isnan(grads.bound[...])
 
     def test_non_learnable_bound(self, base_layer, rngs):
         """Test adaptive spectral norm with non-learnable bound."""
@@ -669,10 +669,10 @@ class TestSpectralMultiHeadAttention:
 
         # Check that gradients exist for spectral normalized projections
         def check_grads(grad):
-            if hasattr(grad, "value"):
-                assert not jnp.any(jnp.isnan(grad.value))
+            if isinstance(grad, nnx.Variable):
+                assert not jnp.any(jnp.isnan(grad[...]))
 
-        jax.tree.map(check_grads, grads, is_leaf=lambda x: hasattr(x, "value"))
+        jax.tree.map(check_grads, grads, is_leaf=lambda x: isinstance(x, nnx.Variable))
 
 
 class TestSpectralNormSummary:
@@ -808,11 +808,11 @@ class TestSpectralNormalizationEdgeCases:
 
         # Gradients should be zero but not NaN
         def check_zero_grads(grad):
-            if hasattr(grad, "value"):
-                assert not jnp.any(jnp.isnan(grad.value))
-                assert jnp.allclose(grad.value, 0.0)
+            if isinstance(grad, nnx.Variable):
+                assert not jnp.any(jnp.isnan(grad[...]))
+                assert jnp.allclose(grad[...], 0.0)
 
-        jax.tree.map(check_zero_grads, grads, is_leaf=lambda x: hasattr(x, "value"))
+        jax.tree.map(check_zero_grads, grads, is_leaf=lambda x: isinstance(x, nnx.Variable))
 
     def test_consistency_across_multiple_calls(self, rngs):
         """Test that multiple calls produce consistent results."""

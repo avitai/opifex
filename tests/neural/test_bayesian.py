@@ -42,12 +42,12 @@ class TestMeanFieldGaussian:
         posterior = MeanFieldGaussian(num_params=num_params, rngs=rngs)
 
         assert posterior.num_params == num_params
-        assert posterior.mean.value.shape == (num_params,)
-        assert posterior.log_std.value.shape == (num_params,)
+        assert posterior.mean[...].shape == (num_params,)
+        assert posterior.log_std[...].shape == (num_params,)
 
         # Check initial values
-        assert jnp.allclose(posterior.mean.value, 0.0)
-        assert jnp.allclose(posterior.log_std.value, -2.0)
+        assert jnp.allclose(posterior.mean[...], 0.0)
+        assert jnp.allclose(posterior.log_std[...], -2.0)
 
     def test_sampling(self):
         """Test sampling from posterior."""
@@ -722,7 +722,7 @@ class TestCalibrationTools:
 
         assert calibrator.physics_constraints == ["energy_conservation"]
         assert hasattr(calibrator, "temperature")
-        assert calibrator.temperature.value > 0.0
+        assert calibrator.temperature[...] > 0.0
 
     def test_calibration_assessment(self):
         """Test calibration quality assessment."""
@@ -886,7 +886,7 @@ class TestPhysicsInformedPriors:
 
         assert len(physics_prior.conservation_laws) == 3
         assert len(physics_prior.boundary_conditions) == 2
-        assert physics_prior.constraint_weights.value.shape == (5,)
+        assert physics_prior.constraint_weights[...].shape == (5,)
 
     def test_parameter_constraint_application(self):
         """Test applying physics constraints to sampled parameters."""
@@ -970,8 +970,8 @@ class TestConservationLawPriors:
         assert conservation_priors.uncertainty_scale == 0.1
         assert conservation_priors.prior_strength == 1.0
         assert conservation_priors.adaptive_weighting is True
-        assert conservation_priors.conservation_strengths.value.shape == (3,)
-        assert conservation_priors.uncertainty_scalings.value.shape == (3,)
+        assert conservation_priors.conservation_strengths[...].shape == (3,)
+        assert conservation_priors.uncertainty_scalings[...].shape == (3,)
 
     def test_physics_aware_uncertainty_computation(self):
         """Test physics-aware uncertainty computation."""
@@ -1201,7 +1201,7 @@ class TestPhysicsAwareUncertaintyPropagation:
         assert physics_propagation.constraint_tolerance == 1e-6
         assert physics_propagation.uncertainty_inflation == 1.1
         assert physics_propagation.correlation_aware is True
-        assert physics_propagation.constraint_weights.value.shape == (2,)
+        assert physics_propagation.constraint_weights[...].shape == (2,)
 
     def test_physics_constrained_uncertainty_propagation(self):
         """Test physics-constrained uncertainty propagation."""
@@ -1427,8 +1427,8 @@ class TestEnhancedCalibrationMethods:
 
         assert hasattr(platt_scaler, "a")
         assert hasattr(platt_scaler, "b")
-        assert platt_scaler.a.value.shape == ()
-        assert platt_scaler.b.value.shape == ()
+        assert platt_scaler.a[...].shape == ()
+        assert platt_scaler.b[...].shape == ()
 
     def test_platt_scaling_calibration(self):
         """Test Platt scaling calibration process."""
