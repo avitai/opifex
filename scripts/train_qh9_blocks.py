@@ -249,7 +249,9 @@ def _configure_logging(out_dir: Path, *, append: bool) -> None:
     file_handler = logging.FileHandler(out_dir / "train.log", mode="a" if append else "w")
     file_handler.setFormatter(formatter)
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
     logger.addHandler(stream_handler)
     logger.addHandler(file_handler)
     logger.propagate = False
