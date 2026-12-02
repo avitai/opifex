@@ -165,7 +165,7 @@ class _IntegerEmbedding(nnx.Module):
             return self.table(index)
         # Fourier: project the scalar onto fixed frequencies, emit sin/cos pair.
         scalar = float(np.asarray(value).item())
-        projection = scalar * self.frequencies.value * 2.0 * jnp.pi
+        projection = scalar * self.frequencies[...] * 2.0 * jnp.pi
         return jnp.concatenate([jnp.sin(projection), jnp.cos(projection)], axis=-1)
 
 

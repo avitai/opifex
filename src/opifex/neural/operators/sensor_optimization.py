@@ -113,7 +113,7 @@ class SensorOptimization(nnx.Module):
         if not hasattr(self, "sensor_weights"):
             return x
 
-        weights = self.sensor_weights.value
+        weights = self.sensor_weights[...]
 
         # Under eval() with learnable optimization, stop gradients for efficiency;
         # under train() they flow through the weights so they can be learned.
@@ -290,7 +290,7 @@ class SensorOptimization(nnx.Module):
             coords = coords.reshape(-1, 1)
 
         # Ensure sensor_positions is 2D
-        sensor_pos = self.sensor_positions.value
+        sensor_pos = self.sensor_positions[...]
         if sensor_pos.ndim == 1:
             sensor_pos = sensor_pos.reshape(-1, 1)
 

@@ -148,8 +148,8 @@ class WaveletNeuralOperator(nnx.Module):
     def _dwt_1d(self, x: jax.Array) -> tuple[jax.Array, jax.Array]:
         """1D Discrete Wavelet Transform."""
         # Convolve with low-pass and high-pass filters
-        low_pass = jnp.convolve(x, self.low_pass_filter.value, mode="same")
-        high_pass = jnp.convolve(x, self.high_pass_filter.value, mode="same")
+        low_pass = jnp.convolve(x, self.low_pass_filter[...], mode="same")
+        high_pass = jnp.convolve(x, self.high_pass_filter[...], mode="same")
 
         # Downsample by factor of 2
         approx = low_pass[::2]
@@ -167,8 +167,8 @@ class WaveletNeuralOperator(nnx.Module):
         upsampled_detail = upsampled_detail.at[::2].set(detail)
 
         # Convolve with reconstruction filters
-        recon_low = jnp.convolve(upsampled_approx, self.low_pass_filter.value[::-1], mode="same")
-        recon_high = jnp.convolve(upsampled_detail, self.high_pass_filter.value[::-1], mode="same")
+        recon_low = jnp.convolve(upsampled_approx, self.low_pass_filter[...][::-1], mode="same")
+        recon_high = jnp.convolve(upsampled_detail, self.high_pass_filter[...][::-1], mode="same")
 
         return recon_low + recon_high
 

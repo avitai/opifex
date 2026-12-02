@@ -212,8 +212,8 @@ class FermiNet(nnx.Module):
             h_channel = h_channels[index]
             orbitals = self.orbital_projections[index](h_channel)
             # Isotropic envelope: sum_atom pi * exp(-sigma * r_ae).
-            decay = jnp.exp(-r_ae_channels[index] * self.envelope_sigma[index].value)
-            envelope = jnp.sum(decay * self.envelope_pi[index].value, axis=1)
+            decay = jnp.exp(-r_ae_channels[index] * self.envelope_sigma[index][...])
+            envelope = jnp.sum(decay * self.envelope_pi[index][...], axis=1)
             orbitals = orbitals * envelope
             cols = nelectron if self.full_det else spin
             matrices.append(orbitals.reshape(spin, self.determinants, cols))
@@ -240,7 +240,7 @@ class FermiNet(nnx.Module):
         else:
             determinant_inputs = [jnp.moveaxis(m, 0, 1) for m in matrices]
 
-        return logdet_matmul(determinant_inputs, self.determinant_weights.value)
+        return logdet_matmul(determinant_inputs, self.determinant_weights[...])
 
 
 __all__ = ["FermiNet"]

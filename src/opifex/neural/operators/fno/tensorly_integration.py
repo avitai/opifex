@@ -595,9 +595,9 @@ class TensorLyEnhancedDecomposition(nnx.Module):
             ``(batch, out_channels, *modes)``.
         """
         if self.decomposition_type == "tucker":
-            factor_values = [f.value for f in self.factors]
+            factor_values = [f[...] for f in self.factors]
             return MemoryOptimalContractions.contract_tucker_spectral(
-                input_tensor, self.core.value, factor_values
+                input_tensor, self.core[...], factor_values
             )
         if self.decomposition_type == "cp":
             weights, factors = self._cp_parts()
@@ -612,13 +612,13 @@ class TensorLyEnhancedDecomposition(nnx.Module):
             if TENSORLY_AVAILABLE and tl is not None and tucker_to_tensor is not None:
                 # Use TensorLy reconstruction for accuracy
                 _ensure_tensorly_configured()
-                tl_core = tl.tensor(np.array(self.core.value))
-                tl_factors = [tl.tensor(np.array(f.value)) for f in self.factors]
+                tl_core = tl.tensor(np.array(self.core[...]))
+                tl_factors = [tl.tensor(np.array(f[...])) for f in self.factors]
                 return jnp.array(tucker_to_tensor((tl_core, tl_factors)))
             # Fallback JAX reconstruction (chained mode products)
-            result = self.core.value
+            result = self.core[...]
             for i, factor in enumerate(self.factors):
-                result = jnp.tensordot(result, factor.value, axes=([i], [1]))  # type: ignore[arg-type]
+                result = jnp.tensordot(result, factor[...], axes=([i], [1]))  # type: ignore[arg-type]
             return result
         if self.decomposition_type == "cp":
             weights, factors = self._cp_parts()
@@ -632,8 +632,8 @@ class TensorLyEnhancedDecomposition(nnx.Module):
         original_params = int(np.prod(self.tensor_shape))
 
         if self.decomposition_type == "tucker":
-            core_params = int(np.prod(self.core.value.shape))
-            factor_params = sum(int(np.prod(f.value.shape)) for f in self.factors)
+            core_params = int(np.prod(self.core[...].shape))
+            factor_params = sum(int(np.prod(f[...].shape)) for f in self.factors)
             factorized_params = core_params + factor_params
         elif self.decomposition_type == "cp":
             rank = int(self.rank) if isinstance(self.rank, float | int) else int(self.rank[0])

@@ -403,7 +403,7 @@ class StandardSpectralConv(nnx.Module):
         )
 
         # Apply safe spectral multiplication
-        return safe_spectral_multiply(x_ft, self.weights.value, self.modes)
+        return safe_spectral_multiply(x_ft, self.weights[...], self.modes)
 
 
 @beartype

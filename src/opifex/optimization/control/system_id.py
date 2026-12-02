@@ -654,7 +654,7 @@ class SystemDynamicsModel(nnx.Module):
         """
         if self.model_type == "linear":
             # Linear dynamics
-            next_state = self.A_matrix.value @ state + self.B_matrix.value @ input_val
+            next_state = self.A_matrix[...] @ state + self.B_matrix[...] @ input_val
 
         elif self.model_type == "nonlinear":
             # Nonlinear dynamics

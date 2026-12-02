@@ -151,14 +151,14 @@ class ComputationAwareSpectralConvolution(nnx.Module):
             A :class:`_CAKFSpectralRefinement` carrying the new
             ``(cakf_mean, cakf_factor)`` pair. The caller is responsible
             for storing the result back on the module via
-            ``module.cakf_mean.value = result.cakf_mean`` if persistent
+            ``module.cakf_mean.set_value(result.cakf_mean)`` if persistent
             refinement is desired.
         """
         prior_cov = self.prior_std**2 * jnp.eye(self.flat_parameter_dim)
         new_mean, new_factor = cakf_update(
-            mean=self.cakf_mean.value,
+            mean=self.cakf_mean[...],
             prior_cov=prior_cov,
-            factor=self.cakf_factor.value,
+            factor=self.cakf_factor[...],
             observation=observation,
             observation_matrix=observation_matrix,
             observation_cov=observation_cov,

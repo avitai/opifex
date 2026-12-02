@@ -388,8 +388,8 @@ class MultiGridTuckerDecomposition(nnx.Module):
             # Use memory-optimal contractions from MG-TFNO research
             return MemoryOptimalContractions.contract_tucker_spectral(
                 band_input,
-                band_decomp["core"].value,
-                [f.value for f in band_decomp["factors"]],
+                band_decomp["core"][...],
+                [f[...] for f in band_decomp["factors"]],
             )
         # Fallback: reconstruct and apply standard convolution
         # Reconstruct full tensor for this band
@@ -400,8 +400,8 @@ class MultiGridTuckerDecomposition(nnx.Module):
 
     def _reconstruct_band_tensor(self, band_decomp: dict[str, Any]) -> jax.Array:
         """Reconstruct full tensor from band decomposition."""
-        core = band_decomp["core"].value
-        factors = [f.value for f in band_decomp["factors"]]
+        core = band_decomp["core"][...]
+        factors = [f[...] for f in band_decomp["factors"]]
 
         # Tucker reconstruction: core x1 U1 x2 U2 x3 U3 ...
         result = core
@@ -516,16 +516,16 @@ class MultiGridTuckerDecomposition(nnx.Module):
             core_param = core if not isinstance(core, list | nnx.List) else core[0]
             factor_list = factors if isinstance(factors, list | nnx.List) else [factors]
 
-            band_params = np.prod(core_param.value.shape) + sum(
-                np.prod(f.value.shape) for f in factor_list
+            band_params = np.prod(core_param[...].shape) + sum(
+                np.prod(f[...].shape) for f in factor_list
             )
             stats["total_parameters"] += band_params
 
             stats["band_stats"][band_name] = {
                 "parameters": band_params,
                 "ranks": self.frequency_ranks[band_name],
-                "core_shape": core_param.value.shape,
-                "factor_shapes": [f.value.shape for f in factor_list],
+                "core_shape": core_param[...].shape,
+                "factor_shapes": [f[...].shape for f in factor_list],
             }
 
         stats["compression_ratio"] = stats["original_parameters"] / stats["total_parameters"]
@@ -542,7 +542,7 @@ class MultiGridTuckerDecomposition(nnx.Module):
         core_param = first_band_decomp["core"]
         # Handle both Param and list[Param] cases
         core_value = (
-            core_param.value if not isinstance(core_param, list | nnx.List) else core_param[0].value
+            core_param[...] if not isinstance(core_param, list | nnx.List) else core_param[0][...]
         )
         reference_dtype = core_value.dtype
 
@@ -709,44 +709,12 @@ class AdaptiveRankMultiGridTFNO(nnx.Module):
         return jnp.moveaxis(x, 1, -1)
 
     def _compute_linear_layer_params(self) -> int:
-        """Compute total parameters in linear layers with safe access."""
-        input_kernel_size = 0
-        if (
-            hasattr(self.input_projection, "kernel")
-            and self.input_projection.kernel is not None
-            and hasattr(self.input_projection.kernel, "value")
-            and self.input_projection.kernel.value is not None
-        ):
-            input_kernel_size = int(self.input_projection.kernel.value.size)
-
-        input_bias_size = 0
-        if (
-            hasattr(self.input_projection, "bias")
-            and self.input_projection.bias is not None
-            and hasattr(self.input_projection.bias, "value")
-            and self.input_projection.bias.value is not None
-        ):
-            input_bias_size = int(self.input_projection.bias.value.size)
-
-        output_kernel_size = 0
-        if (
-            hasattr(self.output_projection, "kernel")
-            and self.output_projection.kernel is not None
-            and hasattr(self.output_projection.kernel, "value")
-            and self.output_projection.kernel.value is not None
-        ):
-            output_kernel_size = int(self.output_projection.kernel.value.size)
-
-        output_bias_size = 0
-        if (
-            hasattr(self.output_projection, "bias")
-            and self.output_projection.bias is not None
-            and hasattr(self.output_projection.bias, "value")
-            and self.output_projection.bias.value is not None
-        ):
-            output_bias_size = int(self.output_projection.bias.value.size)
-
-        return input_kernel_size + input_bias_size + output_kernel_size + output_bias_size
+        """Count the parameters of the input and output projections."""
+        return sum(
+            int(leaf.size)
+            for layer in (self.input_projection, self.output_projection)
+            for leaf in jax.tree.leaves(nnx.state(layer, nnx.Param))
+        )
 
     def get_multi_grid_stats(self) -> dict[str, Any]:
         """Get full Multi-Grid TFNO statistics."""
@@ -791,27 +759,9 @@ class AdaptiveRankMultiGridTFNO(nnx.Module):
         for i, spectral_layer in enumerate(self.spectral_layers):
             compression_stats = spectral_layer.get_compression_stats()
 
-            # Safely access core parameter with proper type guards
             first_band = next(iter(spectral_layer.band_decompositions.values()))
-            core_param = first_band.get("core")
-            factor_params = first_band.get("factors", [])
-
-            # Safe access to core parameter value
-            if core_param is not None and hasattr(core_param, "value"):
-                core_value = getattr(core_param, "value", None)
-                core_norm = float(jnp.linalg.norm(core_value)) if core_value is not None else 0.0
-            else:
-                core_norm = 0.0
-
-            # Safe access to factor parameter values
-            if factor_params and len(factor_params) > 0 and hasattr(factor_params[0], "value"):
-                factor_value = getattr(factor_params[0], "value", None)
-                if factor_value is not None:
-                    factor_norm = float(jnp.linalg.norm(factor_value))
-                else:
-                    factor_norm = 0.0
-            else:
-                factor_norm = 0.0
+            core_norm = float(jnp.linalg.norm(first_band["core"][...]))
+            factor_norm = float(jnp.linalg.norm(first_band["factors"][0][...]))
 
             detailed_layer_stats.append(
                 {

@@ -131,7 +131,7 @@ class LearnableSGD(LearnedOptimizer):
 
     def opt_fn(self, theta: nnx.State) -> Optimizer:
         """Bake ``theta`` (the log-lr) into an SGD optimiser."""
-        log_lr = nnx.merge(self._graphdef, theta).value.value
+        log_lr = nnx.merge(self._graphdef, theta).value[...]
         return _SGDInstance(log_lr)
 
 

@@ -300,7 +300,7 @@ class Trainer(nnx.Module):
         constraint_total = jnp.array(0.0)
         for constraint in self.config.constraint_config.constraints:
             if constraint in self._constraint_weights:
-                weight = self._constraint_weights[constraint].value
+                weight = self._constraint_weights[constraint][...]
             else:
                 weight = jnp.array(1.0)
             constraint_loss = self._compute_constraint_specific_loss(x, y_pred, y, constraint)
@@ -740,7 +740,7 @@ class Trainer(nnx.Module):
         for i, constraint in enumerate(constraints):
             # Get current weight value (safely)
             if hasattr(self._constraint_weights, constraint):
-                current_w = self._constraint_weights[constraint].value
+                current_w = self._constraint_weights[constraint][...]
             else:
                 current_w = 1.0 / len(constraints)
 
@@ -759,7 +759,7 @@ class Trainer(nnx.Module):
 
             # Update the nnx.Variable in place (JIT safe)
             if hasattr(self._constraint_weights, constraint):
-                self._constraint_weights[constraint].value = normalized_w
+                self._constraint_weights[constraint].set_value(normalized_w)
 
             # For return value (if needed for debugging/metrics)
             updated_weights_dict[constraint] = normalized_w

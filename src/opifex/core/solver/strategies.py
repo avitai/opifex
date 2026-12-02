@@ -60,9 +60,9 @@ class AdaptiveLossBalancing(BaseCallback, nnx.Module):
             # Check existence using hasattr for safe nnx.Dict access
             if hasattr(self.weights, key):
                 # Smooth update
-                old_w = self.weights[key].value
+                old_w = self.weights[key][...]
                 new_w = old_w * self.alpha + w_target * (1 - self.alpha)
-                self.weights[key].value = new_w
+                self.weights[key].set_value(new_w)
             # else: Unknown keys are ignored to maintain static structure for JIT
 
     def on_batch_end(self, batch: int, state: Any, loss: Any, metrics: dict[str, Any]) -> None:  # noqa: ARG002 - training-callback hook interface
@@ -82,7 +82,7 @@ class CurriculumRegularization(BaseCallback):
     "Characterizing possible failure modes in physics-informed neural
     networks"). ``target_weight`` is the ``nnx.Variable`` the trainer's
     ``loss_fn`` reads (for example an entry of ``Trainer._constraint_weights``);
-    :meth:`on_epoch_begin` updates its ``.value`` in place between jitted steps,
+    :meth:`on_epoch_begin` replaces its value with ``set_value`` between jitted steps,
     and the next ``nnx.jit`` train step observes the new value without
     recompilation (reference semantics preserve the shared Variable). The
     schedule delegates to :func:`optax.linear_schedule`.
@@ -100,6 +100,6 @@ class CurriculumRegularization(BaseCallback):
 
     def on_epoch_begin(self, epoch: int, state: Any) -> None:  # noqa: ARG002 - training-callback hook interface
         """Anneal the bound loss-term weight in place for the upcoming epoch."""
-        self.target_weight.value = jnp.asarray(
-            self.get_value(epoch), dtype=self.target_weight.value.dtype
+        self.target_weight.set_value(
+            jnp.asarray(self.get_value(epoch), dtype=self.target_weight[...].dtype)
         )

@@ -425,7 +425,7 @@ class MultiPhysicsDeepONet(nnx.Module):
     def get_sensor_positions(self) -> jax.Array | None:
         """Get current sensor positions if sensor optimization is enabled."""
         if hasattr(self, "sensor_optimizer"):
-            return self.sensor_optimizer.sensor_positions.value
+            return self.sensor_optimizer.sensor_positions[...]
         return None
 
     def set_physics_constraints(self, constraints: list[str]) -> None:

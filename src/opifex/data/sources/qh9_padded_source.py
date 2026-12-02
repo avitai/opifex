@@ -380,7 +380,7 @@ class QH9PaddedSource(DataSourceModule):
 
     def next_epoch(self) -> None:
         """Advance the epoch counter so the next shuffle permutation differs."""
-        self.epoch.value = int(self.epoch.value) + 1
+        self.epoch.set_value(int(self.epoch.get_value()) + 1)
 
     def _epoch_order(self) -> NDArray[np.int64]:
         """Return this epoch's id order: seeded permutation if shuffling, else ascending.
@@ -394,7 +394,7 @@ class QH9PaddedSource(DataSourceModule):
         shuffle_seed = self.config.shuffle_seed
         if not self._is_random_order or shuffle_seed is None:
             return ids
-        rng = np.random.default_rng(shuffle_seed + int(self.epoch.value))
+        rng = np.random.default_rng(shuffle_seed + int(self.epoch.get_value()))
         return ids[rng.permutation(int(self.length))]
 
     def _ids_for_positions(self, positions: NDArray[np.int64]) -> NDArray[np.int64]:

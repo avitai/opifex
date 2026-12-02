@@ -202,7 +202,7 @@ class AmortizedSpectralConvolution(nnx.Module):
         output = output_reshaped.reshape(batch_size, out_channels, *spatial_shape)
 
         # Apply scaling
-        output = output * self.kernel_scale.value
+        output = output * self.kernel_scale[...]
 
         # Compute regularization loss
         reg_loss = jnp.array(0.0)

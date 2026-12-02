@@ -125,7 +125,7 @@ class SymmetricContraction(nnx.Module):
             ir_key = (l_out << 1) | (0 if p_out == 1 else 1)
             shape, flat = self._u_static[(order, ir_key)]
             u = jnp.asarray(flat, dtype=dtype).reshape(shape)
-            weight = self.weights[weight_index].value.astype(dtype)
+            weight = self.weights[weight_index][...].astype(dtype)
             # Select the per-node weight slab from the one-hot atom type.
             node_weight = jnp.einsum("epc,ne->npc", weight, node_attrs.astype(dtype))
             if ir_key not in accumulated:

@@ -86,7 +86,7 @@ class MultipoleExpansion(nnx.Module):
         # Learned mixing across input channels and multipole orders.
         # Weights are indexed (channel_in=i, channel_out=j, order=o); contract i, o
         # to produce a per-output-channel feature of shape (batch, num_points, channels).
-        transformed = jnp.einsum("...io,ijo->...j", moments, self.multipole_weights.value)
+        transformed = jnp.einsum("...io,ijo->...j", moments, self.multipole_weights[...])
 
         # Layer normalization for output stability.
         return self.layer_norm(transformed)
@@ -147,7 +147,7 @@ class MultipoleExpansion(nnx.Module):
             normalized_moment = moment_contribution / (moment_norm + self.epsilon)
 
             # FIXED: Apply learnable order-dependent scaling with stability
-            order_scale = jnp.clip(self.order_scales.value[order], 0.01, 1.0)
+            order_scale = jnp.clip(self.order_scales[...][order], 0.01, 1.0)
             weighted_moment = normalized_moment * order_scale / (order + 1.0)
 
             per_order_moments.append(weighted_moment)
