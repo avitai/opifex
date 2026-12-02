@@ -506,9 +506,8 @@ class TensorLyEnhancedDecomposition(nnx.Module):
         """Sample a random (complex if ``use_complex``) tensor of the given shape."""
         if self.use_complex:
             real_key, imag_key = jax.random.split(key)
-            return jnp.complex_(
-                jax.random.normal(real_key, tuple(shape))
-                + 1j * jax.random.normal(imag_key, tuple(shape))
+            return jax.random.normal(real_key, tuple(shape)) + 1j * jax.random.normal(
+                imag_key, tuple(shape)
             )
         return jax.random.normal(key, tuple(shape))
 

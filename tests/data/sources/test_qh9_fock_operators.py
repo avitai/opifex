@@ -61,7 +61,7 @@ def _make_example(atoms: list[int], seed: int) -> tuple[QH9Example, np.ndarray]:
     positions = rng.standard_normal((len(atoms), 3)).astype(np.float64)
     system = MolecularSystem(
         atomic_numbers=jnp.asarray(charges, dtype=jnp.int32),
-        positions=jnp.asarray(positions, dtype=jnp.float64),
+        positions=jnp.asarray(positions, dtype=float),
         charge=0,
         multiplicity=1,
         basis_set="def2-svp",

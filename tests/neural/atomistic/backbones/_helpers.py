@@ -65,7 +65,7 @@ def water(positions: Array | None = None) -> MolecularSystem:
     """Return a water molecule (optionally at custom positions, in Bohr-like units)."""
     if positions is None:
         positions = jnp.asarray(
-            [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=jnp.float64
+            [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=float
         )
     return MolecularSystem(atomic_numbers=jnp.asarray([8, 1, 1]), positions=positions)
 

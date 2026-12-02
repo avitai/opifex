@@ -10,11 +10,10 @@ rotational invariance of both, the NaN-safe gradient of ``norm`` at zero, and
 ``jit``/``grad``/``vmap`` cleanliness.
 """
 
-from __future__ import annotations
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 
 from opifex.geometry.algebra import SO3Group
 from opifex.geometry.algebra.wigner import wigner_d
@@ -40,7 +39,7 @@ def _rotate(x: IrrepsArray, rotation: jax.Array) -> IrrepsArray:
     return IrrepsArray(x.irreps, jnp.concatenate(flat, axis=-1))
 
 
-def _random_input(irreps: Irreps, seed: int, dtype: jnp.dtype = jnp.float64) -> IrrepsArray:
+def _random_input(irreps: Irreps, seed: int, dtype: DTypeLike = float) -> IrrepsArray:
     array = jax.random.normal(jax.random.PRNGKey(seed), (irreps.dim,), dtype=dtype)
     return IrrepsArray(irreps, array)
 

@@ -73,6 +73,7 @@ from jaxtyping import Float64, Int32, Int64  # noqa: TC002
 
 from opifex.core.quantum.ao_layout import ao_permutation, native_ao_count, PYSCF_DEF2SVP
 from opifex.core.quantum.molecular_system import ANGSTROM_TO_BOHR, MolecularSystem
+from opifex.neural.dtypes import default_float_dtype
 
 
 logger = logging.getLogger(__name__)
@@ -212,7 +213,7 @@ def _decode_row(
     positions_bohr = positions_angstrom * ANGSTROM_TO_BOHR
     system = MolecularSystem(
         atomic_numbers=jnp.asarray(atomic_numbers, dtype=jnp.int32),
-        positions=jnp.asarray(positions_bohr, dtype=jnp.float64),
+        positions=jnp.asarray(positions_bohr, dtype=default_float_dtype()),
         charge=0,
         multiplicity=1,
         basis_set="def2-svp",

@@ -167,8 +167,7 @@ class TestInviscidEnergy:
             final_only = start
             for _ in range(100):
                 final_only = rk4_projecting_only_at_the_end(final_only, 0.005)
-
-        assert _drift(start, per_stage) < 1e-5 * _drift(start, final_only)
+            assert _drift(start, per_stage) < 1e-5 * _drift(start, final_only)
 
 
 class TestIncompressibility:

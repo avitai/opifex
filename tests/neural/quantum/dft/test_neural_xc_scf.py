@@ -161,10 +161,10 @@ def test_neural_xc_potential_matches_finite_difference() -> None:
                 energy(rho, sigma.at[i].add(epsilon)) - energy(rho, sigma.at[i].add(-epsilon))
             ) / (2.0 * epsilon)
 
-    np.testing.assert_allclose(np.asarray(v_rho), fd_rho, atol=1e-5)
-    np.testing.assert_allclose(np.asarray(v_sigma), fd_sigma, atol=1e-5)
-    # The sigma channel must be genuinely non-zero (not the dead-channel bug).
-    assert float(jnp.max(jnp.abs(v_sigma))) > 1e-4
+        np.testing.assert_allclose(np.asarray(v_rho), fd_rho, atol=1e-5)
+        np.testing.assert_allclose(np.asarray(v_sigma), fd_sigma, atol=1e-5)
+        # The sigma channel must be genuinely non-zero (not the dead-channel bug).
+        assert float(jnp.max(jnp.abs(v_sigma))) > 1e-4
 
 
 def test_neural_xc_sigma_channel_is_live_for_gga_gradients() -> None:
@@ -180,8 +180,8 @@ def test_neural_xc_sigma_channel_is_live_for_gga_gradients() -> None:
         # The same density with a different gradient must give a different
         # potential -- proving the gradient channel feeds the result.
         other = functional.compute_functional_derivative(density, 2.0 * gradients)
-    assert v_rho.shape == density.shape
-    assert float(jnp.max(jnp.abs(v_rho - other))) > 1e-6
+        assert v_rho.shape == density.shape
+        assert float(jnp.max(jnp.abs(v_rho - other))) > 1e-6
 
 
 @pytest.mark.slow

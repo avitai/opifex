@@ -14,11 +14,10 @@ for a random rotation; output irreps, the internal/external weight paths,
 ``weight_numel`` and ``jit``/``grad``/``vmap`` are also checked.
 """
 
-from __future__ import annotations
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 
 from opifex.geometry.algebra import SO3Group
 from opifex.geometry.algebra.wigner import wigner_d
@@ -42,7 +41,7 @@ def _rotate(x: IrrepsArray, rotation: jax.Array) -> IrrepsArray:
     return IrrepsArray(x.irreps, jnp.concatenate(flat, axis=-1))
 
 
-def _random_input(irreps: Irreps, seed: int, dtype: jnp.dtype = jnp.float64) -> IrrepsArray:
+def _random_input(irreps: Irreps, seed: int, dtype: DTypeLike = float) -> IrrepsArray:
     array = jax.random.normal(jax.random.PRNGKey(seed), (irreps.dim,), dtype=dtype)
     return IrrepsArray(irreps, array)
 
@@ -69,7 +68,7 @@ class TestChannelwiseTensorProduct:
         layer = ChannelwiseTensorProduct(irreps, irreps, irreps, rngs=nnx.Rngs(3))
         x = _random_input(irreps, 4)
         y = _random_input(irreps, 5)
-        rotation = _RNG.random_element(jax.random.PRNGKey(6)).astype(jnp.float64)
+        rotation = _RNG.random_element(jax.random.PRNGKey(6)).astype(float)
         lhs = _rotate(layer(x, y), rotation).array
         rhs = layer(_rotate(x, rotation), _rotate(y, rotation)).array
         assert jnp.allclose(lhs, rhs, atol=1e-5)
@@ -91,7 +90,7 @@ class TestChannelwiseTensorProduct:
         x = _random_input(irreps, 11)
         y = _random_input(irreps, 12)
         weights = jax.random.normal(jax.random.PRNGKey(13), (layer.weight_numel,))
-        rotation = _RNG.random_element(jax.random.PRNGKey(14)).astype(jnp.float64)
+        rotation = _RNG.random_element(jax.random.PRNGKey(14)).astype(float)
         lhs = _rotate(layer(x, y, weights=weights), rotation).array
         rhs = layer(_rotate(x, rotation), _rotate(y, rotation), weights=weights).array
         assert jnp.allclose(lhs, rhs, atol=1e-5)

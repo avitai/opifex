@@ -33,7 +33,7 @@ def _system(charge: int = 0, positions: Array | None = None) -> MolecularSystem:
     """Return a 3-atom water-like system with the given net charge."""
     if positions is None:
         positions = jnp.asarray(
-            [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=jnp.float64
+            [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=float
         )
     return MolecularSystem(
         atomic_numbers=jnp.asarray([8, 1, 1]), positions=positions, charge=charge
@@ -43,7 +43,7 @@ def _system(charge: int = 0, positions: Array | None = None) -> MolecularSystem:
 def _embeddings(seed: int = 0) -> dict[str, Array]:
     """Return per-atom invariant ``node_features`` for a 3-atom system."""
     key = jax.random.PRNGKey(seed)
-    return {"node_features": jax.random.normal(key, (3, _FEATURE_DIM), dtype=jnp.float64)}
+    return {"node_features": jax.random.normal(key, (3, _FEATURE_DIM), dtype=float)}
 
 
 class TestChargeHead:

@@ -42,7 +42,7 @@ def _system() -> MolecularSystem:
             [-0.5, 0.9, 0.0],
             [-0.5, -0.9, 0.0],
         ],
-        dtype=jnp.float64,
+        dtype=float,
     )
     return MolecularSystem(atomic_numbers=jnp.asarray([6, 1, 1, 1]), positions=positions)
 
@@ -50,7 +50,7 @@ def _system() -> MolecularSystem:
 def _embeddings(seed: int = 0) -> dict[str, Array]:
     """Return per-atom invariant ``node_features`` for the 4-atom system."""
     key = jax.random.PRNGKey(seed)
-    return {"node_features": jax.random.normal(key, (_N_ATOMS, _FEATURE_DIM), dtype=jnp.float64)}
+    return {"node_features": jax.random.normal(key, (_N_ATOMS, _FEATURE_DIM), dtype=float)}
 
 
 def _head() -> EvidentialEnergyHead:

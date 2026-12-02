@@ -272,7 +272,7 @@ def _monic_recurrence_coefficients(
         raise ValueError(
             f"Unsupported PCE family: {family!r}. Choose from {sorted(_SUPPORTED_FAMILIES)}."
         )
-    n = jnp.arange(count, dtype=jnp.float64)
+    n = jnp.arange(count, dtype=float)
     if family == "legendre":
         a = jnp.zeros_like(n)
         b = jnp.where(n == 0, 0.0, n**2 / ((2.0 * n - 1.0) * (2.0 * n + 1.0)))
@@ -1008,8 +1008,8 @@ def smolyak_sparse_grid(*, level: int, num_dims: int, family: str = "hermite") -
         nodes_list.append(node)
         weights_list.append(weight)
 
-    nodes = jnp.asarray(nodes_list, dtype=jnp.float64)
-    weights = jnp.asarray(weights_list, dtype=jnp.float64)
+    nodes = jnp.asarray(nodes_list, dtype=float)
+    weights = jnp.asarray(weights_list, dtype=float)
     return SparseGrid(
         nodes=nodes,
         weights=weights,

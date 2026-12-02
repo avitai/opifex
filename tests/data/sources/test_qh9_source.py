@@ -58,7 +58,7 @@ def _spherical_ao(atoms: np.ndarray) -> int:
     """opifex spherical def2-SVP AO count for the given atoms."""
     system = MolecularSystem(
         atomic_numbers=jnp.asarray(atoms, dtype=jnp.int32),
-        positions=jnp.zeros((len(atoms), 3), dtype=jnp.float64),
+        positions=jnp.zeros((len(atoms), 3), dtype=float),
         basis_set="def2-svp",
     )
     basis = AtomicOrbitalBasis.from_molecular_system(system, basis_name="def2-svp")

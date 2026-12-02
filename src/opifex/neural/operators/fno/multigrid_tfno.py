@@ -263,7 +263,7 @@ class MultiGridTuckerDecomposition(nnx.Module):
             real_key, imag_key = jax.random.split(key)
             real = jax.random.normal(real_key, band_shape)
             imag = jax.random.normal(imag_key, band_shape)
-            init_tensor = jnp.complex_(real + 1j * imag)
+            init_tensor = real + 1j * imag
         else:
             init_tensor = jax.random.normal(key, band_shape)
 
@@ -302,7 +302,7 @@ class MultiGridTuckerDecomposition(nnx.Module):
             real_key, imag_key = jax.random.split(keys[0])
             real = jax.random.normal(real_key, core_shape) * 0.1
             imag = jax.random.normal(imag_key, core_shape) * 0.1
-            core = jnp.complex_(real + 1j * imag)
+            core = real + 1j * imag
         else:
             core = jax.random.normal(keys[0], core_shape) * 0.1
 
@@ -313,7 +313,7 @@ class MultiGridTuckerDecomposition(nnx.Module):
                 real_key, imag_key = jax.random.split(keys[i + 1])
                 real = jax.random.normal(real_key, (dim_size, rank)) * 0.1
                 imag = jax.random.normal(imag_key, (dim_size, rank)) * 0.1
-                factor = jnp.complex_(real + 1j * imag)
+                factor = real + 1j * imag
             else:
                 factor = jax.random.normal(keys[i + 1], (dim_size, rank)) * 0.1
 

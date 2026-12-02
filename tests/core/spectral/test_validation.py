@@ -5,6 +5,7 @@ This test suite provides full coverage for spectral operation validation
 utilities including input validation, shape checking, and parameter validation.
 """
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -48,8 +49,10 @@ class TestValidateSpectralInput:
 
     def test_validate_spectral_input_float64(self):
         """Test validation with float64 dtype."""
-        x = jnp.ones((32,), dtype=jnp.float64)
-        validate_spectral_input(x, spatial_dims=1)  # Should not raise
+        with jax.enable_x64(True):
+            x = jnp.ones((32,), dtype=jnp.float64)
+            assert x.dtype == jnp.float64
+            validate_spectral_input(x, spatial_dims=1)  # Should not raise
 
     def test_validate_spectral_input_complex64(self):
         """Test validation with complex64 dtype."""
@@ -58,8 +61,10 @@ class TestValidateSpectralInput:
 
     def test_validate_spectral_input_complex128(self):
         """Test validation with complex128 dtype."""
-        x = jnp.ones((32,), dtype=jnp.complex128)
-        validate_spectral_input(x, spatial_dims=1)  # Should not raise
+        with jax.enable_x64(True):
+            x = jnp.ones((32,), dtype=jnp.complex128)
+            assert x.dtype == jnp.complex128
+            validate_spectral_input(x, spatial_dims=1)  # Should not raise
 
     def test_validate_spectral_input_custom_min_size(self):
         """Test validation with custom minimum spatial size."""
@@ -212,9 +217,10 @@ class TestValidateFFTShape:
 
     def test_validate_fft_shape_complex128(self):
         """Test FFT shape validation with complex128 dtype."""
-        x_ft = jnp.ones((17,), dtype=jnp.complex128)
-        target_shape = (32,)
-        validate_fft_shape(x_ft, target_shape, spatial_dims=1)  # Should not raise
+        with jax.enable_x64(True):
+            x_ft = jnp.ones((17,), dtype=jnp.complex128)
+            assert x_ft.dtype == jnp.complex128
+            validate_fft_shape(x_ft, (32,), spatial_dims=1)  # Should not raise
 
     def test_validate_fft_shape_not_jax_array(self):
         """Test FFT shape validation with non-JAX array."""
@@ -542,5 +548,5 @@ class TestIntegrationAndEdgeCases:
         validate_spectral_input(x, spatial_dims=2)
 
         # Validate with complex input
-        x_complex = jnp.ones((32, 32), dtype=jnp.complex128)
+        x_complex = jnp.ones((32, 32), dtype=complex)
         validate_spectral_input(x_complex, spatial_dims=2)

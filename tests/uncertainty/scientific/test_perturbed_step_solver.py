@@ -200,7 +200,7 @@ def test_terminal_spread_scales_with_step_size(method: Literal["euler", "rk4"], 
                 key=jax.random.PRNGKey(2),
                 method=method,
             )
-        return float(jnp.std(ensemble[:, -1, 0]))
+            return float(jnp.std(ensemble[:, -1, 0]))
 
     coarse_std = terminal_std(8)
     fine_std = terminal_std(16)
@@ -227,7 +227,7 @@ def test_larger_noise_scale_gives_larger_spread() -> None:
                 key=jax.random.PRNGKey(3),
                 method="rk4",
             )
-        return float(jnp.std(ensemble[:, -1, 0]))
+            return float(jnp.std(ensemble[:, -1, 0]))
 
     assert terminal_std(0.5) > terminal_std(0.1) > terminal_std(0.01)
 
