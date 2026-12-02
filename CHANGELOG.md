@@ -53,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The test suite shows warnings, and a call to flax's deprecated `Variable.value` or
+  `nnx.Data[...]`, or a 64-bit dtype requested without `jax_enable_x64`, fails it. opifex
+  makes no such call: a Variable is read with `variable[...]` or `get_value()` and written
+  with `set_value()`, a data attribute is assigned with `nnx.data()`, a 64-bit request runs
+  inside `jax.enable_x64(True)` or asks for the default float, and the model-serving app
+  initialises its state in a FastAPI lifespan in place of the deprecated `on_event` handlers.
 - The sibling dependencies are declared as tested closed ranges, each admitting the one release
   the lock tests: `avitai-artifex>=0.1.15,<0.1.16` and `datarax>=0.1.17,<0.1.18`, where those
   were floors; `calibrax[publication]>=0.1.26,<0.1.27`, where the floor was 0.1.21; and

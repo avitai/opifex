@@ -451,7 +451,6 @@ addopts = [
   "--tb=short",
   "--strict-markers",
   "--strict-config",
-  "--disable-warnings",
   "--cov=src/opifex",
   "--cov-report=html",
   "--cov-report=term-missing",
@@ -465,12 +464,6 @@ addopts = [
   "-rfsxXw"
 ]
 filterwarnings = [
-  "ignore::DeprecationWarning:pkg_resources.*",
-  "ignore::DeprecationWarning:jax.*",
-  "ignore:jax.interpreters.xla.pytype_aval_mappings is deprecated:DeprecationWarning",
-  "ignore::UserWarning:jax._src.xla_bridge",
-  "ignore:.*cuSPARSE.*",
-  "ignore:.*CUDA-enabled jaxlib.*",
   # flax deprecates Variable.value; reads are variable[...] or get_value(), writes set_value().
   "error:'.value' access is now deprecated:DeprecationWarning",
   "error:'.value' setter is now deprecated:DeprecationWarning",

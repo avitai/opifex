@@ -60,26 +60,8 @@ def _test_gpu_basic_stability(self) -> bool:
 
 #### Pytest Configuration (`pyproject.toml`)
 
-```toml
-[tool.pytest.ini_options]
-markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "gpu: marks tests that require GPU (deselect with '-m \"not gpu\"') - automatically detected via conftest.py",
-    "gpu_required: marks tests as requiring GPU (will fail if GPU unavailable)",
-    "cuda: marks tests that specifically test CUDA functionality",
-    "cpu: marks tests that should run on CPU only",
-    "integration: marks tests as integration tests",
-]
-
-# Default test configuration
-addopts = [
-    "-v",
-    "--tb=short",
-    "--strict-markers",
-    "--disable-warnings",
-    "--timeout=300",
-]
-```
+The GPU markers (`gpu`, `gpu_required`, `cuda`, `cpu`) and the default test options are set in
+the `[tool.pytest.ini_options]` section of `pyproject.toml`, the one source for them.
 
 **Configuration Options:**
 

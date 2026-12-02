@@ -8,7 +8,6 @@ and pytest-env in pyproject.toml — this module does NOT mutate them.
 
 import os
 import sys
-import warnings
 from pathlib import Path
 
 import pytest
@@ -23,10 +22,6 @@ sys.path.insert(0, str(project_root))
 import jax
 import jax.numpy as jnp
 
-
-# Suppress specific warnings during testing
-warnings.filterwarnings("ignore", category=FutureWarning)
-warnings.filterwarnings("ignore", category=UserWarning, module="jax")
 
 # ---------------------------------------------------------------------------
 # Lazy imports — resolved at first use, not at collection time
@@ -255,10 +250,6 @@ def mock_registry_service():
 
 def pytest_configure(config):
     """Register custom markers.  No JAX init or device probing here."""
-    warnings.filterwarnings("ignore", category=UserWarning, module="jax._src.xla_bridge")
-    warnings.filterwarnings("ignore", message=".*cuSPARSE.*")
-    warnings.filterwarnings("ignore", message=".*CUDA-enabled jaxlib.*")
-
     config.addinivalue_line("markers", "gpu_required: mark test as requiring GPU hardware")
     config.addinivalue_line(
         "markers", "gpu_preferred: mark test as preferring GPU but can run on CPU"
