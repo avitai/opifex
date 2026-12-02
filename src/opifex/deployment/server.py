@@ -12,6 +12,8 @@ import logging
 import os
 import signal
 import sys
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
 import uvicorn
@@ -69,19 +71,17 @@ def initialize_components(app_state: AppState) -> None:
     logger.info("Opifex components initialized successfully")
 
 
-def _register_lifecycle(app: FastAPI, app_state: AppState) -> None:
-    """Wire startup/shutdown handlers that initialise ``app_state``."""
+def _lifespan(app_state: AppState) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    """Return the app's lifespan: initialise ``app_state`` on startup, log the shutdown."""
 
-    @app.on_event("startup")
-    async def startup_event() -> None:  # pyright: ignore[reportUnusedFunction]
-        """Application startup event."""
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.info("Starting Opifex Model Serving API")
         initialize_components(app_state)
-
-    @app.on_event("shutdown")
-    async def shutdown_event() -> None:  # pyright: ignore[reportUnusedFunction]
-        """Application shutdown event."""
+        yield
         logger.info("Shutting down Opifex Model Serving API")
+
+    return lifespan
 
 
 def _health_status(app_state: AppState) -> dict[str, Any]:
@@ -250,20 +250,22 @@ def _register_inference_routes(app: FastAPI, app_state: AppState) -> None:
 def create_app() -> FastAPI:
     """Build and return the Opifex model-serving FastAPI application.
 
-    Constructs the app, attaches CORS middleware, wires startup/shutdown
-    lifecycle handlers, and registers all routes. The per-app :class:`AppState`
-    is stored on ``app.state.app_state`` so handlers and tests can reach it
-    without a module-level global (Rule 13: import builds nothing).
+    Constructs the app with a lifespan that initialises its state, attaches CORS
+    middleware, and registers all routes. The per-app :class:`AppState` is stored
+    on ``app.state.app_state`` so handlers and tests can reach it without a
+    module-level global (Rule 13: import builds nothing).
 
     Returns:
         A fully configured :class:`fastapi.FastAPI` instance.
     """
+    app_state = AppState()
     app = FastAPI(
         title="Opifex Model Serving API",
         description="Production-ready API for Opifex framework model serving",
         version="1.0.0",
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=_lifespan(app_state),
     )
 
     # CORS middleware for cross-origin requests
@@ -275,10 +277,8 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    app_state = AppState()
     app.state.app_state = app_state
 
-    _register_lifecycle(app, app_state)
     _register_status_routes(app, app_state)
     _register_inference_routes(app, app_state)
 

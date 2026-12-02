@@ -6,6 +6,11 @@ app). Full endpoint testing requires running the server and is out of scope
 for unit tests.
 """
 
+import asyncio
+from pathlib import Path
+
+import pytest
+
 from opifex.deployment.server import AppState, create_app
 
 
@@ -40,3 +45,17 @@ class TestFastAPIApp:
         app = create_app()
         assert isinstance(app.state.app_state, AppState)
         assert app.state.app_state.inference_engine is None
+
+    def test_lifespan_initialises_state_on_startup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Entering the app's lifespan builds its inference engine and model registry."""
+        monkeypatch.setenv("OPIFEX_MODEL_REGISTRY", str(tmp_path))
+        app = create_app()
+
+        async def enter_lifespan() -> None:
+            async with app.router.lifespan_context(app):
+                assert app.state.app_state.inference_engine is not None
+                assert app.state.app_state.model_registry is not None
+
+        asyncio.run(enter_lifespan())
