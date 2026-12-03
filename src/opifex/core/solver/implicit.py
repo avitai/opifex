@@ -72,6 +72,7 @@ import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
 import numpy as np
 from jax.flatten_util import ravel_pytree
+from substrax.jacobians import materialize_linear_map
 
 from opifex.core.solver.lsmr import solve_unit_lsmr_stopping, validate_reorthogonalize
 from opifex.core.solver.status import is_successful, Status
@@ -406,6 +407,8 @@ def _wrap_iterative_tangent_solve(
 def dense_tangent_solve(
     lin_op: Callable[[Any], Any],
     rhs: Any,
+    *,
+    batch_size: int | None = None,
 ) -> Any:
     r"""Solve ``lin_op(v) = rhs`` by dense Jacobian materialization and partial-pivoting LU.
 
@@ -419,9 +422,16 @@ def dense_tangent_solve(
     ill-conditioned operator; an accepted solve is normwise backward-stable with forward
     error :math:`O(\kappa(A)\,u)` (Higham 2002, Ch. 7).
 
+    The operator is materialized one column per basis vector. When ``lin_op`` is a
+    Hessian-vector product of a loss over a model, every column carries the model's inner
+    values; ``batch_size`` builds that many columns at a time, each chunk rematerialized
+    (:func:`substrax.jacobians.materialize_linear_map`), so the build holds one chunk's.
+    Bind it for an adjoint with ``functools.partial(dense_tangent_solve, batch_size=...)``.
+
     Args:
         lin_op: Linear operator ``v -> A(v)`` on pytrees matching ``rhs``.
         rhs: Right-hand-side pytree ``b``.
+        batch_size: ``None`` builds every column at once; an int builds that many at a time.
 
     Returns:
         Solution pytree ``v`` matching ``rhs`` (``NaN`` if ``lin_op`` fails the
@@ -447,8 +457,7 @@ def dense_tangent_solve(
         b_vec: jax.Array,
     ) -> jax.Array:
         """Factor ``mv`` independent of ``b_vec``, then solve and validate active lanes."""
-        eye = jnp.eye(size, dtype=dtype)
-        dense_op = jax.vmap(mv, out_axes=-1)(eye)
+        dense_op = materialize_linear_map(mv, size, dtype, batch_size=batch_size)
         lu, piv = jsp_linalg.lu_factor(dense_op)
 
         probe = jnp.linspace(1.0, 2.0, size, dtype=dtype)

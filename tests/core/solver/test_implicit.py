@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from substrax.testing import TraceCounter
+from tests.jaxpr_intermediates import intermediate_shapes
 
 from opifex.core.solver import (
     cast_inexact_pytree,
@@ -203,6 +204,10 @@ class TestAllSolverCallersPreserveFloat32AndFloat64UnderX64:
 # Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a
 # convention rather than a derived algorithm-independent constant.
 _LAPACK_C = 30
+
+# The dense solve, building its matrix two columns at a time: it must meet every contract the
+# unchunked one does, wherever the tests loop over the tangent solvers.
+_CHUNKED_DENSE_SOLVE = functools.partial(dense_tangent_solve, batch_size=2)
 
 
 def _collect_lu_input_shapes(closed_jaxpr: object) -> list[tuple[int, ...]]:
@@ -548,7 +553,12 @@ class TestTangentSolversDenseLsmrAndGmres:
                     float(np.linalg.norm(ref_cons_2, 1)) * u_64
                 )
                 assert cons_ratio < _LAPACK_C
-            for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+            for t_solver in (
+                dense_tangent_solve,
+                _CHUNKED_DENSE_SOLVE,
+                lsmr_tangent_solve,
+                gmres_tangent_solve,
+            ):
                 assert bool(jnp.all(jnp.isnan(t_solver(lambda v: h_sing_2 @ v, b_inc_2))))
 
             # 2) Zero-row inconsistent family (A[0, :] == 0, b_0 = delta) with delta chosen
@@ -568,7 +578,12 @@ class TestTangentSolversDenseLsmrAndGmres:
                 b_rest = jnp.ones(n_zr - 1, dtype=dt_zr) / math.sqrt(n_zr - 1)
                 b_zr = jnp.concatenate([jnp.array([delta_zr], dtype=dt_zr), b_rest])
                 diag_zr = jnp.ones(n_zr, dtype=dt_zr).at[0].set(0.0)
-                for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+                for t_solver in (
+                    dense_tangent_solve,
+                    _CHUNKED_DENSE_SOLVE,
+                    lsmr_tangent_solve,
+                    gmres_tangent_solve,
+                ):
                     out_zr = t_solver(lambda v, d=diag_zr: d * v, b_zr)
                     assert bool(jnp.all(jnp.isnan(out_zr)))
 
@@ -583,7 +598,12 @@ class TestTangentSolversDenseLsmrAndGmres:
                 # Row -1 is a copy of row 0, so the matrix is singular by construction:
                 np.testing.assert_array_equal(np.asarray(mat_dup[0]), np.asarray(mat_dup[-1]))
                 b_dup = jnp.zeros(n_dup, dtype=jnp.float64).at[0].set(1.0).at[-1].set(-1.0)
-                for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+                for t_solver in (
+                    dense_tangent_solve,
+                    _CHUNKED_DENSE_SOLVE,
+                    lsmr_tangent_solve,
+                    gmres_tangent_solve,
+                ):
                     assert bool(jnp.all(jnp.isnan(t_solver(lambda x, m=mat_dup: m @ x, b_dup))))
 
     def test_refused_primal_derivatives_and_rounding_singular_perturbations(self) -> None:
@@ -596,7 +616,12 @@ class TestTangentSolversDenseLsmrAndGmres:
             b_refused = jnp.array([1.0, 1.0], dtype=jnp.float64)
             db_in_range = jnp.array([1.0, 0.0], dtype=jnp.float64)
             da_pert = jnp.diag(jnp.array([1.0, 0.0], dtype=jnp.float64))
-            for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+            for t_solver in (
+                dense_tangent_solve,
+                _CHUNKED_DENSE_SOLVE,
+                lsmr_tangent_solve,
+                gmres_tangent_solve,
+            ):
                 solve_ab = lambda m, b, ts=t_solver: ts(lambda v: m @ v, b)
                 p_db, t_db = jax.jvp(
                     solve_ab, (mat_refused, b_refused), (jnp.zeros_like(mat_refused), db_in_range)
@@ -672,7 +697,12 @@ class TestTangentSolversDenseLsmrAndGmres:
             mat_k6 = jnp.asarray((u_b * np.logspace(0.0, -6.0, 16)) @ v_b.T, dtype=jnp.float64)
             mat_k12 = jnp.asarray((u_b * np.logspace(0.0, -12.0, 16)) @ v_b.T, dtype=jnp.float64)
             mat_k16 = jnp.asarray((u_b * np.logspace(0.0, -16.0, 16)) @ v_b.T, dtype=jnp.float64)
-            for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+            for t_solver in (
+                dense_tangent_solve,
+                _CHUNKED_DENSE_SOLVE,
+                lsmr_tangent_solve,
+                gmres_tangent_solve,
+            ):
                 assert bool(jnp.all(jnp.isfinite(t_solver(lambda x: mat_k6 @ x, rhs_b))))
                 assert bool(jnp.all(jnp.isnan(t_solver(lambda x: mat_k16 @ x, rhs_b))))
             assert bool(jnp.all(jnp.isfinite(dense_tangent_solve(lambda x: mat_k12 @ x, rhs_b))))
@@ -721,7 +751,12 @@ class TestTangentSolversDenseLsmrAndGmres:
             ref_vjp_0 = 0.5 * np.asarray(cotangent_w)
             ref_vjp_2 = np.asarray(cotangent_w)
             ref_eye_flat = np.ravel(np.asarray(half_eye_8))
-            for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+            for t_solver in (
+                dense_tangent_solve,
+                _CHUNKED_DENSE_SOLVE,
+                lsmr_tangent_solve,
+                gmres_tangent_solve,
+            ):
                 batch_fn = jax.vmap(lambda m, b, ts=t_solver: ts(lambda v: m @ v, b))
                 vmapped = batch_fn(mats_batch, rhs_batch)
                 # LAPACK dget04: scaled-identity square system forward error (kappa_1 = 1).
@@ -902,7 +937,12 @@ class TestTangentSolversDenseLsmrAndGmres:
         rhs_b = rhs_a * jnp.float32(0.5)
         ref_a = np.linalg.solve(mat_24_64, rhs_a_64.T).T
 
-        for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+        for t_solver in (
+            dense_tangent_solve,
+            _CHUNKED_DENSE_SOLVE,
+            lsmr_tangent_solve,
+            gmres_tangent_solve,
+        ):
             counter = TraceCounter()
             batched_solve = jax.jit(
                 counter.wrap(jax.vmap(lambda b, ts=t_solver: ts(lambda x: mat_24 @ x, b)))
@@ -937,7 +977,12 @@ class TestTangentSolversDenseLsmrAndGmres:
         mat_c_128 = np.asarray(mat_c, dtype=np.complex128)
         rhs_c_128 = np.asarray(rhs_c, dtype=np.complex128)
         norm_c_1 = float(np.linalg.norm(mat_c_128, 1))
-        for t_solver in (dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve):
+        for t_solver in (
+            dense_tangent_solve,
+            _CHUNKED_DENSE_SOLVE,
+            lsmr_tangent_solve,
+            gmres_tangent_solve,
+        ):
             sol_c = t_solver(lambda v: mat_c @ v, rhs_c)
             assert sol_c.dtype == jnp.complex64
             sol_c_128 = np.asarray(sol_c, dtype=np.complex128)
@@ -1090,3 +1135,43 @@ class TestTangentSolversDenseLsmrAndGmres:
         ) / (kappa_ad * float(np.linalg.norm(expected_vjp, 1)) * u_32)
         assert vjp_ratio < _LAPACK_C
         assert grad_ratio < _LAPACK_C
+
+
+@pytest.mark.parametrize("batch_size", [1, 3, 8])
+def test_a_chunked_dense_solve_equals_the_unchunked_one_exactly(batch_size: int) -> None:
+    """The operator's columns are the same numbers however many are built at a time, so the LU
+    factors, the conditioning verdict and the solution are identical."""
+    with jax.enable_x64(True):
+        mat = jnp.asarray(np.arange(1.0, 50.0).reshape(7, 7) * 0.125 + 2.0 * np.eye(7))
+        rhs = jnp.asarray(np.linspace(-1.0, 1.0, 7))
+        whole = dense_tangent_solve(lambda v: mat @ v, rhs)
+        chunked = dense_tangent_solve(lambda v: mat @ v, rhs, batch_size=batch_size)
+        np.testing.assert_array_equal(np.asarray(chunked), np.asarray(whole))
+
+
+def _hessian_operator_largest_value(n_params: int, batch_size: int | None) -> int:
+    """Largest value in a traced dense solve of a network loss's Hessian-vector product."""
+    width, points = 64, jnp.linspace(0.0, 1.0, 256)[:, None]
+    slopes = jnp.linspace(-1.0, 1.0, width)
+
+    def loss(theta: jax.Array) -> jax.Array:
+        hidden = jnp.tanh(slopes * points + theta[0])
+        return 0.5 * jnp.sum((hidden @ jnp.ones(width) * jnp.mean(theta[1:]) - 1.0) ** 2)
+
+    theta = jnp.linspace(0.1, 0.9, n_params)
+
+    def solve_once(rhs: jax.Array) -> jax.Array:
+        def hvp(v: jax.Array) -> jax.Array:
+            return jax.jvp(jax.grad(loss), (theta,), (v,))[1]
+
+        return dense_tangent_solve(hvp, rhs, batch_size=batch_size)
+
+    shapes = intermediate_shapes(jax.make_jaxpr(solve_once)(jnp.ones(n_params)))
+    return max(int(np.prod(shape)) for _, shape in shapes)
+
+
+def test_a_chunked_dense_solve_does_not_grow_with_the_parameter_count() -> None:
+    """Built two columns at a time, the operator's largest value is two Hessian-vector products'
+    256 x 64 inner values whatever n is; built at once it is n of them (the control)."""
+    assert _hessian_operator_largest_value(4, 2) == _hessian_operator_largest_value(8, 2)
+    assert _hessian_operator_largest_value(8, None) > _hessian_operator_largest_value(4, None)
