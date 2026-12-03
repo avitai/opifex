@@ -149,6 +149,28 @@ class TestCreateGaussNewtonSolver:
         assert solver.xtol == 1e-8
 
 
+@pytest.mark.parametrize("factory", [create_gauss_newton_solver, create_levenberg_marquardt_solver])
+def test_the_factories_apply_the_linear_solver_and_jacobian_options(
+    factory: Callable[[GaussNewtonConfig], LevenbergMarquardt],
+) -> None:
+    """The subproblem solver and the Jacobian build are chosen through the config."""
+    default = factory(GaussNewtonConfig())
+    assert (default.linear_solver, default.jacobian_mode, default.jacobian_batch_size) == (
+        "qr",
+        "auto",
+        None,
+    )
+    config = GaussNewtonConfig(
+        linear_solver="lsmr", jacobian_mode="reverse", jacobian_batch_size=64
+    )
+    solver = factory(config)
+    assert (solver.linear_solver, solver.jacobian_mode, solver.jacobian_batch_size) == (
+        "lsmr",
+        "reverse",
+        64,
+    )
+
+
 class TestCreateLevenbergMarquardtSolver:
     """Test pure-JAX Levenberg-Marquardt solver creation."""
 

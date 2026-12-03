@@ -116,6 +116,20 @@ class TestGaussNewtonConfig:
         with pytest.raises(ValueError, match="min_damping must be < max_damping"):
             GaussNewtonConfig(min_damping=1.0, max_damping=0.1)
 
+    @pytest.mark.parametrize(
+        ("options", "pattern"),
+        [
+            ({"linear_solver": "svd"}, "linear_solver"),
+            ({"jacobian_mode": "sideways"}, "jacobian_mode"),
+            ({"jacobian_batch_size": 0}, "jacobian_batch_size"),
+            ({"jacobian_batch_size": 2.5}, "jacobian_batch_size"),
+        ],
+    )
+    def test_invalid_solver_options_are_refused(self, options: dict, pattern: str):
+        """The subproblem solver and the Jacobian build options are checked at construction."""
+        with pytest.raises(ValueError, match=pattern):
+            GaussNewtonConfig(**options)
+
 
 class TestHybridOptimizerConfig:
     """Test hybrid Adam→L-BFGS optimizer configuration."""
