@@ -32,9 +32,10 @@ Algorithm
      :math:`J \in \mathbb{R}^{m \times p}`.
 * **Jacobian builds** for ``"qr"`` and ``"cholesky"``: by default forward mode over every
   basis vector of the whole residual, as lineax materialises an operator. A residual declared
-  ``blockwise`` (one residual block per entry of ``data``'s leading axis: a point, an
-  observation) is differentiated one block at a time, reverse mode for a block with fewer
-  residuals than parameters, as jaxls builds its per-cost Jacobians; this avoids carrying every
+  ``blockwise`` (groups of blocks: one block per entry of a group's data, such as a point or an
+  observation, with a group per kind of block) is differentiated one block at a time, reverse
+  mode for a block with fewer residuals than parameters, each group batched on its own, as
+  jaxls builds its per-cost Jacobians; this avoids carrying every
   point's inner values in each of the :math:`p` forward passes when a residual nests derivatives
   of a model. ``jacobian_batch_size`` computes that many blocks or columns at a time, each chunk
   rematerialized, so the build and a reverse pass through it hold one chunk
@@ -103,18 +104,24 @@ class NonlinearLeastSquaresProblem(Problem):
 
     Attributes:
         residual_fn: Callable ``(params, data) -> residuals`` (or ``(params,) -> residuals``
-            when ``data`` is ``None``).
+            when ``data`` is ``None``); for a ``blockwise`` residual, a tuple of block
+            functions ``(params, block) -> residuals``, one per group.
         initial_params: Initial parameter pytree :math:`\theta_0`.
-        data: Optional problem data pytree passed to ``residual_fn``.
+        data: Optional problem data pytree passed to ``residual_fn``; for a ``blockwise``
+            residual, a tuple of one pytree per group, whose leaves' leading axis indexes that
+            group's blocks.
         weights: Optional non-negative observation weights broadcastable to the
             flattened residual vector. ``None`` corresponds to unit weights.
-        blockwise: Whether ``residual_fn(params, block)`` is the residual of one block, called
-            for each entry along the leading axis of every leaf of ``data``, so the solver can
-            build the Jacobian one block at a time. The residual vector is the blocks' residuals
-            in order. Requires ``data``.
+        blockwise: Whether the residual is given as groups of blocks: group ``g`` calls
+            ``residual_fn[g](params, block)`` for each entry along the leading axis of
+            ``data[g]``, every block of a group the same shape, so the solver builds the
+            Jacobian one block at a time, each group batched on its own (jaxls's cost groups).
+            The residual vector is the groups' blocks concatenated in order.
     """
 
-    residual_fn: Callable[..., jax.Array] = struct.field(pytree_node=False)
+    residual_fn: Callable[..., jax.Array] | tuple[Callable[..., jax.Array], ...] = struct.field(
+        pytree_node=False
+    )
     initial_params: Any
     data: Any = None
     weights: jax.Array | None = None
@@ -321,8 +328,10 @@ def _whole_residual(
     """A residual evaluated whole; J by forward mode over every basis vector, chunked or not."""
     dtype = theta0.dtype
 
+    residual_fn = _whole_function(problem.residual_fn)
+
     def raw(theta: jax.Array) -> jax.Array:
-        return _call_residual(problem.residual_fn, unravel(theta), problem.data).astype(dtype)
+        return _call_residual(residual_fn, unravel(theta), problem.data).astype(dtype)
 
     sqrt_w = _prepare_sqrt_weights(problem.weights, jax.eval_shape(raw, theta0).shape[0], dtype)
 
@@ -339,42 +348,87 @@ def _whole_residual(
     return _WeightedResidual(raw=raw, sqrt_w=sqrt_w, value=value, derivatives=derivatives)
 
 
+def _group_block_residual(
+    fn: Callable[..., jax.Array], unravel: Callable[[jax.Array], Any], dtype: jnp.dtype
+) -> Callable[[jax.Array, Any], jax.Array]:
+    """One group's block residual on the flat parameter vector, flattened and cast to ``dtype``."""
+
+    def block_residual(theta: jax.Array, block: Any) -> jax.Array:
+        return jnp.asarray(fn(unravel(theta), block)).reshape(-1).astype(dtype)
+
+    return block_residual
+
+
+def _flat_group(
+    block_residual: Callable[[jax.Array, Any], jax.Array], data: Any
+) -> Callable[[jax.Array], jax.Array]:
+    """One group's residuals for every block of ``data``, flattened in block order."""
+
+    def group_raw(theta: jax.Array) -> jax.Array:
+        return jax.vmap(block_residual, in_axes=(None, 0))(theta, data).reshape(-1)
+
+    return group_raw
+
+
+def _weighted(
+    block_residual: Callable[[jax.Array, Any], jax.Array],
+) -> Callable[[jax.Array, tuple[Any, jax.Array]], jax.Array]:
+    """The block residual times its blocks' weight square roots, which travel as data."""
+
+    def weighted_block(theta: jax.Array, block_and_weight: tuple[Any, jax.Array]) -> jax.Array:
+        block, block_sqrt_w = block_and_weight
+        return block_sqrt_w * block_residual(theta, block)
+
+    return weighted_block
+
+
 def _blockwise_residual(
     problem: NonlinearLeastSquaresProblem,
     unravel: Callable[[jax.Array], Any],
     theta0: jax.Array,
     method: LevenbergMarquardt,
 ) -> _WeightedResidual:
-    """A residual made of one block per entry of ``data``; J one block at a time (jaxls)."""
-    dtype = theta0.dtype
+    """Residual groups of blocks, each group batched on its own; J one block at a time (jaxls).
 
-    def block_raw(theta: jax.Array, block: Any) -> jax.Array:
-        return jnp.asarray(problem.residual_fn(unravel(theta), block)).reshape(-1).astype(dtype)
+    Group ``g`` is ``residual_fn[g](params, block)`` over the leading axis of ``data[g]``. The
+    residual vector and the Jacobian's rows are the groups' blocks concatenated in order, as
+    jaxls stacks its cost groups (``src/jaxls/_problem.py:286-296``, ``:786-820``).
+    """
+    dtype = theta0.dtype
+    blocks = tuple(
+        (_group_block_residual(fn, unravel, dtype), data)
+        for fn, data in zip(_block_functions(problem.residual_fn), problem.data, strict=True)
+    )
+
+    group_raws = tuple(_flat_group(fn, data) for fn, data in blocks)
 
     def raw(theta: jax.Array) -> jax.Array:
-        return jax.vmap(block_raw, in_axes=(None, 0))(theta, problem.data).reshape(-1)
+        return jnp.concatenate([group_raw(theta) for group_raw in group_raws])
 
-    num_obs = jax.eval_shape(raw, theta0).shape[0]
-    sqrt_w = _prepare_sqrt_weights(problem.weights, num_obs, dtype)
-    num_blocks = jax.tree.leaves(problem.data)[0].shape[0]
-    sqrt_w_blocks = sqrt_w.reshape(num_blocks, num_obs // num_blocks)
+    sizes = [jax.eval_shape(group_raw, theta0).shape[0] for group_raw in group_raws]
+    sqrt_w = _prepare_sqrt_weights(problem.weights, sum(sizes), dtype)
+    group_weights = []
+    start = 0
+    for (_, data), size in zip(blocks, sizes, strict=True):
+        n_blocks = jax.tree.leaves(data)[0].shape[0]
+        group_weights.append(sqrt_w[start : start + size].reshape(n_blocks, size // n_blocks))
+        start += size
 
     def value(theta: jax.Array) -> jax.Array:
         return sqrt_w * raw(theta)
 
-    def weighted_block(theta: jax.Array, block_and_weight: tuple[Any, jax.Array]) -> jax.Array:
-        block, block_sqrt_w = block_and_weight
-        return block_sqrt_w * block_raw(theta, block)
-
     def derivatives(theta: jax.Array) -> tuple[jax.Array, jax.Array]:
-        jac_w = block_jacobian(
-            weighted_block,
-            theta,
-            (problem.data, sqrt_w_blocks),
-            mode=method.jacobian_mode,
-            batch_size=method.jacobian_batch_size,
-        )
-        return value(theta), jac_w.reshape(num_obs, theta.shape[0])
+        rows = [
+            block_jacobian(
+                _weighted(fn),
+                theta,
+                (data, block_sqrt_w),
+                mode=method.jacobian_mode,
+                batch_size=method.jacobian_batch_size,
+            ).reshape(-1, theta.shape[0])
+            for (fn, data), block_sqrt_w in zip(blocks, group_weights, strict=True)
+        ]
+        return value(theta), jnp.concatenate(rows, axis=0)
 
     return _WeightedResidual(raw=raw, sqrt_w=sqrt_w, value=value, derivatives=derivatives)
 
@@ -740,12 +794,53 @@ def validate_solver_options(linear_solver: str, mode: str, batch_size: int | Non
 
 
 def _validate_blockwise_problem(problem: NonlinearLeastSquaresProblem, mode: str) -> None:
-    """Refuse a blockwise residual without data, and a Jacobian mode on a whole residual."""
-    if problem.blockwise and problem.data is None:
-        msg = "a blockwise residual needs data whose leading axis indexes the blocks"
-        raise ValueError(msg)
-    if not problem.blockwise and mode != "auto":
+    """Refuse a malformed group tuple, and a Jacobian mode on a whole residual."""
+    if problem.blockwise:
+        _validate_residual_groups(problem.residual_fn, problem.data)
+    elif mode != "auto":
         msg = f"jacobian_mode={mode!r} applies to a blockwise residual (blockwise=True)"
+        raise ValueError(msg)
+
+
+def _whole_function(
+    residual_fn: Callable[..., jax.Array] | tuple[Callable[..., jax.Array], ...],
+) -> Callable[..., jax.Array]:
+    """The residual function of a residual that is not blockwise; refuses a tuple of groups."""
+    if isinstance(residual_fn, tuple):
+        msg = "a tuple of block functions is a blockwise residual: pass blockwise=True"
+        raise TypeError(msg)
+    return residual_fn
+
+
+def _block_functions(
+    residual_fn: Callable[..., jax.Array] | tuple[Callable[..., jax.Array], ...],
+) -> tuple[Callable[..., jax.Array], ...]:
+    """The block functions of a blockwise residual; refuses a single function."""
+    if not isinstance(residual_fn, tuple):
+        msg = "a blockwise residual is a tuple of block functions, one per group"
+        raise TypeError(msg)
+    return residual_fn
+
+
+def _validate_residual_groups(residual_fn: Any, data: Any) -> None:
+    """Refuse groups unless ``residual_fn`` and ``data`` are tuples of one non-zero length."""
+    if data is None:
+        msg = "a blockwise residual needs data: one pytree per group, leading axis the blocks"
+        raise ValueError(msg)
+    if not isinstance(residual_fn, tuple) or not isinstance(data, tuple):
+        msg = (
+            "a blockwise residual is a tuple of block functions with a tuple of their data, "
+            f"got {type(residual_fn).__name__} and {type(data).__name__}"
+        )
+        raise TypeError(msg)
+    if not residual_fn:
+        msg = "a blockwise residual needs at least one group"
+        raise ValueError(msg)
+    if len(residual_fn) != len(data):
+        msg = (
+            f"a blockwise residual needs one data pytree per block function: {len(residual_fn)} "
+            f"functions, {len(data)} data"
+        )
         raise ValueError(msg)
 
 
@@ -764,7 +859,7 @@ def _prepare_sqrt_weights(
 
 
 def levenberg_marquardt(
-    residual_fn: Callable[..., jax.Array],
+    residual_fn: Callable[..., jax.Array] | tuple[Callable[..., jax.Array], ...],
     initial_params: Any,
     *,
     data: Any = None,
@@ -780,8 +875,8 @@ def levenberg_marquardt(
         initial_params: Initial parameter guess :math:`\theta_0`.
         data: Optional observation data pytree passed to ``residual_fn``.
         weights: Optional non-negative observation weights.
-        blockwise: Whether ``residual_fn(params, block)`` is one block's residual, called for
-            each entry along ``data``'s leading axis (see :class:`NonlinearLeastSquaresProblem`).
+        blockwise: Whether ``residual_fn`` and ``data`` are tuples of residual groups, one
+            block function and its blocks' data each (see :class:`NonlinearLeastSquaresProblem`).
         method: Configured :class:`LevenbergMarquardt` method instance.
 
     Returns:

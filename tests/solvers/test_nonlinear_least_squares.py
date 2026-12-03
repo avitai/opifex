@@ -167,6 +167,7 @@ class _Build(typing.NamedTuple):
     blockwise: bool
     mode: JacobianMode = "auto"
     batch_size: int | None = None
+    groups: int = 1
 
 
 _BUILDS = {
@@ -175,6 +176,8 @@ _BUILDS = {
     "blockwise": _Build(blockwise=True),
     "blockwise-forward-chunked": _Build(blockwise=True, mode="forward", batch_size=4),
     "blockwise-reverse-chunked": _Build(blockwise=True, mode="reverse", batch_size=4),
+    "two-groups": _Build(blockwise=True, groups=2),
+    "two-groups-reverse-chunked": _Build(blockwise=True, mode="reverse", batch_size=1, groups=2),
 }
 
 
@@ -188,11 +191,24 @@ def _fit_linear(
     """Fit ``design @ theta = y`` with J built as ``build`` says: whole or one row per block."""
     method = method.replace(jacobian_mode=build.mode, jacobian_batch_size=build.batch_size)
     theta0 = jnp.zeros((design.shape[1],), dtype=design.dtype)
+    if build.blockwise and build.groups == 2:
+        # Rows 0-1 one per block, rows 2-5 two per block: groups of different block sizes.
+        return levenberg_marquardt(
+            (
+                lambda th, row_y: jnp.atleast_1d(row_y[0] @ th - row_y[1]),
+                lambda th, rows_y: rows_y[0] @ th - rows_y[1],
+            ),
+            theta0,
+            data=((design[:2], y_obs[:2]), (design[2:].reshape(2, 2, -1), y_obs[2:].reshape(2, 2))),
+            weights=weights,
+            blockwise=True,
+            method=method,
+        )
     if build.blockwise:
         return levenberg_marquardt(
-            lambda th, row_y: jnp.atleast_1d(row_y[0] @ th - row_y[1]),
+            (lambda th, row_y: jnp.atleast_1d(row_y[0] @ th - row_y[1]),),
             theta0,
-            data=(design, y_obs),
+            data=((design, y_obs),),
             weights=weights,
             blockwise=True,
             method=method,
@@ -1023,8 +1039,8 @@ _LINEAR_Y = (2.1, 1.3, 0.9, 1.2, 2.4, 4.1)
 
 @pytest.mark.parametrize(
     "build",
-    [_BUILDS["whole-chunked"], _BUILDS["blockwise-reverse-chunked"]],
-    ids=["whole-chunked", "blockwise-reverse-chunked"],
+    [_BUILDS["whole-chunked"], _BUILDS["blockwise-reverse-chunked"], _BUILDS["two-groups"]],
+    ids=["whole-chunked", "blockwise-reverse-chunked", "two-groups"],
 )
 @pytest.mark.parametrize(
     "adjoint", [ImplicitAdjoint(), RecursiveCheckpointAdjoint()], ids=["implicit", "checkpointed"]
@@ -1103,17 +1119,75 @@ def test_a_blockwise_fit_trains_an_nnx_module_under_nnx_jit() -> None:
 
 
 def test_jacobian_options_are_refused_where_they_do_not_apply() -> None:
-    """A Jacobian mode needs a blockwise residual, and a blockwise residual needs data."""
+    """A Jacobian mode needs a blockwise residual; a blockwise residual is a tuple of groups,
+    each a block function with its data."""
     whole = NonlinearLeastSquaresProblem(
         residual_fn=lambda th, y: th - y, initial_params=jnp.zeros(2), data=jnp.ones(2)
     )
     with pytest.raises(ValueError, match="blockwise"):
         solve(whole, LevenbergMarquardt(jacobian_mode="reverse"))
-    no_data = NonlinearLeastSquaresProblem(
-        residual_fn=lambda th: th - 1.0, initial_params=jnp.zeros(2), blockwise=True
+    grouped_without_flag = NonlinearLeastSquaresProblem(
+        residual_fn=(lambda th, y: th - y,), initial_params=jnp.zeros(2), data=(jnp.ones(2),)
     )
-    with pytest.raises(ValueError, match="data"):
-        solve(no_data, LevenbergMarquardt())
+    with pytest.raises(TypeError, match="blockwise=True"):
+        solve(grouped_without_flag, LevenbergMarquardt())
+
+    def block(th: jax.Array, y: jax.Array) -> jax.Array:
+        return jnp.atleast_1d(th[0] - y)
+
+    for residual_fn, data, error, match in (
+        ((block,), None, ValueError, "data"),
+        (block, (jnp.ones(3),), TypeError, "tuple"),
+        ((block,), jnp.ones(3), TypeError, "tuple"),
+        ((block, block), (jnp.ones(3),), ValueError, "one data"),
+        ((), (), ValueError, "at least one"),
+    ):
+        problem = NonlinearLeastSquaresProblem(
+            residual_fn=residual_fn, initial_params=jnp.zeros(2), data=data, blockwise=True
+        )
+        with pytest.raises(error, match=match):
+            solve(problem, LevenbergMarquardt())
+
+
+@pytest.mark.parametrize("batch_size", [None, 1])
+def test_residual_groups_of_different_block_sizes_fit_as_the_whole_residual(
+    batch_size: int | None,
+) -> None:
+    """Two groups, one residual per block and two per block, concatenated in order, fit
+    exactly as the stacked whole residual does: J is exact either way on a linear model
+    (jaxls batches each cost group separately, ``src/jaxls/_problem.py:286-296``)."""
+    with jax.enable_x64(True):
+        design = jnp.asarray(_LINEAR_DESIGN, dtype=jnp.float64)
+        y_obs = jnp.asarray(_LINEAR_Y, dtype=jnp.float64)
+        weights = jnp.asarray([1.0, 2.0, 0.5, 1.5, 3.0, 1.25], dtype=jnp.float64)
+        method = LevenbergMarquardt(max_iterations=50, jacobian_batch_size=batch_size)
+        theta0 = jnp.zeros((3,), dtype=jnp.float64)
+        whole = levenberg_marquardt(
+            lambda th, y_t: design @ th - y_t,
+            theta0,
+            data=y_obs,
+            weights=weights,
+            method=method.replace(jacobian_batch_size=None),
+        )
+        singles = (design[:2], y_obs[:2])
+        pairs = (design[2:].reshape(2, 2, 3), y_obs[2:].reshape(2, 2))
+        grouped = levenberg_marquardt(
+            (
+                lambda th, row_y: jnp.atleast_1d(row_y[0] @ th - row_y[1]),
+                lambda th, rows_y: rows_y[0] @ th - rows_y[1],
+            ),
+            theta0,
+            data=(singles, pairs),
+            weights=weights,
+            blockwise=True,
+            method=method,
+        )
+    np.testing.assert_array_equal(
+        np.asarray(grouped.fields["residuals"]), np.asarray(whole.fields["residuals"])
+    )
+    np.testing.assert_array_equal(
+        np.asarray(grouped.fields["params"]), np.asarray(whole.fields["params"])
+    )
 
 
 _WIDTH = 64  # inner width of the network residual, larger than any J row count below
@@ -1142,7 +1216,7 @@ def _largest_value_in_a_solve(n_params: int, build: _Build) -> int:
     def run(theta0: jax.Array) -> jax.Array:
         if build.blockwise:
             sol = levenberg_marquardt(
-                _network_point, theta0, data=points, blockwise=True, method=method
+                (_network_point,), theta0, data=(points,), blockwise=True, method=method
             )
         else:
             sol = levenberg_marquardt(
