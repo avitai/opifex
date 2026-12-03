@@ -79,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   initialises its state in a FastAPI lifespan in place of the deprecated `on_event` handlers.
 - The sibling dependencies are declared as tested closed ranges, each admitting the one release
   the lock tests: `avitai-artifex>=0.1.15,<0.1.16` and `datarax>=0.1.17,<0.1.18`, where those
-  were floors; `calibrax[publication]>=0.1.27,<0.1.28`, where the floor was 0.1.21; and
+  were floors; `calibrax[publication]>=0.1.28,<0.1.29`, where the floor was 0.1.21; and
   `substrax>=0.1.43,<0.1.44` (also in the `modal`, `mlflow` and `test` extras), where the floor
   was 0.1.32. A closed range refuses an untested sibling release, as an exact pin does, and
   co-resolves with a consumer that pins the same release. The lock moves flax 0.12.9 to 0.12.12,

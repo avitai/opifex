@@ -494,7 +494,7 @@ wheels = [
 
 [[package]]
 name = "calibrax"
-version = "0.1.27"
+version = "0.1.28"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -509,9 +509,9 @@ dependencies = [
     { name = "scipy" },
     { name = "substrax" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/bf/692e297c3500315ef5f8e00d67f77a1b18b323ba0eeea55862f24266f1c0/calibrax-0.1.27.tar.gz", hash = "sha256:666e762e4f0a18ba9c73ce309f80b7343c991a40e06d36c107fd0fdfece0e822", size = 259950, upload-time = "2026-12-03T05:41:38.019Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/23/f9/15aff7f1074b0f12c805b13187c09977be94a9656ca1f4a72e0ed52c875f/calibrax-0.1.28.tar.gz", hash = "sha256:e781e721831e9b73bceb45dadf3bf6dff6f9adbace13e4a3fa901f240001e4ce", size = 261387, upload-time = "2026-12-03T19:10:52.86Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/bf/b9afab79448e1a74f9a2e0fe2e1550b0f7bbd471c2fbdaf0eead51697cc0/calibrax-0.1.27-py3-none-any.whl", hash = "sha256:6d8f3fd37ad920a27a9a10063fbafeb7a7f9b68cf5af7f714a9d245f63fa2c62", size = 326618, upload-time = "2026-12-03T05:41:36.331Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/11/8d2109b6fb69f2da65623673c43b704d77a0a382d805b304dc9c50e9d958/calibrax-0.1.28-py3-none-any.whl", hash = "sha256:a8a4386203f699d4dd5379efa484d04fbf286422c3a59b01499107448e16675f", size = 327940, upload-time = "2026-12-03T19:10:51.103Z" },
 ]
 
 [package.optional-dependencies]
@@ -4220,7 +4220,7 @@ requires-dist = [
     { name = "beartype", marker = "extra == 'test'", specifier = ">=0.14.1" },
     { name = "blackjax", specifier = ">=1.2.5" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.0.3" },
-    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.27,<0.1.28" },
+    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.28,<0.1.29" },
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.9.2" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.9.2" },
     { name = "datarax", specifier = ">=0.1.17,<0.1.18" },
