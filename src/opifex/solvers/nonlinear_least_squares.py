@@ -30,6 +30,15 @@ Algorithm
      :func:`opifex.core.solver.lsmr` (Fong & Saunders 2011) using only
      :func:`jax.linearize` and :func:`jax.linear_transpose`, never materializing
      :math:`J \in \mathbb{R}^{m \times p}`.
+* **Jacobian builds** for ``"qr"`` and ``"cholesky"``: by default forward mode over every
+  basis vector of the whole residual, as lineax materialises an operator. A residual declared
+  ``blockwise`` (one residual block per entry of ``data``'s leading axis: a point, an
+  observation) is differentiated one block at a time, reverse mode for a block with fewer
+  residuals than parameters, as jaxls builds its per-cost Jacobians; this avoids carrying every
+  point's inner values in each of the :math:`p` forward passes when a residual nests derivatives
+  of a model. ``jacobian_batch_size`` computes that many blocks or columns at a time, each chunk
+  rematerialized, so the build and a reverse pass through it hold one chunk
+  (:mod:`substrax.jacobians`).
 * **Implicit differentiation** (``adjoint=ImplicitAdjoint()``, default) wraps the converged
   optimum in :func:`~opifex.core.solver.solve_custom_root_with_aux` on the stationarity
   system :math:`\nabla_\theta \Phi(\theta^\star) = J(\theta^\star)^\top W
@@ -58,7 +67,7 @@ References:
 """
 
 from collections.abc import Callable
-from typing import Any, cast, Literal
+from typing import Any, cast, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -66,6 +75,7 @@ import jax.scipy.linalg as jsp_linalg
 import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from substrax.jacobians import block_jacobian, JacobianMode, materialize_linear_map
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import (
@@ -98,12 +108,17 @@ class NonlinearLeastSquaresProblem(Problem):
         data: Optional problem data pytree passed to ``residual_fn``.
         weights: Optional non-negative observation weights broadcastable to the
             flattened residual vector. ``None`` corresponds to unit weights.
+        blockwise: Whether ``residual_fn(params, block)`` is the residual of one block, called
+            for each entry along the leading axis of every leaf of ``data``, so the solver can
+            build the Jacobian one block at a time. The residual vector is the blocks' residuals
+            in order. Requires ``data``.
     """
 
     residual_fn: Callable[..., jax.Array] = struct.field(pytree_node=False)
     initial_params: Any
     data: Any = None
     weights: jax.Array | None = None
+    blockwise: bool = struct.field(pytree_node=False, default=False)
 
 
 class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
@@ -130,6 +145,13 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
         scaling: Trust-region diagonal scaling: ``"marquardt"`` (Moré 1978 monotone column
             norms, default) or ``"identity"`` (Madsen & Nielsen 2010).
         lsmr_iterations: Static Krylov iteration budget when ``linear_solver="lsmr"``.
+        jacobian_mode: How a ``blockwise`` residual's Jacobian is built, block by block:
+            ``"auto"`` (reverse mode for a block with fewer residuals than parameters, forward
+            mode otherwise), ``"forward"`` or ``"reverse"``. Only ``"auto"`` applies to a
+            residual that is not blockwise, whose Jacobian is built by forward mode.
+        jacobian_batch_size: ``None`` builds every block or column in one :func:`jax.vmap`; an
+            int builds that many at a time, each chunk rematerialized, bounding the memory of
+            the build and of a reverse pass through it. Ignored by ``"lsmr"``.
         adjoint: How the fit is differentiated, as in optimistix:
             :class:`~opifex.core.solver.ImplicitAdjoint` (default) differentiates
             :math:`\theta^\star` via :func:`jax.lax.custom_root` on
@@ -151,6 +173,8 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
     linear_solver: LinearSolverKind = struct.field(pytree_node=False, default="qr")
     scaling: ScalingKind = struct.field(pytree_node=False, default="marquardt")
     lsmr_iterations: int = struct.field(pytree_node=False, default=32)
+    jacobian_mode: JacobianMode = struct.field(pytree_node=False, default="auto")
+    jacobian_batch_size: int | None = struct.field(pytree_node=False, default=None)
     adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint = struct.field(
         pytree_node=False, default_factory=ImplicitAdjoint
     )
@@ -171,12 +195,10 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
         if self.damping_up <= 1.0 or not 0.0 < self.damping_down < 1.0:
             msg = "damping_up must exceed 1.0 and damping_down must lie in (0, 1)"
             raise ValueError(msg)
-        if self.linear_solver not in ("qr", "cholesky", "lsmr"):
-            msg = f"linear_solver must be 'qr', 'cholesky', or 'lsmr', got {self.linear_solver!r}"
-            raise ValueError(msg)
         if self.scaling not in ("marquardt", "identity"):
             msg = f"scaling must be 'marquardt' or 'identity', got {self.scaling!r}"
             raise ValueError(msg)
+        validate_solver_options(self.linear_solver, self.jacobian_mode, self.jacobian_batch_size)
         if not isinstance(self.adjoint, (ImplicitAdjoint, RecursiveCheckpointAdjoint)):
             msg = (
                 "adjoint must be ImplicitAdjoint or RecursiveCheckpointAdjoint, "
@@ -196,22 +218,16 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
             traced ``status``, and ``stats={"num_iterations": ...}``.
         """
         self._validate_configuration()
+        _validate_blockwise_problem(problem, self.jacobian_mode)
         dtype = infer_inexact_dtype(problem.initial_params, problem.data, problem.weights)
         init_typed = cast_inexact_pytree(problem.initial_params, dtype)
         theta0, unravel_typed = ravel_pytree(init_typed)
-
-        def raw_eval(theta_vec: jax.Array) -> jax.Array:
-            """Evaluate unweighted flattened residual vector at ``theta_vec``."""
-            return _call_residual(
-                problem.residual_fn, unravel_typed(theta_vec), problem.data
-            ).astype(dtype)
-
-        num_obs = jax.eval_shape(raw_eval, theta0).shape[0]
-        sqrt_w = _prepare_sqrt_weights(problem.weights, num_obs, dtype)
-
-        def weighted_eval(theta_vec: jax.Array) -> jax.Array:
-            r"""Evaluate :math:`W^{1/2} r(\theta)` with zero-safe weight square root."""
-            return sqrt_w * raw_eval(theta_vec)
+        residual = (
+            _blockwise_residual(problem, unravel_typed, theta0, self)
+            if problem.blockwise
+            else _whole_residual(problem, unravel_typed, theta0, self)
+        )
+        raw_eval, sqrt_w, weighted_eval = residual.raw, residual.sqrt_w, residual.value
 
         def loss_fn(theta_vec: jax.Array) -> jax.Array:
             r"""Scalar weighted least-squares objective :math:`\frac{1}{2}\|W^{1/2}r\|_2^2`."""
@@ -224,7 +240,7 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
                 init_vec: jax.Array,
             ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
                 """Run the primal Levenberg-Marquardt loop for ``solve_custom_root_with_aux``."""
-                sol_vec, (st_i32, n_i32, damp) = _run_lm_loop(init_vec, weighted_eval, self)
+                sol_vec, (st_i32, n_i32, damp) = _run_lm_loop(init_vec, residual, self)
                 return sol_vec, st_i32, n_i32, damp
 
             theta_star, status, steps, final_damping = solve_custom_root_with_aux(
@@ -234,7 +250,7 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
                 self.adjoint.linear_solver,
             )
         else:
-            theta_star, (status, steps, final_damping) = _run_lm_loop(theta0, weighted_eval, self)
+            theta_star, (status, steps, final_damping) = _run_lm_loop(theta0, residual, self)
 
         final_raw_res = raw_eval(theta_star)
         final_res_w = sqrt_w * final_raw_res
@@ -280,15 +296,87 @@ def _call_residual(
     return jnp.asarray(call_unary_or_binary(residual_fn, params, data)).reshape(-1)
 
 
-def _linearize_dense(
-    weighted_eval: Callable[[jax.Array], jax.Array],
-    theta: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Evaluate weighted residual, Jacobian, and gradient in a single primal pass."""
-    res_w, lin = jax.linearize(weighted_eval, theta)
-    eye = jnp.eye(theta.shape[0], dtype=theta.dtype)
-    jac_w = jax.vmap(lin, out_axes=-1)(eye)
-    return res_w, jac_w, jac_w.T @ res_w
+class _WeightedResidual(NamedTuple):
+    r"""The weighted residual :math:`W^{1/2} r(\theta)` and how its Jacobian is built.
+
+    Attributes:
+        raw: Unweighted flattened residual :math:`r(\theta)`.
+        sqrt_w: Zero-safe square root of the observation weights, one per residual.
+        value: Weighted residual :math:`W^{1/2} r(\theta)`.
+        derivatives: ``theta -> (W^{1/2} r, W^{1/2} J)``, the residual and its Jacobian.
+    """
+
+    raw: Callable[[jax.Array], jax.Array]
+    sqrt_w: jax.Array
+    value: Callable[[jax.Array], jax.Array]
+    derivatives: Callable[[jax.Array], tuple[jax.Array, jax.Array]]
+
+
+def _whole_residual(
+    problem: NonlinearLeastSquaresProblem,
+    unravel: Callable[[jax.Array], Any],
+    theta0: jax.Array,
+    method: LevenbergMarquardt,
+) -> _WeightedResidual:
+    """A residual evaluated whole; J by forward mode over every basis vector, chunked or not."""
+    dtype = theta0.dtype
+
+    def raw(theta: jax.Array) -> jax.Array:
+        return _call_residual(problem.residual_fn, unravel(theta), problem.data).astype(dtype)
+
+    sqrt_w = _prepare_sqrt_weights(problem.weights, jax.eval_shape(raw, theta0).shape[0], dtype)
+
+    def value(theta: jax.Array) -> jax.Array:
+        return sqrt_w * raw(theta)
+
+    def derivatives(theta: jax.Array) -> tuple[jax.Array, jax.Array]:
+        res_w, lin = jax.linearize(value, theta)
+        jac_w = materialize_linear_map(
+            lin, theta.shape[0], dtype, batch_size=method.jacobian_batch_size
+        )
+        return res_w, jac_w
+
+    return _WeightedResidual(raw=raw, sqrt_w=sqrt_w, value=value, derivatives=derivatives)
+
+
+def _blockwise_residual(
+    problem: NonlinearLeastSquaresProblem,
+    unravel: Callable[[jax.Array], Any],
+    theta0: jax.Array,
+    method: LevenbergMarquardt,
+) -> _WeightedResidual:
+    """A residual made of one block per entry of ``data``; J one block at a time (jaxls)."""
+    dtype = theta0.dtype
+
+    def block_raw(theta: jax.Array, block: Any) -> jax.Array:
+        return jnp.asarray(problem.residual_fn(unravel(theta), block)).reshape(-1).astype(dtype)
+
+    def raw(theta: jax.Array) -> jax.Array:
+        return jax.vmap(block_raw, in_axes=(None, 0))(theta, problem.data).reshape(-1)
+
+    num_obs = jax.eval_shape(raw, theta0).shape[0]
+    sqrt_w = _prepare_sqrt_weights(problem.weights, num_obs, dtype)
+    num_blocks = jax.tree.leaves(problem.data)[0].shape[0]
+    sqrt_w_blocks = sqrt_w.reshape(num_blocks, num_obs // num_blocks)
+
+    def value(theta: jax.Array) -> jax.Array:
+        return sqrt_w * raw(theta)
+
+    def weighted_block(theta: jax.Array, block_and_weight: tuple[Any, jax.Array]) -> jax.Array:
+        block, block_sqrt_w = block_and_weight
+        return block_sqrt_w * block_raw(theta, block)
+
+    def derivatives(theta: jax.Array) -> tuple[jax.Array, jax.Array]:
+        jac_w = block_jacobian(
+            weighted_block,
+            theta,
+            (problem.data, sqrt_w_blocks),
+            mode=method.jacobian_mode,
+            batch_size=method.jacobian_batch_size,
+        )
+        return value(theta), jac_w.reshape(num_obs, theta.shape[0])
+
+    return _WeightedResidual(raw=raw, sqrt_w=sqrt_w, value=value, derivatives=derivatives)
 
 
 def _linearize_matrix_free(
@@ -304,14 +392,15 @@ def _linearize_matrix_free(
 
 
 def _eval_derivatives(
-    weighted_eval: Callable[[jax.Array], jax.Array],
+    residual: _WeightedResidual,
     theta: jax.Array,
     linear_solver: LinearSolverKind,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Dispatch derivative evaluation according to ``linear_solver``."""
+    """Weighted residual, Jacobian and gradient, by the build ``linear_solver`` needs."""
     if linear_solver == "lsmr":
-        return _linearize_matrix_free(weighted_eval, theta)
-    return _linearize_dense(weighted_eval, theta)
+        return _linearize_matrix_free(residual.value, theta)
+    res_w, jac_w = residual.derivatives(theta)
+    return res_w, jac_w, jac_w.T @ res_w
 
 
 def _solve_qr_step(
@@ -372,7 +461,7 @@ def _solve_lsmr_step(
 
 def _compute_trial_step(
     carry: _LMCarry,
-    weighted_eval: Callable[[jax.Array], jax.Array],
+    residual: _WeightedResidual,
     method: LevenbergMarquardt,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute trial parameter increment ``delta`` and linearized residual step ``J_w @ delta``."""
@@ -381,7 +470,7 @@ def _compute_trial_step(
     if method.linear_solver == "cholesky":
         return _solve_cholesky_step(carry.jac_w, carry.grad, carry.col_scale, carry.damping)
     return _solve_lsmr_step(
-        weighted_eval,
+        residual.value,
         carry.theta,
         carry.res_w,
         carry.damping,
@@ -439,7 +528,7 @@ def _classify_step_status(
 
 def _lm_active_step(
     carry: _LMCarry,
-    weighted_eval: Callable[[jax.Array], jax.Array],
+    residual: _WeightedResidual,
     method: LevenbergMarquardt,
 ) -> _LMCarry:
     """Execute one Madsen-Nielsen (2010, Algorithm 6.18) trust-ratio step on an active problem."""
@@ -454,14 +543,14 @@ def _lm_active_step(
     grad_inf = jnp.max(jnp.abs(carry.grad))
     pre_grad_ok = grad_inf <= method.gtol
 
-    delta, j_delta = _compute_trial_step(carry, weighted_eval, method)
+    delta, j_delta = _compute_trial_step(carry, residual, method)
     step_norm = optax.safe_norm(delta, 0.0)
     step_tol = method.xtol * (method.xtol + optax.safe_norm(carry.theta, 0.0))
     # Madsen & Nielsen (2010, Algorithm 6.18): parameter-step convergence check.
     xtol_converged = step_norm <= step_tol
 
     theta_cand = carry.theta + delta
-    res_cand = weighted_eval(theta_cand)
+    res_cand = residual.value(theta_cand)
     cost_cand = 0.5 * jnp.sum(res_cand * res_cand)
 
     # Factored quadratic model reduction and difference-of-squares objective reduction
@@ -486,7 +575,7 @@ def _lm_active_step(
 
     def accepted_derivs(th_c: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Re-linearize only when the trial step is accepted."""
-        _, j_c, g_c = _eval_derivatives(weighted_eval, th_c, method.linear_solver)
+        _, j_c, g_c = _eval_derivatives(residual, th_c, method.linear_solver)
         s_c = _update_column_scale(carry.col_scale, j_c, method.scaling, method.linear_solver)
         return j_c, g_c, s_c
 
@@ -569,12 +658,12 @@ def _initial_scale_and_damping(
 
 def _run_lm_loop(
     theta0: jax.Array,
-    weighted_eval: Callable[[jax.Array], jax.Array],
+    residual: _WeightedResidual,
     method: LevenbergMarquardt,
 ) -> tuple[jax.Array, tuple[jax.Array, jax.Array, jax.Array]]:
     """Run up to ``method.max_iterations`` trust-ratio steps with early termination."""
     dtype = theta0.dtype
-    res0, jac0, grad0 = _eval_derivatives(weighted_eval, theta0, method.linear_solver)
+    res0, jac0, grad0 = _eval_derivatives(residual, theta0, method.linear_solver)
     cost0 = 0.5 * jnp.sum(res0 * res0)
     col_scale0, damping0 = _initial_scale_and_damping(jac0, theta0, method)
 
@@ -599,7 +688,7 @@ def _run_lm_loop(
 
     final_carry = method.adjoint.while_loop(
         cond_fn,
-        lambda c: _lm_active_step(c, weighted_eval, method),
+        lambda c: _lm_active_step(c, residual, method),
         init_carry,
         max_steps=method.max_iterations,
     )
@@ -628,6 +717,38 @@ def _validate_positive_scalars(values: dict[str, float]) -> None:
             raise ValueError(msg)
 
 
+def validate_solver_options(linear_solver: str, mode: str, batch_size: int | None) -> None:
+    """Refuse an unknown ``linear_solver`` or ``jacobian_mode``, or a non-positive batch size.
+
+    Args:
+        linear_solver: ``"qr"``, ``"cholesky"`` or ``"lsmr"``.
+        mode: ``jacobian_mode``: ``"auto"``, ``"forward"`` or ``"reverse"``.
+        batch_size: ``jacobian_batch_size``: ``None`` or a positive int.
+
+    Raises:
+        ValueError: If any of the three is outside those values.
+    """
+    if linear_solver not in ("qr", "cholesky", "lsmr"):
+        msg = f"linear_solver must be 'qr', 'cholesky', or 'lsmr', got {linear_solver!r}"
+        raise ValueError(msg)
+    if mode not in ("auto", "forward", "reverse"):
+        msg = f"jacobian_mode must be 'auto', 'forward' or 'reverse', got {mode!r}"
+        raise ValueError(msg)
+    if batch_size is not None and (type(batch_size) is not int or batch_size < 1):
+        msg = f"jacobian_batch_size must be None or a positive int, got {batch_size!r}"
+        raise ValueError(msg)
+
+
+def _validate_blockwise_problem(problem: NonlinearLeastSquaresProblem, mode: str) -> None:
+    """Refuse a blockwise residual without data, and a Jacobian mode on a whole residual."""
+    if problem.blockwise and problem.data is None:
+        msg = "a blockwise residual needs data whose leading axis indexes the blocks"
+        raise ValueError(msg)
+    if not problem.blockwise and mode != "auto":
+        msg = f"jacobian_mode={mode!r} applies to a blockwise residual (blockwise=True)"
+        raise ValueError(msg)
+
+
 def _prepare_sqrt_weights(
     weights: jax.Array | None,
     num_obs: int,
@@ -648,6 +769,7 @@ def levenberg_marquardt(
     *,
     data: Any = None,
     weights: jax.Array | None = None,
+    blockwise: bool = False,
     method: LevenbergMarquardt = LevenbergMarquardt(),
 ) -> Solution:
     r"""Functional convenience wrapper solving a nonlinear least-squares problem.
@@ -658,6 +780,8 @@ def levenberg_marquardt(
         initial_params: Initial parameter guess :math:`\theta_0`.
         data: Optional observation data pytree passed to ``residual_fn``.
         weights: Optional non-negative observation weights.
+        blockwise: Whether ``residual_fn(params, block)`` is one block's residual, called for
+            each entry along ``data``'s leading axis (see :class:`NonlinearLeastSquaresProblem`).
         method: Configured :class:`LevenbergMarquardt` method instance.
 
     Returns:
@@ -669,6 +793,7 @@ def levenberg_marquardt(
             initial_params=initial_params,
             data=data,
             weights=weights,
+            blockwise=blockwise,
         ),
         method,
     )
