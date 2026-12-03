@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rematerialized (`substrax.jacobians`). Forward mode over every basis vector of a residual
   that nests a model's derivatives carries every point's inner values in each of its passes.
   `validate_solver_options` checks `linear_solver` and the two options.
+- `dense_tangent_solve` takes `batch_size`, building its operator that many columns at a time,
+  each chunk rematerialized; bind it for an adjoint with
+  `functools.partial(dense_tangent_solve, batch_size=...)`.
 
 ### Fixed
 
