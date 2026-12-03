@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.15] - 2026-12-03
+
 ### Added
 
 - `GroupedConformalizedQuantileRegressor` and `GroupedCQRState` in `opifex.uncertainty.conformal` for Mondrian (group-conditional) Conformalized Quantile Regression (Romano, Patterson & Candès 2019; Vovk et al. 2005), returning `(-inf, +inf)` intervals for underfilled calibration groups (`< minimum_calibration_size`) and unseen test groups.
