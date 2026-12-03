@@ -26,9 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public `kernel_diagonal` helper in `opifex.uncertainty.gp` for `O(m)` marginal prior variance evaluation across `ExactGP`, `SVGP`, `LaplaceGP`, `StochasticSVGP`, `LinearMultiFidelityGP`, and `NonLinearMultiFidelityGP` (replacing `output_scale**2` prior variance assumptions on composite or multi-output kernels).
 - Optional discrete candidate-grid parameter `x_grid` `(g, d)` on `mumbo_acquisition` in `opifex.uncertainty.multi_fidelity` for target-level Gumbel max-value estimation on discrete candidate domains, preserving `float32` candidate dtypes when `jax_enable_x64` is enabled.
 - `LevenbergMarquardt` builds the Jacobian one block at a time for a residual declared
-  `blockwise=True` on `NonlinearLeastSquaresProblem` (and `levenberg_marquardt`): one residual
-  block per entry of `data`'s leading axis, differentiated by reverse mode when a block has
-  fewer residuals than parameters, as jaxls builds per-cost Jacobians. `jacobian_mode`
+  `blockwise=True` on `NonlinearLeastSquaresProblem` (and `levenberg_marquardt`): `residual_fn`
+  is a tuple of block functions and `data` a tuple of their data, one group per kind of block
+  (interior and boundary points, for instance), one block per entry of a group's leading axis.
+  Each group is batched on its own and the residuals are concatenated in order, as jaxls
+  groups its costs, so no block evaluates another kind's residual; a block is differentiated
+  by reverse mode when it has fewer residuals than parameters. `jacobian_mode`
   (`"auto"`, `"forward"`, `"reverse"`) chooses the mode, and `jacobian_batch_size` builds
   that many blocks, or columns of a residual that is not blockwise, at a time, each chunk
   rematerialized (`substrax.jacobians`). Forward mode over every basis vector of a residual
