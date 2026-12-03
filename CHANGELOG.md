@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dense_tangent_solve` takes `batch_size`, building its operator that many columns at a time,
   each chunk rematerialized; bind it for an adjoint with
   `functools.partial(dense_tangent_solve, batch_size=...)`.
+- `GaussNewtonConfig` carries `linear_solver`, `jacobian_mode` and `jacobian_batch_size`, which
+  `create_gauss_newton_solver` and `create_levenberg_marquardt_solver` pass to
+  `LevenbergMarquardt`; the matrix-free `"lsmr"` subproblem solver was unreachable from them.
 
 ### Fixed
 

@@ -15,10 +15,12 @@ References:
     - Hybrid switching: Section 7.4 of the survey
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from enum import Enum
+
+from substrax.jacobians import JacobianMode
+
+from opifex.solvers.nonlinear_least_squares import LinearSolverKind, validate_solver_options
 
 
 class SecondOrderMethod(Enum):
@@ -121,6 +123,12 @@ class GaussNewtonConfig:
         max_iterations: Maximum solver iterations
         rtol: Relative tolerance for convergence
         atol: Absolute tolerance for convergence
+        linear_solver: Damped subproblem solver: ``"qr"`` (default), ``"cholesky"`` or the
+            matrix-free ``"lsmr"``, which never builds the Jacobian
+        jacobian_mode: Block Jacobian mode for a ``blockwise`` residual: ``"auto"``,
+            ``"forward"`` or ``"reverse"``
+        jacobian_batch_size: ``None``, or how many blocks or columns of the Jacobian are
+            built at a time, bounding the build's memory
 
     References:
         - Madsen & Nielsen (2010): Introduction to Optimization and Data Fitting
@@ -135,9 +143,13 @@ class GaussNewtonConfig:
     max_iterations: int = 100
     rtol: float = 1e-6
     atol: float = 1e-6
+    linear_solver: LinearSolverKind = "qr"
+    jacobian_mode: JacobianMode = "auto"
+    jacobian_batch_size: int | None = None
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
+        validate_solver_options(self.linear_solver, self.jacobian_mode, self.jacobian_batch_size)
         if self.damping_increase_factor <= 1:
             raise ValueError("increase_factor must be > 1")
         if self.damping_decrease_factor >= 1:

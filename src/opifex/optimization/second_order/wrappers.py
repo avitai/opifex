@@ -417,7 +417,10 @@ def _build_nls_solver(
         initial_damping=max(initial_damping_fn(cfg), 1e-12),
         damping_up=max(cfg.damping_increase_factor, 1.0 + 1e-6),
         damping_down=min(max(cfg.damping_decrease_factor, 1e-6), 1.0 - 1e-6),
+        linear_solver=cfg.linear_solver,
         scaling=scaling,
+        jacobian_mode=cfg.jacobian_mode,
+        jacobian_batch_size=cfg.jacobian_batch_size,
         adjoint=ImplicitAdjoint() if adjoint is None else adjoint,
     )
 
