@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OptimizationProblem`, `BFGSSolver` (Nocedal & Wright 2006 Algorithm 6.1, with the inverse-Hessian update (6.17) evaluated in O(n^2) per iteration, zoom line search and scale-aware Cauchy stopping), and `bfgs_minimise` in `opifex.optimization.second_order` and `opifex.optimization.l2o`.
 - Public `kernel_diagonal` helper in `opifex.uncertainty.gp` for `O(m)` marginal prior variance evaluation across `ExactGP`, `SVGP`, `LaplaceGP`, `StochasticSVGP`, `LinearMultiFidelityGP`, and `NonLinearMultiFidelityGP` (replacing `output_scale**2` prior variance assumptions on composite or multi-output kernels).
 - Optional discrete candidate-grid parameter `x_grid` `(g, d)` on `mumbo_acquisition` in `opifex.uncertainty.multi_fidelity` for target-level Gumbel max-value estimation on discrete candidate domains, preserving `float32` candidate dtypes when `jax_enable_x64` is enabled.
+- `LevenbergMarquardt` builds the Jacobian one block at a time for a residual declared
+  `blockwise=True` on `NonlinearLeastSquaresProblem` (and `levenberg_marquardt`): one residual
+  block per entry of `data`'s leading axis, differentiated by reverse mode when a block has
+  fewer residuals than parameters, as jaxls builds per-cost Jacobians. `jacobian_mode`
+  (`"auto"`, `"forward"`, `"reverse"`) chooses the mode, and `jacobian_batch_size` builds
+  that many blocks, or columns of a residual that is not blockwise, at a time, each chunk
+  rematerialized (`substrax.jacobians`). Forward mode over every basis vector of a residual
+  that nests a model's derivatives carries every point's inner values in each of its passes.
+  `validate_solver_options` checks `linear_solver` and the two options.
 
 ### Fixed
 

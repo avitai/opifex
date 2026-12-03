@@ -27,6 +27,7 @@ import pytest
 from calibrax.profiling import FlopsCounter, time_calls
 from flax import nnx
 from jax.test_util import check_grads
+from substrax.jacobians import JacobianMode
 from substrax.testing.compiles import expect_compiles
 from substrax.testing.gradients import check_input_gradients, check_parameter_gradients
 from tests.core.solver._import_isolation import assert_allowed_imports
@@ -37,6 +38,7 @@ from tests.fields.staggered_support import (
     TAYLOR_RATE_FLOOR,
     taylor_remainder_rates,
 )
+from tests.jaxpr_intermediates import intermediate_shapes
 from tests.unrolled_differentiation_support import unrolled_fd_defect_check
 
 import opifex.solvers.nonlinear_least_squares as nls_mod
@@ -49,6 +51,7 @@ from opifex.core.solver import (
     is_successful,
     Problem,
     RecursiveCheckpointAdjoint,
+    Solution,
     solve,
     Status,
 )
@@ -106,7 +109,8 @@ _LAPACK_C = 30
 
 
 def test_nls_import_isolation_and_capability_contracts() -> None:
-    """Module imports only declared JAX/Flax/Optax/Opifex foundations and registers capabilities."""
+    """Module imports only declared JAX/Flax/Optax/substrax/Opifex foundations and registers
+    capabilities. substrax builds its Jacobians, as it runs the adjoints' loops."""
     source = Path(nls_mod.__file__).read_text(encoding="utf-8")
     allowed_roots = {
         "__future__",
@@ -115,6 +119,7 @@ def test_nls_import_isolation_and_capability_contracts() -> None:
         "jax",
         "opifex",
         "optax",
+        "substrax",
         "typing",
     }
     assert_allowed_imports(nls_mod, allowed_roots)
@@ -141,6 +146,8 @@ def test_nls_import_isolation_and_capability_contracts() -> None:
         ({"damping_down": 1.0}, "damping_down"),
         ({"linear_solver": "svd"}, "linear_solver"),
         ({"scaling": "none"}, "scaling"),
+        ({"jacobian_mode": "sideways"}, "jacobian_mode"),
+        ({"jacobian_batch_size": 0}, "jacobian_batch_size"),
     ],
 )
 def test_invalid_configuration_rejected_eagerly(kwargs: dict[str, object], pattern: str) -> None:
@@ -154,13 +161,57 @@ def test_invalid_configuration_rejected_eagerly(kwargs: dict[str, object], patte
         solve(prob, method)
 
 
+class _Build(typing.NamedTuple):
+    """How the solver builds J: per point (``blockwise``) or over the whole residual."""
+
+    blockwise: bool
+    mode: JacobianMode = "auto"
+    batch_size: int | None = None
+
+
+_BUILDS = {
+    "whole": _Build(blockwise=False),
+    "whole-chunked": _Build(blockwise=False, batch_size=2),
+    "blockwise": _Build(blockwise=True),
+    "blockwise-forward-chunked": _Build(blockwise=True, mode="forward", batch_size=4),
+    "blockwise-reverse-chunked": _Build(blockwise=True, mode="reverse", batch_size=4),
+}
+
+
+def _fit_linear(
+    design: jax.Array,
+    y_obs: jax.Array,
+    weights: jax.Array | None,
+    method: LevenbergMarquardt,
+    build: _Build,
+) -> Solution:
+    """Fit ``design @ theta = y`` with J built as ``build`` says: whole or one row per block."""
+    method = method.replace(jacobian_mode=build.mode, jacobian_batch_size=build.batch_size)
+    theta0 = jnp.zeros((design.shape[1],), dtype=design.dtype)
+    if build.blockwise:
+        return levenberg_marquardt(
+            lambda th, row_y: jnp.atleast_1d(row_y[0] @ th - row_y[1]),
+            theta0,
+            data=(design, y_obs),
+            weights=weights,
+            blockwise=True,
+            method=method,
+        )
+    return levenberg_marquardt(
+        lambda th, y_t: design @ th - y_t, theta0, data=y_obs, weights=weights, method=method
+    )
+
+
+@pytest.mark.parametrize("build", list(_BUILDS.values()), ids=list(_BUILDS))
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("linear_solver", ["qr", "cholesky", "lsmr"])
 def test_exact_weighted_linear_least_squares_values_and_jacobians(
     dtype: jnp.dtype,
     linear_solver: LinearSolverKind,
+    build: _Build,
 ) -> None:
-    """Linear WLS matches closed-form normal equations for both values and d(theta*)/dy."""
+    """Linear WLS matches closed-form normal equations for both values and d(theta*)/dy,
+    whichever way J is built."""
     enable_x64 = dtype == jnp.float64
     with jax.enable_x64(enable_x64):
         design = jnp.asarray(
@@ -176,8 +227,6 @@ def test_exact_weighted_linear_least_squares_values_and_jacobians(
         )
         weights = jnp.asarray([1.0, 2.0, 0.5, 1.5, 3.0, 1.2], dtype=dtype)
         y_obs = jnp.asarray([2.1, 1.3, 0.9, 1.2, 2.4, 4.1], dtype=dtype)
-        theta0 = jnp.zeros((3,), dtype=dtype)
-
         xtw = design.T * weights[None, :]
         xtwx = xtw @ design
         u_work = 0.5 * float(jnp.finfo(dtype).eps)
@@ -193,22 +242,9 @@ def test_exact_weighted_linear_least_squares_values_and_jacobians(
         )
 
         def fit_params(y_in: jax.Array) -> jax.Array:
-            sol = levenberg_marquardt(
-                lambda th, y_t: design @ th - y_t,
-                theta0,
-                data=y_in,
-                weights=weights,
-                method=method,
-            )
-            return sol.fields["params"]
+            return _fit_linear(design, y_in, weights, method, build).fields["params"]
 
-        sol_primal = levenberg_marquardt(
-            lambda th, y_t: design @ th - y_t,
-            theta0,
-            data=y_obs,
-            weights=weights,
-            method=method,
-        )
+        sol_primal = _fit_linear(design, y_obs, weights, method, build)
         assert bool(sol_primal.is_converged)
         assert int(sol_primal.stats["num_iterations"]) >= 1
         theta_hat = sol_primal.fields["params"]
@@ -972,3 +1008,161 @@ def test_an_ode_adjoint_is_refused() -> None:
             data=jnp.ones(2),
             method=LevenbergMarquardt(adjoint=ForwardMode()),  # pyright: ignore[reportArgumentType]
         )
+
+
+_LINEAR_DESIGN = (
+    (1.0, -0.8, 0.64),
+    (1.0, -0.4, 0.16),
+    (1.0, 0.0, 0.0),
+    (1.0, 0.3, 0.09),
+    (1.0, 0.7, 0.49),
+    (1.0, 1.1, 1.21),
+)
+_LINEAR_Y = (2.1, 1.3, 0.9, 1.2, 2.4, 4.1)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [_BUILDS["whole-chunked"], _BUILDS["blockwise-reverse-chunked"]],
+    ids=["whole-chunked", "blockwise-reverse-chunked"],
+)
+@pytest.mark.parametrize(
+    "adjoint", [ImplicitAdjoint(), RecursiveCheckpointAdjoint()], ids=["implicit", "checkpointed"]
+)
+def test_every_build_differentiates_under_each_adjoint_jit_and_vmap(
+    build: _Build, adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint
+) -> None:
+    """d(theta*)/dy of a linear fit equals the closed form under each adjoint, in each mode it
+    supports, compiled and batched over problems, whichever way J is built (LAPACK dget04)."""
+    with jax.enable_x64(True):
+        design = jnp.asarray(_LINEAR_DESIGN, dtype=jnp.float64)
+        y_obs = jnp.asarray(_LINEAR_Y, dtype=jnp.float64)
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        method = LevenbergMarquardt(
+            max_iterations=50, gtol=u_64, xtol=u_64, ftol=u_64, adjoint=adjoint
+        )
+
+        def fit_params(y_in: jax.Array) -> jax.Array:
+            return _fit_linear(design, y_in, None, method, build).fields["params"]
+
+        exact_jac = np.linalg.pinv(np.asarray(design))
+        cond_1 = float(np.linalg.cond(np.asarray(design.T @ design), 1))
+
+        def dget04(jacobian: jax.Array) -> float:
+            error = np.linalg.norm(np.ravel(np.asarray(jacobian)) - np.ravel(exact_jac), 1)
+            return float(error) / (cond_1 * float(np.linalg.norm(np.ravel(exact_jac), 1)) * u_64)
+
+        jacobians = [jax.jacrev(fit_params)(y_obs), jax.jit(jax.jacrev(fit_params))(y_obs)]
+        if not isinstance(adjoint, RecursiveCheckpointAdjoint):  # reverse mode only
+            jacobians.append(jax.jacfwd(fit_params)(y_obs))
+        for jacobian in jacobians:
+            assert dget04(jacobian) < _LAPACK_C
+
+        y_batch = jnp.stack([y_obs, 2.0 * y_obs, y_obs - 1.0])
+        batched = jax.vmap(fit_params)(y_batch)
+        exact_batch = np.asarray(y_batch) @ exact_jac.T
+        for got, want in zip(np.asarray(batched), exact_batch, strict=True):
+            error = np.linalg.norm(got - want, 1)
+            assert error / (cond_1 * np.linalg.norm(want, 1) * u_64) < _LAPACK_C
+
+
+def test_a_blockwise_fit_trains_an_nnx_module_under_nnx_jit() -> None:
+    """An nnx.Module shifting the observations trains through a blockwise, chunked fit, and its
+    gradient equals the closed form 2 theta*^T P 1 with P = pinv(design) (LAPACK dget04)."""
+
+    class _Shift(nnx.Module):
+        def __init__(self) -> None:
+            self.shift = nnx.Param(jnp.asarray(0.25, dtype=jnp.float64))
+
+        def __call__(self, y: jax.Array) -> jax.Array:
+            return y + self.shift[...]
+
+    with jax.enable_x64(True):
+        design = jnp.asarray(_LINEAR_DESIGN, dtype=jnp.float64)
+        y_obs = jnp.asarray(_LINEAR_Y, dtype=jnp.float64)
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        method = LevenbergMarquardt(max_iterations=50, gtol=u_64, xtol=u_64, ftol=u_64)
+        build = _BUILDS["blockwise-reverse-chunked"]
+        model = _Shift()
+
+        @nnx.jit
+        def loss_and_grad(module: _Shift) -> tuple[jax.Array, typing.Any]:
+            def loss(m: _Shift) -> jax.Array:
+                theta = _fit_linear(design, m(y_obs), None, method, build).fields["params"]
+                return jnp.sum(theta**2)
+
+            return nnx.value_and_grad(loss)(module)
+
+        _, grads = loss_and_grad(model)
+        pinv = np.linalg.pinv(np.asarray(design))
+        theta_exact = pinv @ (np.asarray(y_obs) + 0.25)
+        grad_exact = 2.0 * theta_exact @ pinv @ np.ones(design.shape[0])
+        cond_1 = float(np.linalg.cond(np.asarray(design.T @ design), 1))
+        error = abs(float(grads["shift"][...]) - grad_exact)
+        assert error / (cond_1 * abs(grad_exact) * u_64) < _LAPACK_C
+
+
+def test_jacobian_options_are_refused_where_they_do_not_apply() -> None:
+    """A Jacobian mode needs a blockwise residual, and a blockwise residual needs data."""
+    whole = NonlinearLeastSquaresProblem(
+        residual_fn=lambda th, y: th - y, initial_params=jnp.zeros(2), data=jnp.ones(2)
+    )
+    with pytest.raises(ValueError, match="blockwise"):
+        solve(whole, LevenbergMarquardt(jacobian_mode="reverse"))
+    no_data = NonlinearLeastSquaresProblem(
+        residual_fn=lambda th: th - 1.0, initial_params=jnp.zeros(2), blockwise=True
+    )
+    with pytest.raises(ValueError, match="data"):
+        solve(no_data, LevenbergMarquardt())
+
+
+_WIDTH = 64  # inner width of the network residual, larger than any J row count below
+
+
+def _network_point(theta: jax.Array, x: jax.Array) -> jax.Array:
+    """One point's residual: the second derivative of a width-``_WIDTH`` network, minus 1."""
+    slopes = jnp.linspace(-1.0, 1.0, _WIDTH, dtype=theta.dtype)
+
+    def u(z: jax.Array) -> jax.Array:
+        return jnp.sum(jnp.tanh(slopes * z + theta[0]) * jnp.mean(theta[1:]))
+
+    return jnp.atleast_1d(jax.grad(jax.grad(u))(x[0]) - 1.0)
+
+
+def _largest_value_in_a_solve(n_params: int, build: _Build) -> int:
+    """Element count of the largest value in one traced LM solve of the network residual."""
+    points = jnp.linspace(0.0, 1.0, 512, dtype=jnp.float32)[:, None]
+    method = LevenbergMarquardt(
+        max_iterations=3,
+        adjoint=RecursiveCheckpointAdjoint(),
+        jacobian_mode=build.mode,
+        jacobian_batch_size=build.batch_size,
+    )
+
+    def run(theta0: jax.Array) -> jax.Array:
+        if build.blockwise:
+            sol = levenberg_marquardt(
+                _network_point, theta0, data=points, blockwise=True, method=method
+            )
+        else:
+            sol = levenberg_marquardt(
+                lambda th, xs: jax.vmap(_network_point, in_axes=(None, 0))(th, xs).reshape(-1),
+                theta0,
+                data=points,
+                method=method,
+            )
+        return sol.fields["params"]
+
+    theta0 = jnp.linspace(0.1, 0.9, n_params, dtype=jnp.float32)
+    shapes = intermediate_shapes(jax.make_jaxpr(run)(theta0))
+    return max(int(np.prod(shape)) for _, shape in shapes)
+
+
+def test_a_blockwise_chunked_build_does_not_grow_with_the_parameter_count() -> None:
+    """Built per point and chunked, the solve's largest value is set by the points and the inner
+    width, not by n: J (512 x n) stays below the residual's own 512 x _WIDTH values here. Forward
+    mode over every basis vector of the whole residual holds n x 512 x _WIDTH (the control)."""
+    blockwise = _BUILDS["blockwise-reverse-chunked"]
+    assert _largest_value_in_a_solve(4, blockwise) == _largest_value_in_a_solve(8, blockwise)
+    whole = _BUILDS["whole"]
+    assert _largest_value_in_a_solve(8, whole) > _largest_value_in_a_solve(4, whole)
