@@ -48,6 +48,7 @@ from opifex.uncertainty.inference_backends._pathfinder_algorithm import (
     pathfinder_approximate,
     pathfinder_sample,
 )
+from tests.jaxpr_intermediates import intermediate_shapes
 
 
 _EPS32 = float(np.finfo(np.float32).eps)
@@ -402,24 +403,11 @@ def test_pathfinder_draws_move_towards_the_mode_when_lbfgs_stops_early(seed: int
 
 def _square_intermediates(jaxpr: object, dim: int) -> list[str]:
     """Intermediates with two or more axes of length ``dim`` or more, in a jaxpr and sub-jaxprs."""
-    found: list[str] = []
-
-    def walk(inner: object) -> None:
-        for equation in getattr(inner, "eqns", ()):
-            for variable in equation.outvars:
-                shape = getattr(variable.aval, "shape", ())
-                if sum(1 for size in shape if size >= dim) >= 2:
-                    found.append(f"{equation.primitive}{tuple(shape)}")
-            for parameter in equation.params.values():
-                items = parameter if isinstance(parameter, (tuple, list)) else (parameter,)
-                for item in items:
-                    if hasattr(item, "jaxpr"):
-                        walk(item.jaxpr)
-                    elif hasattr(item, "eqns"):
-                        walk(item)
-
-    walk(jaxpr)
-    return found
+    return [
+        f"{primitive}{shape}"
+        for primitive, shape in intermediate_shapes(jaxpr)
+        if sum(1 for size in shape if size >= dim) >= 2
+    ]
 
 
 def test_pathfinder_primitives_do_not_materialise_dimension_squared_intermediates() -> None:
