@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 from calibrax.metrics.functional import poincare_distance
 from jaxtyping import Float  # noqa: TC002
+from substrax.math import safe_norm
 
 from opifex.geometry.manifolds.base import (  # noqa: TC001
     ConnectionForm,
@@ -56,13 +57,12 @@ class HyperbolicManifold:
         return self.dimension
 
     def _validate_point(self, point: ManifoldPoint) -> ManifoldPoint:
-        """Validate and project point into Poincaré disk."""
-        # Ensure point is inside unit disk
-        norm = jnp.linalg.norm(point, axis=-1, keepdims=True)
-        # Project points outside disk to boundary (with small epsilon)
+        """Validate and project point into Poincaré disk with finite gradients at 0."""
+        norm = safe_norm(point, axis=-1, keepdims=True)
         max_norm = 1.0 - 1e-6
-        # Use jnp.where and ensure we return a jax.Array
-        return jnp.asarray(jnp.where(norm >= 1.0, max_norm * point / norm, point))
+        outside = norm >= 1.0
+        safe_denom = jnp.where(outside, norm, jnp.ones_like(norm))
+        return jnp.asarray(jnp.where(outside, max_norm * point / safe_denom, point))
 
     def _gyroaddition(self, u: ManifoldPoint, v: ManifoldPoint) -> ManifoldPoint:
         """Gyrovector addition in Poincaré disk model.
@@ -86,6 +86,9 @@ class HyperbolicManifold:
     def exp_map(self, base: ManifoldPoint, tangent: TangentVector) -> ManifoldPoint:
         """Exponential map: tangent space → hyperbolic space via geodesics.
 
+        Uses a polynomial series for ``tanh(r) / r`` near zero so first- and
+        second-order autodiff remain exact and finite at ``tangent = 0``.
+
         Args:
             base: Base point in Poincaré disk
             tangent: Tangent vector at base point
@@ -95,32 +98,24 @@ class HyperbolicManifold:
         """
         base = self._validate_point(base)
 
-        # Lambda factor for gyrovector operations
         base_norm_sq = jnp.sum(base * base, axis=-1, keepdims=True)
         lambda_base = 2.0 / (1.0 - base_norm_sq)
-
-        # Scaled tangent vector
         scaled_tangent = tangent / lambda_base
 
-        # Tangent vector norm
-        tangent_norm = jnp.linalg.norm(scaled_tangent, axis=-1, keepdims=True)
+        r_sq = jnp.sum(scaled_tangent * scaled_tangent, axis=-1, keepdims=True) / (self.radius**2)
+        small = r_sq < 1e-4
+        r_safe = jnp.sqrt(jnp.where(small, jnp.ones_like(r_sq), r_sq))
+        taylor = 1.0 - r_sq / 3.0 + (2.0 / 15.0) * (r_sq * r_sq) - (17.0 / 315.0) * (r_sq**3)
+        factor = jnp.where(small, taylor, jnp.tanh(r_safe) / r_safe)
 
-        # Handle zero tangent vector
-        safe_norm = jnp.where(tangent_norm > 1e-8, tangent_norm, 1.0)
-        unit_tangent = scaled_tangent / jnp.asarray(safe_norm)
-
-        # Hyperbolic distance factor
-        tanh_factor = jnp.tanh(tangent_norm / self.radius)
-        scaled_unit = tanh_factor * unit_tangent
-
-        # Gyroaddition of base point with scaled tangent
-        result = self._gyroaddition(base, scaled_unit)
-
-        # Handle zero tangent case
-        return jnp.where(tangent_norm > 1e-8, result, base)
+        scaled_unit = (factor / self.radius) * scaled_tangent
+        return self._gyroaddition(base, scaled_unit)
 
     def log_map(self, base: ManifoldPoint, point: ManifoldPoint) -> TangentVector:
         """Logarithmic map: hyperbolic space → tangent space.
+
+        Uses a polynomial series for ``arctanh(d) / d`` near zero so first- and
+        second-order autodiff remain exact and finite at ``point == base``.
 
         Args:
             base: Base point for tangent space
@@ -132,30 +127,17 @@ class HyperbolicManifold:
         base = self._validate_point(base)
         point = self._validate_point(point)
 
-        # Gyrosubtraction: -base ⊕ point
-        neg_base = -base
-        diff = self._gyroaddition(neg_base, point)
-
-        # Lambda factor at base
+        diff = self._gyroaddition(-base, point)
         base_norm_sq = jnp.sum(base * base, axis=-1, keepdims=True)
         lambda_base = 2.0 / (1.0 - base_norm_sq)
 
-        # Hyperbolic distance and direction
-        diff_norm = jnp.linalg.norm(diff, axis=-1, keepdims=True)
+        d_sq = jnp.sum(diff * diff, axis=-1, keepdims=True)
+        small = d_sq < 1e-4
+        d_safe = jnp.clip(jnp.sqrt(jnp.where(small, jnp.ones_like(d_sq), d_sq)), 0.0, 1.0 - 1e-6)
+        taylor = 1.0 + d_sq / 3.0 + (d_sq * d_sq) / 5.0 + (d_sq**3) / 7.0
+        factor = jnp.where(small, taylor, jnp.arctanh(d_safe) / d_safe)
 
-        # Handle same point case
-        safe_norm = jnp.where(diff_norm > 1e-8, diff_norm, 1.0)
-        unit_diff = diff / jnp.asarray(safe_norm)
-
-        # Inverse hyperbolic tangent for distance
-        clamped_norm = jnp.clip(diff_norm, 0.0, 1.0 - 1e-6)
-        artanh_factor = jnp.arctanh(clamped_norm)
-
-        # Scale by lambda factor and radius
-        result = lambda_base * self.radius * artanh_factor * unit_diff
-
-        # Handle same point case
-        return jnp.where(diff_norm > 1e-8, result, jnp.zeros_like(point))
+        return lambda_base * self.radius * factor * diff
 
     def geodesic_distance(
         self, point1: ManifoldPoint, point2: ManifoldPoint
@@ -280,9 +262,9 @@ class HyperbolicManifold:
         # Sample uniformly on S^{d-1}
         full_shape = (n, self.dimension)
         gaussian = jax.random.normal(key, full_shape)
-        norm = jnp.linalg.norm(gaussian, axis=-1, keepdims=True)
+        norm = safe_norm(gaussian, axis=-1, keepdims=True)
         # Project to unit sphere
-        return gaussian / norm
+        return gaussian / jnp.where(norm > 0.0, norm, jnp.ones_like(norm))
 
     def boundary_sdf(self, points: ManifoldPoint) -> Float[jax.Array, ...]:
         """Compute SDF to the boundary (unit sphere).
@@ -290,7 +272,7 @@ class HyperbolicManifold:
         Returns Euclidean signed distance: ||x|| - 1
         Negative inside the disk, positive outside.
         """
-        norm = jnp.linalg.norm(points, axis=-1)
+        norm = safe_norm(points, axis=-1)
         return norm - 1.0
 
     def christoffel_symbols(self, point: ManifoldPoint) -> ConnectionForm:

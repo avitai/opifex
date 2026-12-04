@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `principal_axis_rotations` in `opifex.geometry.algebra` (and `opifex.geometry`) for computing the four proper SO(3) Klein V4 principal-axis alignment frames from weighted or unweighted 3D coordinates.
+- `SE3Group.from_quaternion_translation` and `SE3Group.act_on_vector`, plus batched point-cloud support across `SO3Group` and `SE3Group` operations.
+- `dihedral_angle` in `opifex.geometry.csg.molecular` (and `opifex.geometry`) implementing the right-handed IUPAC Blondel-Karplus formulation backed by `substrax.math.safe_norm` and `substrax.math.safe_atan2`.
+
+### Fixed
+
+- `SO3Group.random_element` now uses the Mezzadri (2007) QR diagonal sign-normalization procedure to draw Haar-uniform rotations on SO(3).
+- `SO3Group.quaternion_to_matrix`, `SO3Group.exp_map`, `SO3Group.log_map`, and `SO3Group.matrix_to_axis_angle` now use `substrax.math` and small-angle Taylor series / symmetric pi-axis extraction for exact differentials and finite first- and second-order autodiff at `q = 0`, `tangent = 0`, `R = I`, and `theta = pi`.
+- `MolecularGeometry.compute_distances`, `PeriodicCell.periodic_distance`, and `PeriodicCell.minimum_image_distance` now use `substrax.math.safe_norm` for finite diagonal and zero-displacement gradients.
+- `HyperbolicManifold` (`_validate_point`, `exp_map`, `log_map`, `boundary_sdf`) and `SphericalManifold` (`_validate_point`, `exp_map`, `log_map`, `geodesic_distance`) now use `substrax.math`, polynomial series near zero, and Kahan's chord-atan2 central angle so first- and second-order autodiff remain finite at the origin, identical points, antipodal points, and zero tangent vectors.
+- `SphericalManifold.exp_map` now scales the sine term by `self.radius` (via `(sin(theta) / theta) * tangent`), keeping outputs strictly on spheres of arbitrary radius.
+
+### Changed
+
+- Updated Avitai sibling pins to `substrax>=0.1.44,<0.1.45`, `calibrax[publication]>=0.1.29,<0.1.30`, and `avitai-artifex>=0.1.18,<0.1.19`.
+- Aligned `opifex.uncertainty.inference_backends.blackjax` and uncertainty distribution adapter tests/docs with `avitai-artifex 0.1.18` keyword-key BlackJAX samplers (`hmc_sampling`, `nuts_sampling`, `mala_sampling`) and Tree-Mode RNG-free distributions.
+
 ## [0.2.15] - 2026-12-03
 
 ### Added

@@ -4,10 +4,42 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from substrax.math import safe_atan2, safe_norm
 
 from opifex.geometry.csg.operations import difference
 from opifex.geometry.csg.primitives import Circle
 from opifex.geometry.csg.types import Point3D, Points3D, Shape2D  # noqa: TC001
+
+
+def dihedral_angle(
+    p1: jax.Array,
+    p2: jax.Array,
+    p3: jax.Array,
+    p4: jax.Array,
+) -> jax.Array:
+    """Compute right-handed IUPAC dihedral angle(s) between four 3D points.
+
+    Uses the Blondel-Karplus formulation backed by ``substrax.math.safe_norm``
+    and ``substrax.math.safe_atan2`` so both values and gradients stay finite
+    at collinear or degenerate configurations without epsilon bias.
+
+    Args:
+        p1: First point coordinates ``(..., 3)``.
+        p2: Second point coordinates ``(..., 3)``.
+        p3: Third point coordinates ``(..., 3)``.
+        p4: Fourth point coordinates ``(..., 3)``.
+
+    Returns:
+        Dihedral angle(s) in radians on ``[-pi, pi]`` with shape ``(...,)``.
+    """
+    b1 = jnp.asarray(p2) - jnp.asarray(p1)
+    b2 = jnp.asarray(p3) - jnp.asarray(p2)
+    b3 = jnp.asarray(p4) - jnp.asarray(p3)
+    n1 = jnp.cross(b1, b2)
+    n2 = jnp.cross(b2, b3)
+    y = safe_norm(b2, axis=-1) * jnp.sum(b1 * n2, axis=-1)
+    x = jnp.sum(n1 * n2, axis=-1)
+    return safe_atan2(y, x)
 
 
 # 3D Molecular Geometry Support (preserving exact API)
@@ -34,10 +66,9 @@ class MolecularGeometry:
         self.n_atoms = len(atomic_symbols)
 
     def compute_distances(self) -> jax.Array:
-        """Compute all pairwise interatomic distances."""
-        # Compute pairwise distance matrix
+        """Compute all pairwise interatomic distances with finite diagonal gradients."""
         diff = self.positions[:, None, :] - self.positions[None, :, :]
-        return jnp.linalg.norm(diff, axis=2)
+        return safe_norm(diff, axis=2)
 
     def project_to_2d(self, plane: str = "xy") -> jax.Array:
         """Project 3D coordinates to 2D plane."""
@@ -191,7 +222,7 @@ class PeriodicCell:
 
         # Convert back to Cartesian and compute distance
         diff_cart = jnp.dot(diff_frac, self.lattice_vectors)
-        return jnp.linalg.norm(diff_cart)
+        return safe_norm(diff_cart, axis=-1)
 
     def minimum_image_distance(self, pos1: jax.Array, pos2: jax.Array) -> jax.Array:
         """Compute minimum image distance between two positions."""
@@ -206,7 +237,7 @@ class PeriodicCell:
 
         # Convert back to Cartesian
         cart_disp = frac_disp @ self.lattice_vectors
-        return jnp.linalg.norm(cart_disp)
+        return safe_norm(cart_disp, axis=-1)
 
     def find_neighbors(
         self, positions: Points3D, cutoff_radius: float

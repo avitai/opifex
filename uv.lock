@@ -293,7 +293,7 @@ wheels = [
 
 [[package]]
 name = "avitai-artifex"
-version = "0.1.15"
+version = "0.1.18"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "blackjax" },
@@ -320,9 +320,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d1/17/cb14fa0a8ab3c20a39755c1a0667cebeecd5e0dfde9007b7a4e684869c24/avitai_artifex-0.1.15.tar.gz", hash = "sha256:09032e34f32dacac84458f11dfb369aea0cc8cacbe5002ae0be788e6b55ce555", size = 638952, upload-time = "2026-09-25T17:21:32.641Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e6/50/2f631a3b93bf0224348c7e2a67ba0863bb83ebf54dafc2609fdf7879432c/avitai_artifex-0.1.18.tar.gz", hash = "sha256:bd486de11218416143b728935aa5814693f084ba76c444b23e4c596df451067e", size = 637463, upload-time = "2026-12-04T03:04:11.753Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/22/9b/d9409aa178a526508ea5f483731c3bae62aa9a50af58f2a60b15378f533e/avitai_artifex-0.1.15-py3-none-any.whl", hash = "sha256:c6ee8dd13a2ab04b16b8678905ca7c6ec12443a3b2e02ec59e85af56cd534710", size = 854418, upload-time = "2026-09-25T17:21:29.886Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/32/cc5b243e8481c629b0ad61d6fac368ddeaf7e80a93369c9733d3f56b21db/avitai_artifex-0.1.18-py3-none-any.whl", hash = "sha256:48b59f8e6460564def048e65f2919783287a8592a6258cd3eec29923b77ad95d", size = 846000, upload-time = "2026-12-04T03:04:09.806Z" },
 ]
 
 [[package]]
@@ -494,7 +494,7 @@ wheels = [
 
 [[package]]
 name = "calibrax"
-version = "0.1.28"
+version = "0.1.29"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -509,9 +509,9 @@ dependencies = [
     { name = "scipy" },
     { name = "substrax" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/f9/15aff7f1074b0f12c805b13187c09977be94a9656ca1f4a72e0ed52c875f/calibrax-0.1.28.tar.gz", hash = "sha256:e781e721831e9b73bceb45dadf3bf6dff6f9adbace13e4a3fa901f240001e4ce", size = 261387, upload-time = "2026-12-03T19:10:52.86Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c4/f9/c3ff7e41176ee917c8a24ad2f5741c51fcdf7c7c1c47c5478767c0befab2/calibrax-0.1.29.tar.gz", hash = "sha256:a59eb7d5bec266934050e2e7337a338230ce4fb05554ec8f209f5f31e12fa483", size = 262320, upload-time = "2026-12-04T01:38:47.147Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e8/11/8d2109b6fb69f2da65623673c43b704d77a0a382d805b304dc9c50e9d958/calibrax-0.1.28-py3-none-any.whl", hash = "sha256:a8a4386203f699d4dd5379efa484d04fbf286422c3a59b01499107448e16675f", size = 327940, upload-time = "2026-12-03T19:10:51.103Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/d4/807d329597d6665215b1173ad72c285d8370cc76bdf0854319b91f45b06d/calibrax-0.1.29-py3-none-any.whl", hash = "sha256:e4d8193bad7893d2300148d85b734e2277adfcb8b3eb88aba3e32e0ad2675bbb", size = 330386, upload-time = "2026-12-04T01:38:45.433Z" },
 ]
 
 [package.optional-dependencies]
@@ -4213,14 +4213,14 @@ requires-dist = [
     { name = "alembic", marker = "extra == 'platform'", specifier = ">=1.13.0" },
     { name = "ase", marker = "extra == 'neural-dft'", specifier = ">=3.22.0" },
     { name = "asyncpg", marker = "extra == 'platform'", specifier = ">=0.29.0" },
-    { name = "avitai-artifex", specifier = ">=0.1.15,<0.1.16" },
+    { name = "avitai-artifex", specifier = ">=0.1.18,<0.1.19" },
     { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.7.5" },
     { name = "basis-set-exchange", marker = "extra == 'quantum-chemistry'", specifier = ">=0.9.0" },
     { name = "beartype", specifier = ">=0.15.0" },
     { name = "beartype", marker = "extra == 'test'", specifier = ">=0.14.1" },
     { name = "blackjax", specifier = ">=1.2.5" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.0.3" },
-    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.28,<0.1.29" },
+    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.29,<0.1.30" },
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.9.2" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.9.2" },
     { name = "datarax", specifier = ">=0.1.17,<0.1.18" },
@@ -4319,10 +4319,10 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.10.0" },
     { name = "sqlalchemy", marker = "extra == 'platform'", specifier = ">=2.0.0" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'platform'", specifier = ">=2.0.0" },
-    { name = "substrax", specifier = ">=0.1.43,<0.1.44" },
-    { name = "substrax", extras = ["mlflow"], marker = "extra == 'mlflow'", specifier = ">=0.1.43,<0.1.44" },
-    { name = "substrax", extras = ["modal"], marker = "extra == 'dev'", specifier = ">=0.1.43,<0.1.44" },
-    { name = "substrax", extras = ["notebooks", "testing"], marker = "extra == 'test'", specifier = ">=0.1.43,<0.1.44" },
+    { name = "substrax", specifier = ">=0.1.44,<0.1.45" },
+    { name = "substrax", extras = ["mlflow"], marker = "extra == 'mlflow'", specifier = ">=0.1.44,<0.1.45" },
+    { name = "substrax", extras = ["modal"], marker = "extra == 'dev'", specifier = ">=0.1.44,<0.1.45" },
+    { name = "substrax", extras = ["notebooks", "testing"], marker = "extra == 'test'", specifier = ">=0.1.44,<0.1.45" },
     { name = "tensorboard-plugin-profile", marker = "extra == 'profiling'", specifier = ">=2.20.6" },
     { name = "tensorflow", marker = "extra == 'profiling'", specifier = ">=2.20.0" },
     { name = "tensorly", specifier = ">=0.9.0" },
@@ -6042,7 +6042,7 @@ wheels = [
 
 [[package]]
 name = "substrax"
-version = "0.1.43"
+version = "0.1.44"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "chex" },
@@ -6055,9 +6055,9 @@ dependencies = [
     { name = "orbax-checkpoint" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/96/296eb4723164a3f3284159c0377eae0b20f1d37b2f8996489f370c997e9a/substrax-0.1.43.tar.gz", hash = "sha256:ac4dd6c00df204b58d767fb92f0df84505476191b8b0dcfba034a2d9c7ce933b", size = 273917, upload-time = "2026-12-03T01:56:18.696Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ff/b4/6f602f5792c265732a92529541973d7d0726ccd4c78179d592ff24053bd4/substrax-0.1.44.tar.gz", hash = "sha256:b8b401b3fdbfde3441867fe0eebeb83bc2bc85385c90d2cd252b502fc053e5a2", size = 286797, upload-time = "2026-12-04T01:00:03.111Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8c/6d/56eb9b175aabaad287989c038d239d6d6d8ec164241517c3ccb546696f79/substrax-0.1.43-py3-none-any.whl", hash = "sha256:4310a1e3cf842b498d19e1517eee2004ef7ce277ab1d620fed810cd9e199a856", size = 328035, upload-time = "2026-12-03T01:56:17.036Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/ce/c569ac9495c3e8cefcfb4b531960f519dbc5d919f6946e415691a7a7a6a1/substrax-0.1.44-py3-none-any.whl", hash = "sha256:cefed20add01624d475982901c2dc7a5a074ea5794c0c4c277ffee33c10fa81a", size = 342680, upload-time = "2026-12-04T01:00:00.789Z" },
 ]
 
 [package.optional-dependencies]

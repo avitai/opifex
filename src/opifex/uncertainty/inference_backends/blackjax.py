@@ -36,14 +36,7 @@ from typing import Any, TYPE_CHECKING
 
 import jax  # noqa: TC002 — a first-class dependency, imported at runtime by design
 from artifex.generative_models.core.sampling import effective_sample_size
-from artifex.generative_models.core.sampling.base import (
-    SamplingAlgorithm,
-)
 from artifex.generative_models.core.sampling.blackjax_samplers import (
-    BlackJAXHMC,
-    BlackJAXMALA,
-    BlackJAXNUTS,
-    BlackJAXSamplerState,
     hmc_sampling,
     mala_sampling,
     nuts_sampling,
@@ -166,8 +159,8 @@ class BlackJAXBackend:
             return nuts_sampling(
                 log_prob_fn,
                 self.init_state,
-                key,
-                n_samples=self.n_samples,
+                self.n_samples,
+                key=key,
                 n_burnin=self.n_burnin,
                 step_size=self.step_size,
             )
@@ -175,8 +168,8 @@ class BlackJAXBackend:
             return hmc_sampling(
                 log_prob_fn,
                 self.init_state,
-                key,
-                n_samples=self.n_samples,
+                self.n_samples,
+                key=key,
                 n_burnin=self.n_burnin,
                 step_size=self.step_size,
             )
@@ -184,8 +177,8 @@ class BlackJAXBackend:
             return mala_sampling(
                 log_prob_fn,
                 self.init_state,
-                key,
-                n_samples=self.n_samples,
+                self.n_samples,
+                key=key,
                 n_burnin=self.n_burnin,
                 step_size=self.step_size,
             )
@@ -265,9 +258,7 @@ BLACKJAX_BACKEND_SPEC = InferenceBackendSpec(
 __all__ = [
     "BLACKJAX_BACKEND_SPEC",
     "BlackJAXBackend",
-    "BlackJAXHMC",
-    "BlackJAXMALA",
-    "BlackJAXNUTS",
-    "BlackJAXSamplerState",
-    "SamplingAlgorithm",
+    "hmc_sampling",
+    "mala_sampling",
+    "nuts_sampling",
 ]

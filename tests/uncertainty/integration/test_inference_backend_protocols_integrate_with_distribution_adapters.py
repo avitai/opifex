@@ -69,8 +69,7 @@ def test_blackjax_backend_spec_is_registrable_in_inference_backend_spec_shape() 
 
 def test_from_distribution_artifex_path_composes_with_predictive_distribution() -> None:
     """Wrap an Artifex ``Normal`` and confirm the round-trip into ``PredictiveDistribution``."""
-    rngs = nnx.Rngs(0)
-    dist = Normal(loc=jnp.zeros(3), scale=jnp.ones(3), rngs=rngs)
+    dist = Normal(loc=jnp.zeros(3), scale=jnp.ones(3))
     predictive = from_distribution(dist)
     assert isinstance(predictive, PredictiveDistribution)
     assert predictive.mean.shape == (3,)

@@ -4,7 +4,7 @@ This module provides Lie groups and algebraic structures used in
 geometric deep learning applications.
 """
 
-from opifex.geometry.algebra.groups import SE3Group, SO3Group
+from opifex.geometry.algebra.groups import principal_axis_rotations, SE3Group, SO3Group
 from opifex.geometry.algebra.wigner import (
     clebsch_gordan,
     clebsch_gordan_numpy,
@@ -18,6 +18,7 @@ __all__ = [
     "SO3Group",
     "clebsch_gordan",
     "clebsch_gordan_numpy",
+    "principal_axis_rotations",
     "wigner_d",
     "wigner_d_fast",
 ]
