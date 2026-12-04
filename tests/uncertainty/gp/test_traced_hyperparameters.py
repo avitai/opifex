@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 from opifex.uncertainty.gp import (
+    exact_gp_log_marginal_likelihood,
     exact_gp_loocv_log_predictive,
     fit_exact_gp,
     matern52_kernel,
@@ -575,3 +576,49 @@ class TestTheHyperparameterIsTracedAndNotBakedIn:
             terms=TRAIN_SIZE**2,
             what="grad(jit(f)) versus jit(grad(f))",
         )
+
+    def test_log_marginal_likelihood_taylor_rate_and_single_trace(self) -> None:
+        """Type-II ML objective differentiates at second order and traces once under jit."""
+        with jax.enable_x64(True):
+            x64 = jnp.linspace(-1.0, 1.0, TRAIN_SIZE, dtype=jnp.float64).reshape(-1, 1)
+            y64 = jnp.sin(3.0 * x64[:, 0])
+
+            def neg_lml(params: jax.Array) -> jax.Array:
+                state = fit_exact_gp(
+                    x_train=x64,
+                    y_train=y64,
+                    lengthscale=jnp.exp(params[0]),
+                    output_scale=jnp.exp(params[1]),
+                    noise_std=jnp.exp(params[2]),
+                )
+                return -exact_gp_log_marginal_likelihood(state=state)
+
+            start64 = jnp.asarray([0.0, 0.0, -2.0], dtype=jnp.float64)
+            residuals, rates = taylor_remainder_rates(neg_lml, start64, jax.grad(neg_lml)(start64))
+
+        assert len(rates) >= 2, f"too few usable residuals: {residuals}"
+        assert min(rates) >= TAYLOR_RATE_FLOOR
+
+        x, y = _toy()
+        chex.clear_trace_counter()
+
+        @jax.jit
+        @chex.assert_max_traces(n=1)
+        def lml_grad(params: jax.Array) -> jax.Array:
+            def _obj(p: jax.Array) -> jax.Array:
+                st = fit_exact_gp(
+                    x_train=x,
+                    y_train=y,
+                    lengthscale=jnp.exp(p[0]),
+                    output_scale=jnp.exp(p[1]),
+                    noise_std=jnp.exp(p[2]),
+                )
+                return -exact_gp_log_marginal_likelihood(state=st)
+
+            return jax.grad(_obj)(params)
+
+        cur = jnp.asarray([0.0, 0.0, -2.0])
+        for _ in range(4):
+            g = lml_grad(cur)
+            assert jnp.all(jnp.isfinite(g))
+            cur = cur - 1e-3 * g
