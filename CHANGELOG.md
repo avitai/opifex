@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-03
+
 ### Added
 
 - `principal_axis_rotations` in `opifex.geometry.algebra` (and `opifex.geometry`) for computing the four proper SO(3) Klein V4 principal-axis alignment frames from weighted or unweighted 3D coordinates.
