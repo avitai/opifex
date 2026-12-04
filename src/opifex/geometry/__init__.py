@@ -12,7 +12,7 @@ This module provides full geometric tools including:
 # Import algebra structures
 # Import pytree utilities to register geometric objects
 from opifex.geometry import pytree_utils as _pytree_utils  # Register pytrees on import
-from opifex.geometry.algebra import SE3Group, SO3Group
+from opifex.geometry.algebra import principal_axis_rotations, SE3Group, SO3Group
 
 # Import CSG structures explicitly
 from opifex.geometry.csg import (
@@ -24,6 +24,7 @@ from opifex.geometry.csg import (
     CSGIntersection,
     CSGUnion,
     difference,
+    dihedral_angle,
     intersection,
     Interval,
     MolecularGeometry,
@@ -70,7 +71,9 @@ __all__ = [
     "create_computational_domain_with_molecular_exclusion",
     "create_molecular_geometry_from_dft_problem",
     "difference",
+    "dihedral_angle",
     "intersection",
+    "principal_axis_rotations",
     "sample_boundary_points",
     "union",
 ]

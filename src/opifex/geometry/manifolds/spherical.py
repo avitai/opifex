@@ -9,6 +9,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 from jaxtyping import Float  # noqa: TC002
+from substrax.math import safe_atan2, safe_norm
 
 from opifex.geometry.manifolds.base import ManifoldPoint, MetricTensor, TangentVector  # noqa: TC001
 
@@ -43,92 +44,109 @@ class SphericalManifold:
         return self.dimension + 1
 
     def _validate_point(self, point: ManifoldPoint) -> ManifoldPoint:
-        """Validate and project point onto sphere."""
-        # Project onto sphere surface
-        norm = jnp.linalg.norm(point, axis=-1, keepdims=True)
-        return self.radius * point / norm
+        """Validate and project point onto sphere with finite gradients at zero."""
+        norm = safe_norm(point, axis=-1, keepdims=True)
+        nonzero = norm > 0.0
+        safe_denom = jnp.where(nonzero, norm, jnp.ones_like(norm))
+        fallback = jnp.zeros_like(point).at[..., 0].set(self.radius)
+        return jnp.where(nonzero, self.radius * point / safe_denom, fallback)
+
+    def _central_angle(
+        self,
+        point1: ManifoldPoint,
+        point2: ManifoldPoint,
+        *,
+        keepdims: bool = False,
+    ) -> jax.Array:
+        """Compute great-circle angle in ``[0, pi]`` via Kahan's chord-atan2 formula."""
+        u1 = point1 / self.radius
+        u2 = point2 / self.radius
+        chord = safe_norm(u1 - u2, axis=-1, keepdims=keepdims)
+        anti_chord = safe_norm(u1 + u2, axis=-1, keepdims=keepdims)
+        return 2.0 * safe_atan2(chord, anti_chord)
 
     def exp_map(self, base: ManifoldPoint, tangent: TangentVector) -> ManifoldPoint:
         """Exponential map: tangent space → sphere via geodesics.
 
+        Computes ``base * cos(theta) + (sin(theta) / theta) * tangent`` with
+        ``theta = ||tangent|| / radius``, using a polynomial series near zero so
+        the output lies strictly on the sphere of radius ``self.radius`` and
+        first- and second-order autodiff stay exact at ``tangent = 0``.
+
         Args:
-            base: Base point on sphere
-            tangent: Tangent vector at base point
+            base: Base point on sphere.
+            tangent: Tangent vector at base point.
 
         Returns:
-            Point on sphere reached by geodesic
+            Point on sphere of radius ``self.radius`` reached by geodesic.
         """
-        # Ensure base point is on sphere
         base = self._validate_point(base)
+        theta_sq = jnp.sum(tangent * tangent, axis=-1, keepdims=True) / (self.radius**2)
+        small = theta_sq < 1e-4
+        theta_safe = jnp.sqrt(jnp.where(small, jnp.ones_like(theta_sq), theta_sq))
 
-        # Compute tangent vector norm
-        tangent_norm = jnp.linalg.norm(tangent, axis=-1, keepdims=True)
+        cos_taylor = 1.0 - theta_sq / 2.0 + (theta_sq * theta_sq) / 24.0 - (theta_sq**3) / 720.0
+        sinc_taylor = 1.0 - theta_sq / 6.0 + (theta_sq * theta_sq) / 120.0 - (theta_sq**3) / 5040.0
 
-        # Handle zero tangent vector
-        safe_norm = jnp.where(tangent_norm > 1e-8, tangent_norm, 1.0)
-        unit_tangent = tangent / jnp.asarray(safe_norm)
-
-        # Geodesic on sphere: great circle parametrization
-        result = base * jnp.cos(tangent_norm / self.radius) + unit_tangent * jnp.sin(
-            tangent_norm / self.radius
-        )
-
-        # Handle zero tangent case
-        return jnp.where(tangent_norm > 1e-8, result, base)
+        cos_term = jnp.where(small, cos_taylor, jnp.cos(theta_safe))
+        sinc_term = jnp.where(small, sinc_taylor, jnp.sin(theta_safe) / theta_safe)
+        return base * cos_term + tangent * sinc_term
 
     def log_map(self, base: ManifoldPoint, point: ManifoldPoint) -> TangentVector:
         """Logarithmic map: sphere → tangent space.
 
+        Uses Kahan's chord-atan2 central angle and a small-angle Taylor series
+        for ``theta / sin(theta)`` so values and gradients stay exact and finite
+        at identical and antipodal points.
+
         Args:
-            base: Base point for tangent space
-            point: Target point on sphere
+            base: Base point for tangent space.
+            point: Target point on sphere.
 
         Returns:
-            Tangent vector pointing from base toward point
+            Tangent vector pointing from base toward point.
         """
         base = self._validate_point(base)
         point = self._validate_point(point)
 
-        # Compute angle between points
-        dot_product = jnp.sum(base * point, axis=-1, keepdims=True) / (self.radius**2)
-        # Clamp to handle numerical errors
-        dot_product = jnp.clip(dot_product, -1.0, 1.0)
-        angle = jnp.arccos(dot_product)
-
-        # Compute tangent direction
+        dot_product = jnp.clip(
+            jnp.sum(base * point, axis=-1, keepdims=True) / (self.radius**2),
+            -1.0,
+            1.0,
+        )
+        angle = self._central_angle(base, point, keepdims=True)
         tangent_direction = point - base * dot_product
-        tangent_norm = jnp.linalg.norm(tangent_direction, axis=-1, keepdims=True)
+        sin_norm = safe_norm(tangent_direction, axis=-1, keepdims=True) / self.radius
 
-        # Handle antipodal points (non-unique geodesic)
-        safe_norm = jnp.where(tangent_norm > 1e-8, tangent_norm, 1.0)
-        unit_direction = tangent_direction / jnp.asarray(safe_norm)
+        small = angle < 1e-2
+        antipodal = (~small) & (sin_norm <= 1e-6)
+        angle_sq = angle * angle
+        taylor = 1.0 + angle_sq / 6.0 + (7.0 / 360.0) * (angle_sq * angle_sq)
 
-        # Scale by geodesic distance
-        result = self.radius * angle * unit_direction
-
-        # Handle same point case
-        return jnp.where(tangent_norm > 1e-8, result, jnp.zeros_like(point))
+        safe_sin = jnp.where(small | antipodal, jnp.ones_like(sin_norm), sin_norm)
+        scale = jnp.where(
+            small, taylor, jnp.where(antipodal, jnp.zeros_like(angle), angle / safe_sin)
+        )
+        return scale * tangent_direction
 
     def geodesic_distance(
         self, point1: ManifoldPoint, point2: ManifoldPoint
     ) -> Float[jax.Array, ...]:
         """Compute geodesic distance between points on sphere.
 
+        Uses Kahan's chord-atan2 formula for full precision at small and
+        antipodal separations with finite gradients everywhere.
+
         Args:
-            point1: First point on sphere
-            point2: Second point on sphere
+            point1: First point on sphere.
+            point2: Second point on sphere.
 
         Returns:
-            Geodesic distance (great circle distance)
+            Geodesic distance (great-circle arc length).
         """
         point1 = self._validate_point(point1)
         point2 = self._validate_point(point2)
-
-        # Compute angle via dot product
-        dot_product = jnp.sum(point1 * point2, axis=-1) / (self.radius**2)
-        dot_product = jnp.clip(dot_product, -1.0, 1.0)
-
-        return self.radius * jnp.arccos(dot_product)
+        return self.radius * self._central_angle(point1, point2, keepdims=False)
 
     def metric_tensor(self, point: ManifoldPoint) -> MetricTensor:
         """Riemannian metric tensor for sphere (induced from Euclidean).
@@ -140,10 +158,6 @@ class SphericalManifold:
             Metric tensor matrix at point
         """
         point = self._validate_point(point)
-
-        # For sphere, metric is identity in tangent space coordinates
-        # This is a simplified implementation - full implementation would
-        # require coordinate chart specification
         dim = point.shape[-1] - 1  # Intrinsic dimension
         return jnp.eye(dim) * (self.radius**2)
 
@@ -157,16 +171,13 @@ class SphericalManifold:
         Returns:
             Random point uniformly distributed on sphere
         """
-        # Generate Gaussian random vector and normalize
         if self._dimension is None:
             raise ValueError("Dimension must be set to generate random points")
 
         full_shape = (*shape, self.embedding_dimension)
         gaussian = jax.random.normal(key, full_shape)
-
-        # Normalize to sphere
-        norm = jnp.linalg.norm(gaussian, axis=-1, keepdims=True)
-        return self.radius * gaussian / norm
+        norm = safe_norm(gaussian, axis=-1, keepdims=True)
+        return self.radius * gaussian / jnp.where(norm > 0.0, norm, jnp.ones_like(norm))
 
     # Geometry Protocol Implementation
     def sample_interior(self, n: int, key: jax.Array) -> ManifoldPoint:
@@ -175,13 +186,10 @@ class SphericalManifold:
 
     def sample_boundary(self, n: int, key: jax.Array) -> ManifoldPoint:  # noqa: ARG002 - boundary-sampler interface (closed manifold has no boundary)
         """Sample n points from the boundary. Sphere has no boundary."""
-        # Return empty array with correct shape (0, embedding_dimension)
-        # We ignore n because there are no points to sample
         return jnp.zeros((0, self.embedding_dimension))
 
     def boundary_sdf(self, points: ManifoldPoint) -> Float[jax.Array, ...]:
         """Compute SDF to the boundary. Sphere has no boundary."""
-        # Distance to empty boundary is infinity
         shape = points.shape[:-1]
         return jnp.full(shape, jnp.inf)
 

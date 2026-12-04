@@ -9,9 +9,10 @@ variance populated.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
-from flax import nnx
 
 from opifex.uncertainty.distributions import (
     ArtifexDistributionAdapter,
@@ -19,6 +20,10 @@ from opifex.uncertainty.distributions import (
     from_distribution,
 )
 from opifex.uncertainty.types import PredictiveDistribution
+
+
+if TYPE_CHECKING:
+    from flax import nnx
 
 
 class _FakeDistraxNormal:
@@ -51,8 +56,7 @@ def test_artifex_distribution_adapter_wraps_real_normal_into_predictive_distribu
     """Real ``artifex.generative_models.core.distributions.continuous.Normal`` round-trips."""
     from artifex.generative_models.core.distributions.continuous import Normal
 
-    rngs = nnx.Rngs(0)
-    dist = Normal(loc=jnp.zeros(3), scale=jnp.ones(3), rngs=rngs)
+    dist = Normal(loc=jnp.zeros(3), scale=jnp.ones(3))
     adapter = ArtifexDistributionAdapter()
     predictive = adapter.from_distribution(dist)
     assert isinstance(predictive, PredictiveDistribution)
@@ -75,8 +79,7 @@ def test_from_distribution_prefers_artifex_over_distrax() -> None:
     """``from_distribution`` resolution order: Artifex first, Distrax fallback."""
     from artifex.generative_models.core.distributions.continuous import Normal
 
-    rngs = nnx.Rngs(0)
-    artifex_dist = Normal(loc=jnp.zeros(2), scale=jnp.ones(2), rngs=rngs)
+    artifex_dist = Normal(loc=jnp.zeros(2), scale=jnp.ones(2))
     out = from_distribution(artifex_dist)
     assert isinstance(out, PredictiveDistribution)
     # Sanity: distrax-like falls back successfully too.

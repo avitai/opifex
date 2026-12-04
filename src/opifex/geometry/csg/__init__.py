@@ -19,6 +19,7 @@ Sub-modules:
 from opifex.geometry.csg.molecular import (
     create_computational_domain_with_molecular_exclusion,
     create_molecular_geometry_from_dft_problem,
+    dihedral_angle,
     MolecularGeometry,
     PeriodicCell,
 )
@@ -68,6 +69,7 @@ __all__ = [
     "create_computational_domain_with_molecular_exclusion",
     "create_molecular_geometry_from_dft_problem",
     "difference",
+    "dihedral_angle",
     "intersection",
     "sample_boundary_points",
     "smooth_union",

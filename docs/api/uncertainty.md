@@ -175,7 +175,7 @@ from artifex.generative_models.core.distributions.continuous import Normal
 from flax import nnx
 
 # Wrap an Artifex distribution.
-dist = Normal(loc=jnp.zeros(3), scale=jnp.ones(3), rngs=nnx.Rngs(0))
+dist = Normal(loc=jnp.zeros(3), scale=jnp.ones(3))
 predictive = from_distribution(dist)       # PredictiveDistribution
 
 # Distrax-like objects (anything exposing sample/log_prob/mean/variance) are
@@ -439,7 +439,7 @@ from opifex.uncertainty.adapters import (
   by `BlackJAXBackend`; optional NumPyro / Bayeux / FlowJAX backends
   follow the same shape.
 * `BackendResult` carries the raw sampler / fitted-state object
-  unchanged (e.g. `BlackJAXSamplerState`) so callers can inspect it.
+  unchanged (for example, posterior samples from Artifex's BlackJAX samplers) so callers can inspect it.
 * `BackendDiagnostics` — Pattern-B `flax.struct.dataclass(slots=True,
   kw_only=True)` with `ess`, `r_hat`, `acceptance_rate`, `divergences`,
   `step_size`, `tree_depth` leaves (all optional). Survives

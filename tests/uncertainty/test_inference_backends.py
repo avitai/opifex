@@ -23,9 +23,6 @@ from typing import Any, TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 import pytest
-from artifex.generative_models.core.sampling.blackjax_samplers import (
-    BlackJAXSamplerState,
-)
 
 from opifex.uncertainty.inference_backends import (
     BackendDiagnostics,
@@ -55,11 +52,7 @@ class _ToyBlackJAXBackend:
         rngs: nnx.Rngs,
     ) -> BackendResult:
         del target_log_prob, rngs
-        state = BlackJAXSamplerState(
-            x=jnp.zeros(4),
-            sampler_state=object(),
-            key=jax.random.PRNGKey(0),
-        )
+        state = {"samples": jnp.zeros((4, 2)), "key": jax.random.key(0)}
         return BackendResult(
             sampler_state=state,
             diagnostics=BackendDiagnostics(
@@ -97,8 +90,8 @@ def test_inference_backend_protocol_rejects_class_missing_posterior_predictive()
     assert not isinstance(instance, InferenceBackendProtocol)
 
 
-def test_backend_result_carries_artifex_blackjax_sampler_state_unchanged() -> None:
-    state = BlackJAXSamplerState(x=jnp.zeros(4), sampler_state=object(), key=jax.random.PRNGKey(0))
+def test_backend_result_carries_opaque_sampler_state_unchanged() -> None:
+    state = {"samples": jnp.zeros((4, 2)), "meta": object()}
     result = BackendResult(sampler_state=state, diagnostics=BackendDiagnostics())
     assert result.sampler_state is state
 
