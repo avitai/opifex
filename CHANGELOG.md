@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `exact_gp_log_marginal_likelihood` in `opifex.uncertainty.gp.exact` (and `opifex.uncertainty.gp`) implementing Rasmussen & Williams (2006) Algorithm 2.1 / Eq. (2.30) over fitted homoscedastic and heteroscedastic `ExactGPState` objects with full `jax.jit`, `jax.vmap`, `jax.grad`, and `float64` support.
+
+### Fixed
+
+- Updated docstrings in `opifex.uncertainty.inference_backends.base` and `tests/uncertainty/test_inference_backends.py` to remove stale references to retired Artifex sampling base classes.
+
 ## [0.2.16] - 2026-12-03
 
 ### Added

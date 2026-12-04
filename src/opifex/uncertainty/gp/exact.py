@@ -331,6 +331,38 @@ def fit_heteroscedastic_exact_gp(
     )
 
 
+def exact_gp_log_marginal_likelihood(*, state: ExactGPState) -> jax.Array:
+    r"""Exact log marginal likelihood for a fitted conjugate-Gaussian GP.
+
+    Implements Rasmussen & Williams 2006 Algorithm 2.1 / Eq. (2.30):
+
+    .. math::
+
+        \log p(y \mid X)
+        = -\tfrac{1}{2}\, y^{\top} \alpha
+          - \sum_{i=1}^{n} \log L_{ii}
+          - \tfrac{n}{2} \log(2\pi),
+
+    where ``L = state.cholesky`` satisfies ``L L^T = K_y`` and
+    ``α = state.alpha = K_y^{-1} y`` for either homoscedastic
+    (:func:`fit_exact_gp`) or heteroscedastic
+    (:func:`fit_heteroscedastic_exact_gp`) noise.
+
+    Args:
+        state: Fitted :class:`ExactGPState`.
+
+    Returns:
+        Scalar log marginal likelihood ``log p(y | X)`` preserving the
+        dtype of ``state.cholesky``.
+    """
+    dtype = state.cholesky.dtype
+    n = jnp.asarray(state.alpha.shape[0], dtype=dtype)
+    data_fit = -0.5 * jnp.dot(state.y_train.astype(dtype), state.alpha)
+    complexity = -jnp.sum(jnp.log(jnp.diag(state.cholesky)))
+    const = -0.5 * n * jnp.log(jnp.asarray(2.0 * jnp.pi, dtype=dtype))
+    return data_fit + complexity + const
+
+
 def exact_gp_loocv_log_predictive(*, state: ExactGPState) -> jax.Array:
     r"""Leave-one-out predictive log-likelihood for a fitted exact GP.
 
@@ -371,6 +403,7 @@ def exact_gp_loocv_log_predictive(*, state: ExactGPState) -> jax.Array:
 
 __all__ = [
     "ExactGPState",
+    "exact_gp_log_marginal_likelihood",
     "exact_gp_loocv_log_predictive",
     "fit_exact_gp",
     "fit_heteroscedastic_exact_gp",

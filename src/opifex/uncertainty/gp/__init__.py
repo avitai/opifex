@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from opifex.uncertainty.gp._validation import PositiveScalar
 from opifex.uncertainty.gp.exact import (
+    exact_gp_log_marginal_likelihood,
     exact_gp_loocv_log_predictive,
     ExactGPState,
     fit_exact_gp,
@@ -115,6 +116,7 @@ __all__ = [
     "constrained_rbf_kernel",
     "damped_oscillator_kernel",
     "deep_kernel",
+    "exact_gp_log_marginal_likelihood",
     "exact_gp_loocv_log_predictive",
     "fit_bernoulli_laplace_gp",
     "fit_beta_laplace_gp",

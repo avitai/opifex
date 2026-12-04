@@ -26,8 +26,10 @@ import numpy as np
 import pytest
 
 from opifex.uncertainty.gp import (
+    exact_gp_log_marginal_likelihood,
     ExactGPState,
     fit_exact_gp,
+    fit_heteroscedastic_exact_gp,
     predict_exact_gp,
     rbf_kernel,
 )
@@ -321,7 +323,54 @@ def test_exact_gp_vmap_grad_trace_counter_and_float64() -> None:
         )
         pd64 = predict_exact_gp(state=st64, x_test=x64)
         loocv64 = exact_gp_loocv_log_predictive(state=st64)
+        lml64 = exact_gp_log_marginal_likelihood(state=st64)
         assert st64.cholesky.dtype == jnp.float64
         assert pd64.mean.dtype == jnp.float64
         assert pd64.variance is not None and pd64.variance.dtype == jnp.float64
         assert loocv64.dtype == jnp.float64
+        assert lml64.dtype == jnp.float64
+
+
+def test_exact_gp_log_marginal_likelihood_matches_rw06_eq_230() -> None:
+    """``exact_gp_log_marginal_likelihood`` matches RW06 Eq. (2.30) in float64."""
+    with jax.enable_x64(True):
+        x_train = jnp.linspace(-1.2, 1.2, 7, dtype=jnp.float64).reshape(-1, 1)
+        y_train = _train_y(x_train)
+        ls, os, sigma = 0.55, 1.25, 0.08
+        state = fit_exact_gp(
+            x_train=x_train,
+            y_train=y_train,
+            lengthscale=ls,
+            output_scale=os,
+            noise_std=sigma,
+        )
+        got = exact_gp_log_marginal_likelihood(state=state)
+        assert got.dtype == jnp.float64
+
+        x_np = np.asarray(x_train, dtype=np.float64)
+        y_np = np.asarray(y_train, dtype=np.float64)
+        d2 = np.sum((x_np[:, None, :] - x_np[None, :, :]) ** 2, axis=-1)
+        gram = (os**2) * np.exp(-0.5 * d2 / (ls**2)) + (sigma**2) * np.eye(x_np.shape[0])
+        sign, logdet = np.linalg.slogdet(gram)
+        assert sign > 0.0
+        expected = -0.5 * (
+            float(y_np @ np.linalg.solve(gram, y_np))
+            + float(logdet)
+            + x_np.shape[0] * float(np.log(2.0 * np.pi))
+        )
+        u_64 = 0.5 * float(np.finfo(np.float64).eps)
+        cond_1 = float(np.linalg.cond(gram, 1))
+        rel_ratio = abs(float(got) - expected) / (cond_1 * abs(expected) * u_64)
+        assert rel_ratio < _LAPACK_C
+
+        # Heteroscedastic constant-noise state gives the same log marginal likelihood.
+        hetero_state = fit_heteroscedastic_exact_gp(
+            x_train=x_train,
+            y_train=y_train,
+            lengthscale=ls,
+            output_scale=os,
+            noise_std=jnp.full_like(y_train, sigma),
+        )
+        got_hetero = exact_gp_log_marginal_likelihood(state=hetero_state)
+        assert got_hetero.dtype == jnp.float64
+        assert abs(float(got_hetero) - expected) / (cond_1 * abs(expected) * u_64) < _LAPACK_C

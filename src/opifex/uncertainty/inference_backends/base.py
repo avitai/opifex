@@ -8,9 +8,9 @@ Container patterns:
   ``jit``/``vmap``. Missing diagnostics are ``None`` — Bayes-vs-non-Bayes
   samplers expose different surfaces.
 * :class:`BackendResult` — ``@flax.struct.dataclass``. Carries the backend's
-  typed sampler-state (Artifex ``BlackJAXSamplerState`` reused directly) plus
-  the :class:`BackendDiagnostics`. The ``sampler_state`` field is opaque
-  (``Any``) so any Artifex / future-backend state object can flow unchanged.
+  sampler state plus the :class:`BackendDiagnostics`. The ``sampler_state``
+  field is opaque (``Any``) so any MCMC or variational backend state object
+  can flow unchanged.
 * :class:`InferenceBackendSpec` —
   ``@dataclass(frozen=True, slots=True, kw_only=True)``. Scalar/string/tuple
   capability metadata; hashable; used by registries and the backend router as
@@ -87,8 +87,8 @@ class BackendDiagnostics:
 class BackendResult:
     """Result wrapper produced by :meth:`InferenceBackendProtocol.fit`.
 
-    ``sampler_state`` is opaque to keep Artifex ``BlackJAXSamplerState`` (and
-    other backends' state types) compatible without further wrapping.
+    ``sampler_state`` is opaque so concrete MCMC and variational backends
+    can carry their native state types without further wrapping.
     """
 
     sampler_state: Any
