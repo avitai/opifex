@@ -36,6 +36,7 @@ import numpy as np
 from jaxtyping import Array, Float  # noqa: TC002
 
 from opifex.geometry.algebra._wigner_j import WIGNER_J
+from opifex.geometry.algebra.groups import SO3Group
 
 
 def _su2_clebsch_gordan_coefficient(
@@ -255,9 +256,9 @@ def clebsch_gordan(l1: int, l2: int, l3: int) -> Float[Array, "d1 d2 d3"]:
 def _log_coordinates_from_matrix(rotation: Float[Array, "3 3"]) -> Float[Array, 3]:
     r"""Standard so(3) log coordinates ``angle * axis`` of a rotation matrix.
 
-    Differentiable everywhere except at ``angle = pi`` (the antipodal locus,
-    measure zero).  The same axis-angle convention as
-    :meth:`opifex.geometry.algebra.SO3Group.matrix_to_axis_angle`.
+    Delegates to :meth:`opifex.geometry.algebra.SO3Group.log_map` so both
+    ``angle -> 0`` and ``angle -> pi`` retain full precision and finite
+    autodiff without duplicating the logarithmic map.
 
     Args:
         rotation: A ``3x3`` rotation matrix.
@@ -265,28 +266,7 @@ def _log_coordinates_from_matrix(rotation: Float[Array, "3 3"]) -> Float[Array, 
     Returns:
         The ``3``-vector ``angle * axis``.
     """
-    trace = rotation[0, 0] + rotation[1, 1] + rotation[2, 2]
-    # Clip the arccos argument strictly inside (-1, 1): at +-1 (angle 0 / pi) the
-    # arccos gradient is infinite and would propagate NaN for axis-aligned
-    # rotations (e.g. an edge along the eSCN quantisation axis). The value error
-    # is O(1e-3 rad) only at the singular poles, which are measure zero.
-    cos_angle = jnp.clip((trace - 1.0) / 2.0, -1.0 + 1e-7, 1.0 - 1e-7)
-    angle = jnp.arccos(cos_angle)
-    axis = jnp.stack(
-        [
-            rotation[2, 1] - rotation[1, 2],
-            rotation[0, 2] - rotation[2, 0],
-            rotation[1, 0] - rotation[0, 1],
-        ]
-    )
-    # Double-where so the sqrt never sees 0 (angle -> 0 => axis -> 0): this guards
-    # the *backward* pass, which a forward-only ``where(norm > 0, ...)`` does not.
-    axis_sq = jnp.sum(axis**2)
-    is_zero = axis_sq <= 1e-12
-    axis_safe = jnp.where(is_zero, jnp.ones_like(axis_sq), axis_sq)
-    reference = jnp.array([1.0, 0.0, 0.0], dtype=rotation.dtype)
-    axis = jnp.where(is_zero, reference, axis / jnp.sqrt(axis_safe))
-    return angle * axis
+    return SO3Group().log_map(rotation)
 
 
 def wigner_d(degree: int, rotation: Float[Array, "3 3"]) -> Float[Array, "d d"]:
@@ -294,7 +274,10 @@ def wigner_d(degree: int, rotation: Float[Array, "3 3"]) -> Float[Array, "d d"]:
 
     Computed via the matrix exponential of the real so(3) generators,
     ``D = expm(sum_a w_a X_a)`` where ``w`` are the standard log coordinates of
-    ``R`` (``angle * axis``) and ``X_a = generators(l)``.
+    ``R`` (``angle * axis``) and ``X_a = generators(l)``. Pre-scales the
+    skew-symmetric generator by ``2^-s`` before calling ``expm`` and squares
+    ``s`` times so ``jax.scipy.linalg.expm`` stays inside the well-conditioned
+    Padé regime in ``float32`` (avoiding cancellation when ``||A||_1 > 5``).
     This path is fully ``jit``/``grad``/``vmap`` compatible.
 
     For ``l = 0`` the result is ``[[1]]``; for ``l = 1`` it equals ``R`` in the
@@ -316,7 +299,13 @@ def wigner_d(degree: int, rotation: Float[Array, "3 3"]) -> Float[Array, "d d"]:
     generators = jnp.asarray(_generators_numpy(degree), dtype=rotation.dtype)
     log_coordinates = _log_coordinates_from_matrix(rotation)
     algebra_element = jnp.einsum("a,aij->ij", log_coordinates, generators)
-    return jax.scipy.linalg.expm(algebra_element)
+    # Pre-scale so ||A / 2^s||_2 <= 1, keeping float32 Pade evaluation free of
+    # large-angle cancellation near theta = pi (Higham 2009, Section 10.3).
+    squarings = max(0, math.ceil(math.log2(max(degree, 1) * math.pi)))
+    result = jax.scipy.linalg.expm(algebra_element / (2.0**squarings))
+    for _ in range(squarings):
+        result = result @ result
+    return result
 
 
 _POLE_EPSILON = 1e-12
