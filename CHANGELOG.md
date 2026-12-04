@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MolecularGeometry.compute_distances`, `PeriodicCell.periodic_distance`, and `PeriodicCell.minimum_image_distance` now use `substrax.math.safe_norm` for finite diagonal and zero-displacement gradients.
 - `HyperbolicManifold` (`_validate_point`, `exp_map`, `log_map`, `boundary_sdf`) and `SphericalManifold` (`_validate_point`, `exp_map`, `log_map`, `geodesic_distance`) now use `substrax.math`, polynomial series near zero, and Kahan's chord-atan2 central angle so first- and second-order autodiff remain finite at the origin, identical points, antipodal points, and zero tangent vectors.
 - `SphericalManifold.exp_map` now scales the sine term by `self.radius` (via `(sin(theta) / theta) * tangent`), keeping outputs strictly on spheres of arbitrary radius.
+- `opifex.geometry.algebra.wigner.wigner_d` now delegates its SO(3) log-coordinate extraction to `SO3Group.log_map` and pre-scales its skew-symmetric generator before `expm` squaring, eliminating float32 Padé cancellation near rotation angle `pi`.
 
 ### Changed
 
