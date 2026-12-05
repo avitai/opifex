@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 import jax.numpy as jnp
 
+from opifex.solvers.proximal_gradient import prox_elastic_net, prox_l0, prox_l1
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class STLSQConfig:
@@ -194,14 +196,13 @@ class SR3:
     def _prox(self, w: jnp.ndarray, lam: float) -> jnp.ndarray:
         """Apply proximal operator based on regularization type."""
         if self.regularization == "l0":
-            # Hard thresholding
-            return w * (jnp.abs(w) > jnp.sqrt(2 * lam))
+            return prox_l0(w, lam)
         if self.regularization == "l1":
-            # Soft thresholding
-            return jnp.sign(w) * jnp.maximum(jnp.abs(w) - lam, 0.0)
+            return prox_l1(w, lam)
         if self.regularization == "l2":
-            # Shrinkage
-            return w / (1.0 + 2.0 * lam)
+            # SR3 penalizes lam * ||w||_2^2 (prox w / (1 + 2*lam)), whereas prox_elastic_net
+            # uses the (l2 / 2) * ||w||_2^2 convention, so pass 2 * lam.
+            return prox_elastic_net(w, 0.0, 2.0 * lam)
         raise ValueError(f"Unknown regularization: {self.regularization}")
 
 

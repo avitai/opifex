@@ -21,6 +21,16 @@ from opifex.solvers.pinn import (
     PINNSolver,
     poisson_residual,
 )
+from opifex.solvers.proximal_gradient import (
+    CompositeOptimizationProblem,
+    fit_fractional_logit,
+    fractional_logit_smooth_loss,
+    prox_elastic_net,
+    prox_l0,
+    prox_l1,
+    proximal_gradient,
+    ProximalGradient,
+)
 from opifex.solvers.stiff_ode import (
     GridKind,
     InitialValueProblem,
@@ -40,6 +50,7 @@ from opifex.solvers.ude import (
 
 __all__ = [
     "SOLVER_CAPABILITIES",
+    "CompositeOptimizationProblem",
     "GridKind",
     "InitialValueProblem",
     "Kvaerno3",
@@ -51,6 +62,7 @@ __all__ = [
     "PINNConfig",
     "PINNResult",
     "PINNSolver",
+    "ProximalGradient",
     "Rodas4",
     "Ros34PW2",
     "ScalingKind",
@@ -58,10 +70,16 @@ __all__ = [
     "UDESolver",
     "additive_hybrid",
     "create_ude",
+    "fit_fractional_logit",
+    "fractional_logit_smooth_loss",
     "heat_residual",
     "helmholtz_residual",
     "levenberg_marquardt",
     "poisson_residual",
+    "prox_elastic_net",
+    "prox_l0",
+    "prox_l1",
+    "proximal_gradient",
     "solve_stiff_ode",
     "tsit5_solve",
 ]
