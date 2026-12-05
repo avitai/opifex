@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-05
+
 ### Added
 
 - `opifex.solvers.proximal_gradient` (re-exported from `opifex.solvers` and registered in `SOLVER_CAPABILITIES`): pure-JAX adaptive-restart FISTA / proximal-gradient solver (`CompositeOptimizationProblem`, `ProximalGradient`, `proximal_gradient`) built on `opifex.core.solver` with `ImplicitAdjoint` and `RecursiveCheckpointAdjoint`, composable proximal operators (`prox_l1`, `prox_elastic_net`, `prox_l0`), and regularized fractional-logit GLM (`fractional_logit_smooth_loss`, `fit_fractional_logit`).
