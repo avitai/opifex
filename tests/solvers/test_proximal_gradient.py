@@ -607,3 +607,70 @@ def test_jit_single_trace_and_vmap_batching() -> None:
     assert w2.shape == (4, 5)
     assert bool(jnp.all(is_successful(st1)))
     assert bool(jnp.all(is_successful(st2)))
+
+
+@pytest.mark.parametrize("accelerated", [True, False])
+def test_single_gradient_per_iteration_and_exact_kkt_stopping(accelerated: bool) -> None:
+    """Loop evaluates ``value_and_grad`` once per step and certifies exact KKT at exit."""
+    rng = np.random.default_rng(77)
+    x_raw = rng.normal(size=(20, 8))
+    x_np = (x_raw - x_raw.mean(axis=0)) / x_raw.std(axis=0)
+    y_np = 1.0 / (1.0 + np.exp(-(1.4 * x_np[:, 0] - 0.8 * x_np[:, 3] + 0.15)))
+
+    with jax.enable_x64(True):
+        x_j = jnp.asarray(x_np, dtype=jnp.float64)
+        y_j = jnp.asarray(y_np, dtype=jnp.float64)
+        x_aug = jnp.concatenate([x_j, jnp.ones((20, 1), dtype=jnp.float64)], axis=1)
+        lip = (jnp.linalg.norm(x_aug, ord=2) ** 2) / (4.0 * 20.0) + jnp.finfo(jnp.float64).eps
+        l1 = jnp.asarray(0.06, dtype=jnp.float64)
+        tol = 1e-10
+
+        eval_counter = [0]
+
+        def _inc() -> None:
+            eval_counter[0] += 1
+
+        def counted_smooth(params: tuple[jax.Array, jax.Array]) -> jax.Array:
+            jax.debug.callback(_inc)
+            return fractional_logit_smooth_loss(params, (x_j, y_j))
+
+        def prox(
+            params: tuple[jax.Array, jax.Array], step: jax.Array
+        ) -> tuple[jax.Array, jax.Array]:
+            w, b = params
+            return prox_l1(w, step * l1), b
+
+        init = (jnp.zeros(8, dtype=jnp.float64), jnp.zeros((), dtype=jnp.float64))
+        sol = jax.jit(
+            lambda p0: proximal_gradient(
+                counted_smooth,
+                prox,
+                p0,
+                lipschitz=lip,
+                method=ProximalGradient(tol=tol, max_iterations=1500, accelerated=accelerated),
+            )
+        )(init)
+        jax.effects_barrier()
+
+        iters = int(sol.stats["num_iterations"])
+        assert bool(is_successful(sol.status))
+        assert iters >= 5
+        assert float(sol.metrics["kkt_inf_norm"]) <= tol
+        # 1 grad per update step + 1 certifying loop step + 1 final Solution.metrics value_and_grad.
+        assert eval_counter[0] == iters + 2
+
+        # Warm start at the certified optimum must take 0 update steps and 2 total evals.
+        eval_counter[0] = 0
+        sol_warm = jax.jit(
+            lambda p0: proximal_gradient(
+                counted_smooth,
+                prox,
+                p0,
+                lipschitz=lip,
+                method=ProximalGradient(tol=tol, max_iterations=1500, accelerated=accelerated),
+            )
+        )(sol.fields["params"])
+        jax.effects_barrier()
+        assert bool(is_successful(sol_warm.status))
+        assert int(sol_warm.stats["num_iterations"]) == 0
+        assert eval_counter[0] == 2

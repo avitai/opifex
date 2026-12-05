@@ -249,6 +249,7 @@ class _PGCarry(struct.PyTreeNode):
     x: jax.Array
     y: jax.Array
     t: jax.Array
+    at_x: jax.Array
     step_size: jax.Array
     step_count: jax.Array
     converged: jax.Array
@@ -318,20 +319,6 @@ def _backtrack_step(
     return final_bt.x_cand, final_bt.eta
 
 
-def _kkt_inf_norm(
-    grad_fn: Callable[[jax.Array], jax.Array],
-    prox_vec: Callable[[jax.Array, jax.Array], jax.Array],
-    x: jax.Array,
-    eta: jax.Array,
-) -> jax.Array:
-    """Compute step-normalized proximal-gradient KKT residual ``||G_eta(x)||_inf``."""
-    if x.size == 0:
-        return jnp.zeros((), dtype=x.dtype)
-    g = grad_fn(x)
-    x_prox = prox_vec(x - eta * g, eta)
-    return jnp.max(jnp.abs(x - x_prox)) / eta
-
-
 def _pg_status(final: _PGCarry) -> jax.Array:
     """Map final proximal-gradient loop state to a traced ``int32`` :class:`Status`."""
     return jnp.where(
@@ -353,22 +340,25 @@ def _momentum_extrapolate(
     c: _PGCarry,
     safe_x: jax.Array,
     method: ProximalGradient,
-) -> tuple[jax.Array, jax.Array]:
-    """Compute FISTA extrapolated iterate ``(t_next, y_next)`` with optional adaptive restart."""
+    *,
+    force_restart: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute FISTA ``(t_next, y_next, at_x_next)`` with optional adaptive restart."""
     dtype = safe_x.dtype
     one = jnp.asarray(1.0, dtype=dtype)
     zero_f = jnp.asarray(0.0, dtype=dtype)
     if not method.accelerated:
-        return one, safe_x
-    restart = (
+        return one, safe_x, jnp.asarray(True, dtype=jnp.bool_)
+    grad_restart = (
         jnp.dot(c.y - safe_x, safe_x - c.x) > zero_f
         if method.adaptive_restart
         else jnp.asarray(False, dtype=jnp.bool_)
     )
+    restart = grad_restart | force_restart
     t_cand = 0.5 * (one + jnp.sqrt(one + 4.0 * c.t * c.t))
     t_next = jnp.where(restart, one, t_cand)
     beta = jnp.where(restart, zero_f, (c.t - one) / t_next)
-    return t_next, safe_x + beta * (safe_x - c.x)
+    return t_next, safe_x + beta * (safe_x - c.x), beta == zero_f
 
 
 def _run_pg_loop(
@@ -378,10 +368,9 @@ def _run_pg_loop(
     lipschitz: jax.Array | None,
     method: ProximalGradient,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Run proximal gradient / adaptive-restart FISTA to KKT tolerance."""
+    """Run proximal gradient / adaptive-restart FISTA with one gradient call per step."""
     dtype = x0.dtype
     val_and_grad = jax.value_and_grad(smooth_vec)
-    grad_fn = jax.grad(smooth_vec)
     tol_arr = jnp.asarray(method.tol, dtype=dtype)
     one = jnp.asarray(1.0, dtype=dtype)
     zero_f = jnp.asarray(0.0, dtype=dtype)
@@ -395,26 +384,16 @@ def _run_pg_loop(
         else (~jnp.isfinite(fixed_eta)) | (fixed_eta <= zero_f)
     )
 
-    f0, g0 = val_and_grad(x0)
-    nonfinite0 = lip_bad | (~jnp.isfinite(f0)) | (~jnp.all(jnp.isfinite(g0)))
-    kkt0 = jnp.where(
-        nonfinite0,
-        jnp.asarray(jnp.inf, dtype=dtype),
-        jnp.max(jnp.abs(x0 - prox_vec(x0 - init_eta * g0, init_eta))) / init_eta
-        if x0.size > 0
-        else zero_f,
-    )
-    conv0 = (~nonfinite0) & ((x0.size == 0) | (kkt0 <= tol_arr))
-
     init_carry = _PGCarry(
         x=x0,
         y=x0,
         t=one,
+        at_x=jnp.asarray(True, dtype=jnp.bool_),
         step_size=init_eta,
         step_count=jnp.asarray(0, dtype=jnp.int32),
-        converged=jnp.asarray(conv0, dtype=jnp.bool_),
+        converged=jnp.asarray((~lip_bad) & (x0.size == 0), dtype=jnp.bool_),
         stalled_success=jnp.asarray(False, dtype=jnp.bool_),
-        has_nonfinite=jnp.asarray(nonfinite0, dtype=jnp.bool_),
+        has_nonfinite=jnp.asarray(lip_bad, dtype=jnp.bool_),
     )
 
     def cond_fn(c: _PGCarry) -> jax.Array:
@@ -427,7 +406,7 @@ def _run_pg_loop(
         )
 
     def body_fn(c: _PGCarry) -> _PGCarry:
-        """Execute one proximal-gradient step with optional FISTA restart."""
+        """Execute one single-gradient proximal step and certify KKT when ``y == x``."""
         f_y, g_y = val_and_grad(c.y)
         if fixed_eta is not None:
             eta_next = fixed_eta
@@ -446,27 +425,43 @@ def _run_pg_loop(
         )
         safe_x = jnp.where(step_nonfinite, c.x, x_next)
         safe_eta = jnp.where(step_nonfinite, c.step_size, eta_next)
-        kkt_x = jnp.where(
+        map_y = jnp.where(
             step_nonfinite,
             jnp.asarray(jnp.inf, dtype=dtype),
-            _kkt_inf_norm(grad_fn, prox_vec, safe_x, safe_eta),
+            jnp.max(jnp.abs(c.y - safe_x)) / safe_eta if safe_x.size > 0 else zero_f,
         )
-        converged_next = (~step_nonfinite) & (kkt_x <= tol_arr)
         x_scale = jnp.max(jnp.abs(safe_x)) + one if safe_x.size > 0 else one
         step_move = jnp.max(jnp.abs(safe_x - c.x)) if safe_x.size > 0 else zero_f
+
+        # When c.at_x is True (c.y == c.x), map_y is identically ||G_eta(c.x)||_inf.
+        # When c.at_x is False (extrapolated y != x), approaching tolerance forces a
+        # momentum reset so the very next single-gradient step certifies exact KKT at x.
+        converged_next = (~step_nonfinite) & c.at_x & (map_y <= tol_arr)
         stalled_ok = (
             (~step_nonfinite)
+            & c.at_x
             & (~converged_next)
             & (step_move <= 2.0 * eps_arr * x_scale)
-            & (kkt_x <= eps_arr * x_scale)
+            & (map_y <= eps_arr * x_scale)
         )
-        t_next, y_next = _momentum_extrapolate(c, safe_x, method)
+        done = converged_next | stalled_ok
+        near_done = (
+            (~step_nonfinite)
+            & (~c.at_x)
+            & ((map_y <= tol_arr) | (step_move <= 2.0 * eps_arr * x_scale))
+        )
+        t_next, y_next, at_x_next = _momentum_extrapolate(
+            c, safe_x, method, force_restart=near_done
+        )
         return _PGCarry(
-            x=safe_x,
-            y=jnp.where(step_nonfinite, c.y, y_next),
-            t=t_next,
+            x=jnp.where(done, c.x, safe_x),
+            y=jnp.where(step_nonfinite | done, c.y, y_next),
+            t=jnp.where(done, c.t, t_next),
+            at_x=jnp.where(step_nonfinite | done, c.at_x, at_x_next),
             step_size=safe_eta,
-            step_count=c.step_count + jnp.asarray(1, dtype=jnp.int32),
+            step_count=jnp.where(
+                done, c.step_count, c.step_count + jnp.asarray(1, dtype=jnp.int32)
+            ),
             converged=converged_next,
             stalled_success=stalled_ok,
             has_nonfinite=c.has_nonfinite | step_nonfinite,
@@ -601,8 +596,13 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
                 smooth_vec, prox_vec, x0, lip_typed, self
             )
 
-        final_loss = smooth_vec(sol_vec)
-        final_kkt = _kkt_inf_norm(jax.grad(smooth_vec), prox_vec, sol_vec, final_eta)
+        final_loss, final_grad = jax.value_and_grad(smooth_vec)(sol_vec)
+        final_kkt = (
+            jnp.max(jnp.abs(sol_vec - prox_vec(sol_vec - final_eta * final_grad, final_eta)))
+            / final_eta
+            if sol_vec.size > 0
+            else jnp.zeros((), dtype=dtype)
+        )
         return Solution(
             fields={"params": unravel(sol_vec)},
             metrics={
