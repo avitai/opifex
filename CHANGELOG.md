@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-05
+
 ### Added
 
 - `opifex.core.solver.Status`: appended `PRIMAL_INFEASIBLE = 11` and `DUAL_INFEASIBLE = 12`
