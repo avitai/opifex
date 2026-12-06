@@ -31,6 +31,12 @@ from opifex.solvers.proximal_gradient import (
     proximal_gradient,
     ProximalGradient,
 )
+from opifex.solvers.qp import (
+    PrimalDualQP,
+    QPBackend,
+    QuadraticProgram,
+    solve_qp,
+)
 from opifex.solvers.stiff_ode import (
     GridKind,
     InitialValueProblem,
@@ -62,7 +68,10 @@ __all__ = [
     "PINNConfig",
     "PINNResult",
     "PINNSolver",
+    "PrimalDualQP",
     "ProximalGradient",
+    "QPBackend",
+    "QuadraticProgram",
     "Rodas4",
     "Ros34PW2",
     "ScalingKind",
@@ -80,6 +89,7 @@ __all__ = [
     "prox_l0",
     "prox_l1",
     "proximal_gradient",
+    "solve_qp",
     "solve_stiff_ode",
     "tsit5_solve",
 ]

@@ -77,6 +77,12 @@ class Status(enum.IntEnum):
     INITIAL_FAILURE = 10
     """The initial inputs or bounds did not satisfy the problem preconditions."""
 
+    PRIMAL_INFEASIBLE = 11
+    """No primal point satisfies the problem constraints."""
+
+    DUAL_INFEASIBLE = 12
+    """The dual problem is infeasible (the primal objective is unbounded)."""
+
 
 _SUCCESSFUL: Final[tuple[int, ...]] = (
     Status.SUCCESS,
@@ -98,6 +104,8 @@ _MESSAGES: Final[dict[int, str]] = {
     Status.INITIAL_FAILURE: (
         "The initial inputs or bounds did not satisfy the problem preconditions."
     ),
+    Status.PRIMAL_INFEASIBLE: "No primal point satisfies the problem constraints.",
+    Status.DUAL_INFEASIBLE: ("The dual problem is infeasible (the primal objective is unbounded)."),
 }
 
 
