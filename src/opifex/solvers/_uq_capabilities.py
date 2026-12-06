@@ -93,6 +93,11 @@ _SOLVER_MODEL_CAPABILITIES: dict[str, UQCapability] = {
         "optimization and regularized fractional-logit GLMs with jax.lax.custom_root "
         "implicit differentiation; UQ over ensemble solves aggregates via SolutionDistribution."
     ),
+    "solver:PrimalDualQP": _jax_kernel_solver_with_notes(
+        "Pure-JAX restarted primal-dual QP and LP solver with Ruiz equilibration, reduced "
+        "(n + m) active-set KKT polish, optional MPAX LP backend, and jax.lax.custom_root "
+        "implicit differentiation; UQ over ensemble solves aggregates via SolutionDistribution."
+    ),
     "solver:Rodas4": _jax_kernel_solver_with_notes(
         "Pure-JAX Hairer & Wanner (1996) 6-stage, 4th-order stiffly accurate L-stable "
         "Rosenbrock ODE solver built on opifex.core.solver.integrate with jax.checkpoint."

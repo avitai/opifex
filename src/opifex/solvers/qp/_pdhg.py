@@ -1,0 +1,386 @@
+r"""Pure-JAX restarted Condat-Vũ / Chambolle-Pock PDHG forward solver for LPs and QPs.
+
+Runs primal-dual hybrid gradient with:
+
+* :math:`O(n^2)` power-iteration spectral-norm estimates for both :math:`\|A\|_2` and
+  :math:`\|Q\|_2` (avoiding :math:`O(n^3)` SVDs),
+* closed-form Condat-Vũ / Chambolle-Pock step sizing :math:`\tau (\|Q\|_2 + \sigma \|A\|_2^2)
+  = \rho < 1` so primal weight :math:`\omega` can adapt cleanly for both LPs and QPs, and
+* KKT-greedy adaptive and artificial restarts (Applegate et al. 2021, 2023).
+
+References:
+    * Chambolle, A., & Pock, T. (2011). "A first-order primal-dual algorithm for convex
+      problems with applications to imaging." *J. Math. Imaging Vis.* 40(1), 120-145.
+    * Condat, L. (2013). "A primal-dual splitting method for convex optimization involving
+      Lipschitzian, proximable and linear composite terms." *J. Optim. Theory Appl.*
+      158(2), 460-479.
+    * Chambolle, A., & Pock, T. (2016). "On the ergodic convergence rates of a first-order
+      primal-dual algorithm." *Math. Program.* 159, 253-287.
+    * Applegate, D., et al. (2021). "Practical large-scale linear programming using
+      primal-dual hybrid gradient." *NeurIPS* 34, 20243-20257.
+    * Applegate, D., Hinder, O., Lu, H., & Lubin, M. (2023). "Faster first-order
+      primal-dual methods for linear programming using restarts and sharpness."
+      *Math. Program.* 201, 133-184.
+    * Stellato, B., et al. (2020). "OSQP: An operator splitting solver for quadratic
+      programs." *Math. Program. Comput.* 12, 637-672 (§5.2).
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+from flax import struct
+from substrax.control_flow import while_loop
+from substrax.math import safe_divide, safe_norm
+
+from opifex.solvers.qp._equilibration import (
+    is_optimal,
+    optimality_measures,
+    project_box,
+    QPData,
+    symmetrize,
+)
+
+
+_STEP_SAFETY: float = 0.9
+_POWER_ITER_SWEEPS: int = 20
+_TERMINATION_EVAL_FREQ: int = 64
+_ARTIFICIAL_RESTART_THRESHOLD: float = 0.36
+_SUFFICIENT_REDUCTION: float = 0.2
+_NECESSARY_REDUCTION: float = 0.8
+_PRIMAL_WEIGHT_SMOOTHING: float = 0.5
+_MIN_PRIMAL_WEIGHT: float = 1e-5
+_MAX_PRIMAL_WEIGHT: float = 1e5
+
+
+class _PDHGState(struct.PyTreeNode):
+    """Loop state for restarted Condat-Vũ / Chambolle-Pock PDHG."""
+
+    primal: jax.Array
+    dual_eq: jax.Array
+    primal_avg: jax.Array
+    dual_avg: jax.Array
+    avg_count: jax.Array
+    restart_primal: jax.Array
+    restart_dual: jax.Array
+    last_reduction_ratio: jax.Array
+    primal_weight: jax.Array
+    iteration: jax.Array
+    converged: jax.Array
+
+
+def _estimate_matrix_norm(matrix: jax.Array, n_iters: int = _POWER_ITER_SWEEPS) -> jax.Array:
+    """Estimate spectral norm ``||matrix||_2`` via ``n_iters`` power-iteration sweeps."""
+    dtype = matrix.dtype
+    if matrix.size == 0:
+        return jnp.asarray(0.0, dtype=dtype)
+    n_cols = matrix.shape[1]
+    tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+    # Deterministic non-uniform start vector avoids nullspace cancellation on +/- symmetric rows.
+    idx = jnp.arange(1, n_cols + 1, dtype=dtype)
+    init_v = idx / jnp.linalg.norm(idx)
+
+    def _step(vec: jax.Array, _: None) -> tuple[jax.Array, None]:
+        """Apply ``matrix.T @ (matrix @ vec)`` and normalize."""
+        mv = matrix @ vec
+        mtmv = matrix.T @ mv
+        norm = jnp.linalg.norm(mtmv)
+        return mtmv / jnp.maximum(norm, tiny), None
+
+    v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=n_iters)
+    mv_final = matrix @ v_final
+    return jax.lax.stop_gradient(jnp.sqrt(jnp.maximum(jnp.dot(mv_final, mv_final), 0.0)))
+
+
+def _estimate_symmetric_norm(matrix: jax.Array, n_iters: int = _POWER_ITER_SWEEPS) -> jax.Array:
+    """Estimate spectral norm ``||Q||_2`` of symmetric PSD ``Q`` via power iteration."""
+    dtype = matrix.dtype
+    if matrix.size == 0:
+        return jnp.asarray(0.0, dtype=dtype)
+    n_vars = matrix.shape[0]
+    tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+    idx = jnp.arange(1, n_vars + 1, dtype=dtype)
+    init_v = idx / jnp.linalg.norm(idx)
+
+    def _step(vec: jax.Array, _: None) -> tuple[jax.Array, None]:
+        """Apply ``Q @ vec`` and normalize."""
+        qv = matrix @ vec
+        norm = jnp.linalg.norm(qv)
+        return qv / jnp.maximum(norm, tiny), None
+
+    v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=n_iters)
+    qv_final = matrix @ v_final
+    return jax.lax.stop_gradient(jnp.linalg.norm(qv_final))
+
+
+def _step_sizes(
+    primal_weight: jax.Array,
+    a_norm: jax.Array,
+    q_norm: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute Condat-Vũ primal/dual step sizes ``(tau, sigma)`` satisfying stability.
+
+    Solves ``(eta / omega) * ||Q||_2 + eta^2 * ||A||_2^2 = safety`` in closed form so
+    ``tau = eta / omega`` and ``sigma = eta * omega`` satisfy
+    ``tau * (||Q||_2 + sigma * ||A||_2^2) = safety < 1`` for every ``omega > 0``.
+    """
+    dtype = primal_weight.dtype
+    safety = jnp.asarray(_STEP_SAFETY, dtype=dtype)
+    tiny = jnp.asarray(jnp.finfo(dtype).eps, dtype=dtype)
+    a_eff = jnp.maximum(a_norm, jnp.where(q_norm > tiny, jnp.asarray(0.0, dtype=dtype), 1.0))
+    l_over_w = q_norm / primal_weight
+    disc = l_over_w * l_over_w + 4.0 * safety * a_eff * a_eff
+    denom = l_over_w + jnp.sqrt(jnp.maximum(disc, tiny * tiny))
+    eta = (2.0 * safety) / jnp.maximum(denom, tiny)
+    return eta / primal_weight, eta * primal_weight
+
+
+def _initial_primal_weight(linear: jax.Array, eq_rhs: jax.Array) -> jax.Array:
+    """Compute scale-invariant initial primal weight ``||q||_2 / ||b||_2`` (fallback ``1.0``)."""
+    dtype = linear.dtype
+    q_norm = safe_norm(linear)
+    b_norm = safe_norm(eq_rhs) if eq_rhs.size > 0 else jnp.asarray(0.0, dtype=dtype)
+    tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+    both_pos = (q_norm > tiny) & (b_norm > tiny)
+    raw = safe_divide(q_norm, b_norm, fill_value=1.0)
+    clamped = jnp.clip(
+        raw,
+        jnp.asarray(_MIN_PRIMAL_WEIGHT, dtype=dtype),
+        jnp.asarray(_MAX_PRIMAL_WEIGHT, dtype=dtype),
+    )
+    return jnp.where(both_pos, clamped, jnp.asarray(1.0, dtype=dtype))
+
+
+def _weighted_kkt_residual(
+    data: QPData,
+    primal: jax.Array,
+    dual_eq: jax.Array,
+    primal_weight: jax.Array,
+    *,
+    is_lp: bool,
+) -> jax.Array:
+    """Evaluate weighted KKT restart score (Applegate et al. 2023)."""
+    measures = optimality_measures(data, primal, dual_eq, eps_ratio=1.0)
+    if is_lp:
+        return jnp.maximum(primal_weight * measures.primal_residual_norm, measures.absolute_gap)
+    return jnp.maximum(
+        jnp.maximum(
+            primal_weight * measures.relative_primal_residual,
+            measures.relative_dual_residual / primal_weight,
+        ),
+        measures.relative_gap,
+    )
+
+
+def _average_or_current(state: _PDHGState) -> tuple[jax.Array, jax.Array]:
+    """Return the running average once populated, else the current iterate."""
+    has_avg = state.avg_count > 0
+    return (
+        jnp.where(has_avg, state.primal_avg, state.primal),
+        jnp.where(has_avg, state.dual_avg, state.dual_eq),
+    )
+
+
+def _take_step(
+    state: _PDHGState,
+    data: QPData,
+    tau: jax.Array,
+    sigma: jax.Array,
+) -> _PDHGState:
+    """Execute one Condat-Vũ / Chambolle-Pock iteration and update running averages."""
+    grad_x = data.quadratic @ state.primal + data.linear + data.eq_matrix.T @ state.dual_eq
+    x_next = project_box(state.primal - tau * grad_x, data.lower, data.upper)
+    y_next = state.dual_eq + sigma * (data.eq_matrix @ (2.0 * x_next - state.primal) - data.eq_rhs)
+    weight = 1.0 / (state.avg_count.astype(x_next.dtype) + 1.0)
+    return _PDHGState(
+        primal=x_next,
+        dual_eq=y_next,
+        primal_avg=state.primal_avg + weight * (x_next - state.primal_avg),
+        dual_avg=state.dual_avg + weight * (y_next - state.dual_avg),
+        avg_count=state.avg_count + jnp.asarray(1, dtype=jnp.int32),
+        restart_primal=state.restart_primal,
+        restart_dual=state.restart_dual,
+        last_reduction_ratio=state.last_reduction_ratio,
+        primal_weight=state.primal_weight,
+        iteration=state.iteration + jnp.asarray(1, dtype=jnp.int32),
+        converged=state.converged,
+    )
+
+
+def _apply_restart(state: _PDHGState, data: QPData, *, is_lp: bool) -> _PDHGState:
+    """Apply KKT-greedy adaptive and artificial restart with primal-weight smoothing."""
+    dtype = state.primal.dtype
+    omega = state.primal_weight
+    cur_kkt = _weighted_kkt_residual(data, state.primal, state.dual_eq, omega, is_lp=is_lp)
+    avg_kkt = _weighted_kkt_residual(data, state.primal_avg, state.dual_avg, omega, is_lp=is_lp)
+    use_avg = cur_kkt >= avg_kkt
+    cand_kkt = jnp.where(use_avg, avg_kkt, cur_kkt)
+    last_kkt = _weighted_kkt_residual(
+        data, state.restart_primal, state.restart_dual, omega, is_lp=is_lp
+    )
+    eps = jnp.asarray(jnp.finfo(dtype).eps, dtype=dtype)
+    ratio = jax.lax.stop_gradient(
+        jnp.where(last_kkt > eps, cand_kkt / jnp.maximum(last_kkt, eps), 1.0)
+    )
+    adaptive = (ratio < _NECESSARY_REDUCTION) & (
+        (ratio < _SUFFICIENT_REDUCTION) | (ratio > state.last_reduction_ratio)
+    )
+    artificial = state.avg_count.astype(dtype) >= (
+        _ARTIFICIAL_RESTART_THRESHOLD * state.iteration.astype(dtype)
+    )
+    do_restart = (state.avg_count > 0) & (adaptive | artificial)
+
+    new_x = jnp.where(use_avg, state.primal_avg, state.primal)
+    new_y = jnp.where(use_avg, state.dual_avg, state.dual_eq)
+    p_dist = safe_norm(state.primal_avg - state.restart_primal)
+    d_dist = safe_norm(state.dual_avg - state.restart_dual)
+    moved = (p_dist > eps) & (d_dist > eps)
+    log_ratio = jnp.log(jnp.maximum(d_dist, eps)) - jnp.log(jnp.maximum(p_dist, eps))
+    updated_w = jnp.clip(
+        jnp.exp(
+            _PRIMAL_WEIGHT_SMOOTHING * log_ratio + (1.0 - _PRIMAL_WEIGHT_SMOOTHING) * jnp.log(omega)
+        ),
+        jnp.asarray(_MIN_PRIMAL_WEIGHT, dtype=dtype),
+        jnp.asarray(_MAX_PRIMAL_WEIGHT, dtype=dtype),
+    )
+    new_weight = jnp.where(moved, updated_w, omega)
+
+    restarted = _PDHGState(
+        primal=new_x,
+        dual_eq=new_y,
+        primal_avg=jnp.zeros_like(new_x),
+        dual_avg=jnp.zeros_like(new_y),
+        avg_count=jnp.zeros_like(state.avg_count),
+        restart_primal=new_x,
+        restart_dual=new_y,
+        last_reduction_ratio=ratio,
+        primal_weight=new_weight,
+        iteration=state.iteration,
+        converged=state.converged,
+    )
+    return jax.tree.map(lambda a, b: jnp.where(do_restart, a, b), restarted, state)
+
+
+def run_pdhg(
+    data: QPData,
+    *,
+    tol: float,
+    max_iterations: int | None,
+    is_lp: bool,
+    checkpointed: bool = False,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Run restarted Condat-Vũ PDHG and return ``(primal, dual_eq, iterations)``.
+
+    Args:
+        data: Equilibrated equality-box :class:`QPData`.
+        tol: PDLP relative optimality tolerance.
+        max_iterations: Optional outer step limit; ``None`` runs until ``tol`` is met.
+        is_lp: Whether the problem has zero quadratic term.
+        checkpointed: Whether to run the outer loop with reverse-mode checkpointing.
+
+    Returns:
+        Tuple ``(primal, dual_eq, num_iterations)``.
+    """
+    dtype = data.linear.dtype
+    sym_data = QPData(
+        quadratic=symmetrize(data.quadratic),
+        linear=data.linear,
+        eq_matrix=data.eq_matrix,
+        eq_rhs=data.eq_rhs,
+        lower=data.lower,
+        upper=data.upper,
+    )
+    a_norm = _estimate_matrix_norm(sym_data.eq_matrix)
+    q_norm = (
+        jnp.asarray(0.0, dtype=dtype) if is_lp else _estimate_symmetric_norm(sym_data.quadratic)
+    )
+
+    x0 = project_box(jnp.zeros_like(sym_data.linear), sym_data.lower, sym_data.upper)
+    y0 = jnp.zeros_like(sym_data.eq_rhs)
+    init_weight = _initial_primal_weight(sym_data.linear, sym_data.eq_rhs)
+    init = _PDHGState(
+        primal=x0,
+        dual_eq=y0,
+        primal_avg=jnp.zeros_like(x0),
+        dual_avg=jnp.zeros_like(y0),
+        avg_count=jnp.asarray(0, dtype=jnp.int32),
+        restart_primal=x0,
+        restart_dual=y0,
+        last_reduction_ratio=jnp.asarray(1.0, dtype=dtype),
+        primal_weight=init_weight,
+        iteration=jnp.asarray(0, dtype=jnp.int32),
+        converged=jnp.asarray(False, dtype=jnp.bool_),
+    )
+    tol_arr = jnp.asarray(tol, dtype=dtype)
+    limit = int(jnp.iinfo(jnp.int32).max) if max_iterations is None else int(max_iterations)
+    inner_indices = jnp.arange(_TERMINATION_EVAL_FREQ, dtype=jnp.int32)
+
+    def _outer(state: _PDHGState) -> _PDHGState:
+        """Check termination on the average, run restarts, and advance one block."""
+        x_eval, y_eval = _average_or_current(state)
+        measures = optimality_measures(sym_data, x_eval, y_eval, eps_ratio=1.0)
+        nonfinite = (~jnp.all(jnp.isfinite(x_eval))) | (~jnp.all(jnp.isfinite(y_eval)))
+        done = is_optimal(measures, tol_arr) | (state.iteration >= limit) | nonfinite
+        state_checked = state.replace(converged=done)
+
+        def _advance(cur: _PDHGState) -> _PDHGState:
+            """Apply restart scheme and run up to ``_TERMINATION_EVAL_FREQ`` PDHG steps."""
+            restarted = _apply_restart(cur, sym_data, is_lp=is_lp)
+            tau, sigma = _step_sizes(restarted.primal_weight, a_norm, q_norm)
+            n_steps = jnp.minimum(_TERMINATION_EVAL_FREQ, limit - restarted.iteration)
+
+            def _inner(s: _PDHGState, step_idx: jax.Array) -> tuple[_PDHGState, None]:
+                """Masked single PDHG step."""
+                active = step_idx < n_steps
+                nxt = _take_step(s, sym_data, tau, sigma)
+                return jax.tree.map(lambda a, b: jnp.where(active, a, b), nxt, s), None
+
+            advanced, _ = jax.lax.scan(_inner, restarted, inner_indices)
+            return advanced
+
+        return jax.lax.cond(done, lambda s: s, _advance, state_checked)
+
+    if max_iterations is not None:
+        max_outer = max(1, (limit + _TERMINATION_EVAL_FREQ - 1) // _TERMINATION_EVAL_FREQ) + 1
+        kind = "checkpointed" if checkpointed else "lax"
+        final = while_loop(lambda s: ~s.converged, _outer, init, kind=kind, max_steps=max_outer)
+    else:
+        final = while_loop(lambda s: ~s.converged, _outer, init, kind="lax")
+    x_out, y_out = _average_or_current(final)
+    return x_out, y_out, final.iteration
+
+
+def identify_active_set_from_dual(
+    data: QPData,
+    primal: jax.Array,
+    dual_eq: jax.Array,
+    active_tol: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Identify active bounds using primal proximity and reduced-cost signs (Stellato 2020 §5.2).
+
+    Args:
+        data: Equality-box :class:`QPData`.
+        primal: Approximate primal vector of shape ``(n,)``.
+        dual_eq: Approximate equality multiplier vector of shape ``(m,)``.
+        active_tol: Activity threshold for both primal proximity and reduced-cost sign.
+
+    Returns:
+        Tuple ``(active_lower, active_upper)`` of mutually exclusive ``{0, 1}`` masks.
+    """
+    dtype = primal.dtype
+    tol = jnp.asarray(active_tol, dtype=dtype)
+    grad_x = symmetrize(data.quadratic) @ primal + data.linear + data.eq_matrix.T @ dual_eq
+    finite_l = jnp.isfinite(data.lower)
+    finite_u = jnp.isfinite(data.upper)
+    safe_l = jnp.where(finite_l, data.lower, primal)
+    safe_u = jnp.where(finite_u, data.upper, primal)
+
+    near_l = (finite_l & (jnp.abs(primal - safe_l) <= tol)).astype(dtype)
+    near_u = (finite_u & (jnp.abs(primal - safe_u) <= tol)).astype(dtype)
+    sign_l = (finite_l & (grad_x > tol)).astype(dtype)
+    sign_u = (finite_u & (grad_x < -tol)).astype(dtype)
+    fixed = (finite_l & finite_u & ((safe_u - safe_l) <= tol)).astype(dtype)
+
+    active_l = jnp.maximum(jnp.maximum(near_l, sign_l), fixed)
+    active_u = jnp.maximum(near_u, sign_u) * (1.0 - active_l)
+    return active_l, active_u

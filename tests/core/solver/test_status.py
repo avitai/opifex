@@ -104,6 +104,8 @@ class TestSuccessIsMoreThanOneCode:
             (Status.LINEAR_SOLVE_FAILED, False),
             (Status.STEP_TOO_SMALL, False),
             (Status.INITIAL_FAILURE, False),
+            (Status.PRIMAL_INFEASIBLE, False),
+            (Status.DUAL_INFEASIBLE, False),
         ],
     )
     def test_each_code_reports_the_intended_outcome(self, code: Status, expected: bool) -> None:
@@ -131,6 +133,8 @@ class TestSuccessIsMoreThanOneCode:
         assert Status.SUCCESS == 1
         assert Status.STEP_TOO_SMALL == 9
         assert Status.INITIAL_FAILURE == 10
+        assert Status.PRIMAL_INFEASIBLE == 11
+        assert Status.DUAL_INFEASIBLE == 12
         assert len(set(Status)) == len(list(Status)), "no duplicate values"
 
 

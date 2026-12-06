@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.core.solver.Status`: appended `PRIMAL_INFEASIBLE = 11` and `DUAL_INFEASIBLE = 12`
+  codes with host-side messages.
+- `opifex.solvers.qp` (re-exported from `opifex.solvers` and registered in `SOLVER_CAPABILITIES`):
+  pure-JAX equality- and box-constrained QP/LP solver (`QuadraticProgram`, `PrimalDualQP`,
+  `QPBackend`, `solve_qp`) with Ruiz equilibration, restarted Condat-Vũ / Chambolle-Pock PDHG,
+  reduced `(n + m)` symmetric active-set KKT polish with early-stopping Murty refinement, optional
+  `MPAX` r²HPDHG LP backend, and forward/reverse implicit differentiation via
+  `solve_custom_root_with_aux`.
+- Added `docs/api/solvers.md` documenting `opifex.solvers.proximal_gradient` and
+  `opifex.solvers.qp`.
+
 ## [0.2.18] - 2026-12-05
 
 ### Added
