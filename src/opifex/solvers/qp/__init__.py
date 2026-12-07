@@ -63,24 +63,29 @@ References:
 from __future__ import annotations
 
 import enum
+import math
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
-from opifex.core.solver.implicit import infer_inexact_dtype, solve_custom_root_with_aux
+from opifex.core.solver.implicit import (
+    guard_unconverged_tangents,
+    infer_inexact_dtype,
+    solve_custom_root_with_aux,
+)
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
+from opifex.core.solver.status import is_successful, Status
 from opifex.solvers.qp._equilibration import (
     apply_ruiz_scaling,
-    detect_active_bounds,
     identity_scaling,
     is_optimal,
     max_abs,
     optimality_measures,
     OptimalityMeasures,
+    polish_improves_measures,
     project_box,
     QPData,
     ruiz_equilibrate,
@@ -91,6 +96,13 @@ from opifex.solvers.qp._equilibration import (
 from opifex.solvers.qp._mpax import mpax_available, mpax_infeasibility, run_mpax
 from opifex.solvers.qp._pdhg import identify_active_set_from_dual, run_pdhg
 from opifex.solvers.qp._polish import polish_active_set
+
+
+_DEFAULT_MAX_ITERATIONS: int = 50_000
+_DEFAULT_TOL_F64: float = 1e-6
+_DEFAULT_TOL_F32: float = 1e-4
+_DEFAULT_KKT_REG_F64: float = 1e-7
+_DEFAULT_KKT_REG_F32: float = 1e-4
 
 
 class QPBackend(enum.StrEnum):
@@ -129,6 +141,28 @@ class QuadraticProgram(Problem):
     lower: jax.Array
     upper: jax.Array
     quadratic: jax.Array | None = None
+
+
+def _reconstruct_bound_duals(
+    data: QPData,
+    primal: jax.Array,
+    dual_eq: jax.Array,
+    status: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Reconstruct differentiable box-bound multipliers from KKT stationarity."""
+    dtype = primal.dtype
+    zero = jnp.asarray(0.0, dtype=dtype)
+    grad_x = data.quadratic @ primal + data.linear + data.eq_matrix.T @ dual_eq
+    finite_l = jnp.isfinite(data.lower)
+    finite_u = jnp.isfinite(data.upper)
+    is_fixed = finite_l & finite_u & (data.lower >= data.upper)
+    lower_mask = (finite_l & ((grad_x > zero) | (is_fixed & (grad_x >= zero)))).astype(dtype)
+    upper_mask = (finite_u & (grad_x < zero)).astype(dtype)
+    converged = is_successful(status)
+    return (
+        guard_unconverged_tangents(lower_mask * grad_x, converged),
+        guard_unconverged_tangents(upper_mask * (-grad_x), converged),
+    )
 
 
 def _classify_qp_status(
@@ -232,17 +266,19 @@ class PrimalDualQP(Method[QuadraticProgram]):
     XLA program serves arbitrary batches of :class:`QuadraticProgram` instances.
 
     Attributes:
-        max_iterations: Optional outer PDHG iteration budget. ``None`` runs until ``tol``
-            is satisfied (required to be an integer for :class:`RecursiveCheckpointAdjoint`).
-        tol: PDLP relative primal, dual, and duality-gap optimality tolerance.
-        kkt_reg: Tikhonov regularization on the reduced active-set KKT polish and implicit
-            tangent operator for rank-deficient equality constraints.
+        max_iterations: Finite outer PDHG iteration budget (default ``50_000``).
+        tol: Optional PDLP relative primal, dual, and duality-gap optimality tolerance.
+            ``None`` selects ``1e-6`` in ``float64`` and ``1e-4`` in ``float32``.
+        kkt_reg: Optional Tikhonov regularization on the reduced active-set KKT polish
+            and implicit tangent operator for rank-deficient equality constraints.
+            ``None`` selects ``1e-7`` in ``float64`` and ``1e-4`` in ``float32``.
         qptl_reg: Optional QPTL quadratic smoothing ``Q <- Q + qptl_reg * I`` applied
             consistently in forward and backward passes (Wilder et al. 2019).
-        active_tol: Primal proximity and reduced-cost tolerance for active-set detection.
+        active_tol: Fixed-variable and active-set refinement tolerance.
         use_ruiz: Enable Ruiz equilibration preconditioning.
         ruiz_iters: Number of Ruiz equilibration sweeps.
-        polish: Enable reduced ``(n + m)`` active-set KKT polish with Murty refinement.
+        polish: Enable reduced ``(n + m)`` active-set KKT polish with strict monotone
+            OSQP §4.3 residual acceptance.
         max_refine_iters: Maximum active-set refinement KKT solves.
         backend: Forward solver backend (:attr:`QPBackend.PDHG` or :attr:`QPBackend.MPAX`).
         adjoint: Differentiation adjoint (:class:`ImplicitAdjoint` default for both
@@ -250,9 +286,9 @@ class PrimalDualQP(Method[QuadraticProgram]):
             mode through bounded PDHG iterations).
     """
 
-    max_iterations: int | None = struct.field(pytree_node=False, default=None)
-    tol: float = struct.field(pytree_node=False, default=1e-6)
-    kkt_reg: float = struct.field(pytree_node=False, default=1e-7)
+    max_iterations: int = struct.field(pytree_node=False, default=_DEFAULT_MAX_ITERATIONS)
+    tol: float | None = struct.field(pytree_node=False, default=None)
+    kkt_reg: float | None = struct.field(pytree_node=False, default=None)
     qptl_reg: float = struct.field(pytree_node=False, default=0.0)
     active_tol: float = struct.field(pytree_node=False, default=1e-5)
     use_ruiz: bool = struct.field(pytree_node=False, default=True)
@@ -264,10 +300,21 @@ class PrimalDualQP(Method[QuadraticProgram]):
         pytree_node=False, default_factory=ImplicitAdjoint
     )
 
+    def _resolve_tolerances(self, dtype: jnp.dtype) -> tuple[float, float]:
+        """Resolve dtype-aware ``(tol, kkt_reg)`` defaults when omitted."""
+        is_f64 = jnp.dtype(dtype) == jnp.dtype(jnp.float64)
+        tol = (_DEFAULT_TOL_F64 if is_f64 else _DEFAULT_TOL_F32) if self.tol is None else self.tol
+        kkt_reg = (
+            (_DEFAULT_KKT_REG_F64 if is_f64 else _DEFAULT_KKT_REG_F32)
+            if self.kkt_reg is None
+            else self.kkt_reg
+        )
+        return float(tol), float(kkt_reg)
+
     def _validate_numeric_knobs(self) -> None:
-        """Validate scalar iteration counts and non-negative numeric tolerances."""
-        if self.max_iterations is not None and self.max_iterations < 1:
-            msg = f"max_iterations must be at least 1 or None, got {self.max_iterations}"
+        """Validate scalar iteration counts and finite non-negative numeric tolerances."""
+        if isinstance(self.max_iterations, bool) or self.max_iterations < 1:
+            msg = f"max_iterations must be a positive integer, got {self.max_iterations}"
             raise ValueError(msg)
         for name, value in (
             ("tol", self.tol),
@@ -275,8 +322,10 @@ class PrimalDualQP(Method[QuadraticProgram]):
             ("qptl_reg", self.qptl_reg),
             ("active_tol", self.active_tol),
         ):
-            if value < 0.0:
-                msg = f"{name} must be non-negative, got {value}"
+            if value is None:
+                continue
+            if not math.isfinite(value) or value < 0.0:
+                msg = f"{name} must be finite and non-negative, got {value}"
                 raise ValueError(msg)
         if self.ruiz_iters < 1 or self.max_refine_iters < 1:
             msg = (
@@ -301,13 +350,9 @@ class PrimalDualQP(Method[QuadraticProgram]):
                 "use QPBackend.PDHG for quadratic programs or QPTL regularization."
             )
             raise ValueError(msg)
-        if isinstance(self.adjoint, RecursiveCheckpointAdjoint):
-            if backend is QPBackend.MPAX:
-                msg = "RecursiveCheckpointAdjoint requires QPBackend.PDHG (not QPBackend.MPAX)"
-                raise ValueError(msg)
-            if self.max_iterations is None:
-                msg = "RecursiveCheckpointAdjoint requires a finite max_iterations budget"
-                raise ValueError(msg)
+        if isinstance(self.adjoint, RecursiveCheckpointAdjoint) and backend is QPBackend.MPAX:
+            msg = "RecursiveCheckpointAdjoint requires QPBackend.PDHG (not QPBackend.MPAX)"
+            raise ValueError(msg)
         return backend
 
     def _run_primal_pipeline(
@@ -317,12 +362,15 @@ class PrimalDualQP(Method[QuadraticProgram]):
         *,
         backend: QPBackend,
         has_quadratic: bool,
+        tol: float,
+        kkt_reg: float,
         checkpointed: bool,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        """Run equilibration, forward solver, optional reduced KKT polish, and status check."""
+        """Run equilibration, forward solver, monotone KKT polish, and status classification."""
         n_vars = data.linear.shape[0]
         n_eq = data.eq_rhs.shape[0]
         dtype = data.linear.dtype
+        tol_arr = jnp.asarray(tol, dtype=dtype)
 
         scaling = jax.lax.stop_gradient(
             ruiz_equilibrate(data.quadratic, data.eq_matrix, n_iters=self.ruiz_iters)
@@ -333,56 +381,71 @@ class PrimalDualQP(Method[QuadraticProgram]):
 
         if backend is QPBackend.MPAX:
             x_fwd, y_mpax, mpax_status, iters = run_mpax(
-                scaled, tol=self.tol, max_iterations=self.max_iterations
+                scaled, tol=tol, max_iterations=self.max_iterations
             )
             y_fwd = -y_mpax
             primal_infeasible, dual_infeasible = mpax_infeasibility(mpax_status)
+            iters = jnp.where(valid_bounds, iters, jnp.asarray(0, dtype=jnp.int32))
         else:
-            x_fwd, y_fwd, iters = run_pdhg(
+            x_fwd, y_fwd, primal_infeasible, dual_infeasible, iters = run_pdhg(
                 scaled,
-                tol=self.tol,
+                tol=tol,
                 max_iterations=self.max_iterations,
                 is_lp=not has_quadratic,
                 checkpointed=checkpointed,
+                valid_bounds=valid_bounds,
             )
-            primal_infeasible = jnp.asarray(False, dtype=jnp.bool_)
-            dual_infeasible = jnp.asarray(False, dtype=jnp.bool_)
+
+        x_fwd_canon = scaling.var_scale * x_fwd
+        y_fwd_canon = scaling.eq_scale * y_fwd
+        fwd_measures = optimality_measures(
+            jax.lax.stop_gradient(data),
+            jax.lax.stop_gradient(x_fwd_canon),
+            jax.lax.stop_gradient(y_fwd_canon),
+            eps_ratio=1.0,
+        )
 
         if self.polish:
-            if backend is QPBackend.MPAX:
-                a_l_init, a_u_init = detect_active_bounds(
-                    x_fwd, scaled.lower, scaled.upper, self.active_tol
-                )
-            else:
-                a_l_init, a_u_init = identify_active_set_from_dual(
-                    scaled, x_fwd, y_fwd, self.active_tol
-                )
-            x_scaled, y_scaled, _, _ = polish_active_set(
+            a_l_init, a_u_init = identify_active_set_from_dual(
+                scaled, x_fwd, y_fwd, self.active_tol
+            )
+            x_pol_s, y_pol_s, _, _ = polish_active_set(
                 scaled,
-                jax.lax.stop_gradient(a_l_init),
-                jax.lax.stop_gradient(a_u_init),
-                kkt_reg=jnp.asarray(self.kkt_reg, dtype=dtype),
+                (jax.lax.stop_gradient(a_l_init), jax.lax.stop_gradient(a_u_init)),
+                (x_fwd, y_fwd),
+                kkt_reg=jnp.asarray(kkt_reg, dtype=dtype),
                 feasibility_tol=self.active_tol,
                 max_refine_iters=self.max_refine_iters,
                 checkpointed=checkpointed,
             )
+            x_pol_canon = scaling.var_scale * x_pol_s
+            y_pol_canon = scaling.eq_scale * y_pol_s
+            pol_finite = jnp.all(jnp.isfinite(x_pol_canon)) & jnp.all(jnp.isfinite(y_pol_canon))
+            pol_measures = optimality_measures(
+                jax.lax.stop_gradient(data),
+                jax.lax.stop_gradient(x_pol_canon),
+                jax.lax.stop_gradient(y_pol_canon),
+                eps_ratio=1.0,
+            )
+            accept_polish = (
+                valid_bounds
+                & (~primal_infeasible)
+                & (~dual_infeasible)
+                & polish_improves_measures(fwd_measures, pol_measures, pol_finite, tol_arr)
+            )
+            x_canon = jnp.where(accept_polish, x_pol_canon, x_fwd_canon)
+            y_canon = jnp.where(accept_polish, y_pol_canon, y_fwd_canon)
+            measures = jax.tree.map(
+                lambda a, b: jnp.where(accept_polish, a, b), pol_measures, fwd_measures
+            )
         else:
-            x_scaled, y_scaled = x_fwd, y_fwd
+            x_canon, y_canon, measures = x_fwd_canon, y_fwd_canon, fwd_measures
 
-        x_canon = scaling.var_scale * x_scaled
-        y_canon = scaling.eq_scale * y_scaled
-
-        measures = optimality_measures(
-            jax.lax.stop_gradient(data),
-            jax.lax.stop_gradient(x_canon),
-            jax.lax.stop_gradient(y_canon),
-            eps_ratio=1.0,
-        )
         finite = jnp.all(jnp.isfinite(x_canon)) & jnp.all(jnp.isfinite(y_canon))
         status = _classify_qp_status(
             valid_bounds=valid_bounds,
             finite=finite,
-            optimal=is_optimal(measures, jnp.asarray(self.tol, dtype=dtype)),
+            optimal=is_optimal(measures, tol_arr),
             primal_infeasible=primal_infeasible,
             dual_infeasible=dual_infeasible,
         )
@@ -402,16 +465,16 @@ class PrimalDualQP(Method[QuadraticProgram]):
         """
         data, valid_bounds, has_quadratic, dtype = _prepare_qp_data(problem, self.qptl_reg)
         backend = self._validate_configuration(has_quadratic=has_quadratic)
+        tol, kkt_reg = self._resolve_tolerances(dtype)
         n_vars = data.linear.shape[0]
         n_eq = data.eq_rhs.shape[0]
 
         if isinstance(self.adjoint, ImplicitAdjoint):
-            reg = jnp.asarray(self.kkt_reg, dtype=dtype)
-            eps = jnp.asarray(jnp.finfo(dtype).eps, dtype=dtype)
+            reg = jnp.asarray(kkt_reg, dtype=dtype)
             zero_x = jnp.zeros((n_vars,), dtype=dtype)
 
             def _optimality(z_vec: jax.Array) -> jax.Array:
-                """Active-set KKT stationarity residual ``(r_x, r_y)`` vanishing at ``z*``."""
+                """Strict-inequality Robinson normal-map KKT residual (Blondel et al. 2022)."""
                 x_var = z_vec[:n_vars]
                 y_var = z_vec[n_vars:]
                 x_sg = jax.lax.stop_gradient(x_var)
@@ -421,23 +484,14 @@ class PrimalDualQP(Method[QuadraticProgram]):
                 )
                 l_sg = jax.lax.stop_gradient(data.lower)
                 u_sg = jax.lax.stop_gradient(data.upper)
-                id_tol = (
-                    16.0 * eps * (1.0 + jnp.abs(x_sg))
-                    if self.polish
-                    else jnp.asarray(self.active_tol, dtype=dtype)
-                )
-                is_fixed = l_sg >= u_sg
-                at_lower = is_fixed | (
-                    jnp.isfinite(l_sg) & ((x_sg - g_sg <= l_sg) | (jnp.abs(x_sg - l_sg) <= id_tol))
-                )
-                at_upper = (
-                    (~at_lower)
-                    & jnp.isfinite(u_sg)
-                    & ((x_sg - g_sg >= u_sg) | (jnp.abs(x_sg - u_sg) <= id_tol))
-                )
+                finite_l_sg = jnp.isfinite(l_sg)
+                finite_u_sg = jnp.isfinite(u_sg)
+                is_fixed = finite_l_sg & finite_u_sg & (l_sg >= u_sg)
+                at_lower = is_fixed | (finite_l_sg & ((x_sg - g_sg) < l_sg))
+                at_upper = (~at_lower) & finite_u_sg & ((x_sg - g_sg) > u_sg)
                 fixed = at_lower | at_upper
-                safe_l = jnp.where(jnp.isfinite(l_sg), data.lower, zero_x)
-                safe_u = jnp.where(jnp.isfinite(u_sg), data.upper, zero_x)
+                safe_l = jnp.where(finite_l_sg, data.lower, zero_x)
+                safe_u = jnp.where(finite_u_sg, data.upper, zero_x)
                 x_bound = at_lower.astype(dtype) * safe_l + at_upper.astype(dtype) * safe_u
                 grad_x = (
                     data.quadratic @ x_var
@@ -457,6 +511,8 @@ class PrimalDualQP(Method[QuadraticProgram]):
                     valid_bounds,
                     backend=backend,
                     has_quadratic=has_quadratic,
+                    tol=tol,
+                    kkt_reg=kkt_reg,
                     checkpointed=False,
                 )
 
@@ -468,30 +524,34 @@ class PrimalDualQP(Method[QuadraticProgram]):
                 self.adjoint.linear_solver,
             )
         else:
-            sol_z, status, iters = self._run_primal_pipeline(
+            raw_z, status, iters = self._run_primal_pipeline(
                 data,
                 valid_bounds,
                 backend=backend,
                 has_quadratic=has_quadratic,
+                tol=tol,
+                kkt_reg=kkt_reg,
                 checkpointed=True,
             )
+            sol_z = guard_unconverged_tangents(raw_z, is_successful(status))
 
         primal = sol_z[:n_vars]
         dual_eq = sol_z[n_vars:]
         objective = 0.5 * jnp.dot(primal, data.quadratic @ primal) + jnp.dot(data.linear, primal)
+        zero = jnp.asarray(0.0, dtype=dtype)
+        dual_lower, dual_upper = _reconstruct_bound_duals(data, primal, dual_eq, status)
         measures = optimality_measures(
             jax.lax.stop_gradient(data),
             jax.lax.stop_gradient(primal),
             jax.lax.stop_gradient(dual_eq),
             eps_ratio=1.0,
         )
-        zero = jnp.asarray(0.0, dtype=dtype)
         return Solution(
             fields={
                 "primal": primal,
                 "dual_eq": dual_eq,
-                "dual_lower": measures.dual_lower,
-                "dual_upper": measures.dual_upper,
+                "dual_lower": dual_lower,
+                "dual_upper": dual_upper,
             },
             metrics={
                 "objective": objective,

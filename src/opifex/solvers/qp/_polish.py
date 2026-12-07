@@ -115,71 +115,95 @@ def solve_reduced_kkt(
 
 def polish_active_set(
     data: QPData,
-    active_lower_init: jax.Array,
-    active_upper_init: jax.Array,
+    init_masks: tuple[jax.Array, jax.Array],
+    init_point: tuple[jax.Array, jax.Array],
     *,
     kkt_reg: jax.Array,
     feasibility_tol: float,
     max_refine_iters: int,
     checkpointed: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Polish candidate active set with early-stopping Murty bound refinement.
+    """Polish candidate active set with bidirectional add/drop KKT refinement.
 
-    Stops as soon as the polished primal satisfies all box bounds within ``feasibility_tol``
-    or no new violated bounds are added, avoiding redundant KKT factorizations.
+    Follows Goldfarb & Idnani (1983), Murty (1988), and Stellato et al. (2020, §4.3):
+    adds any primal-violated bounds first; once primal-feasible, drops any non-fixed active
+    bounds whose reduced cost violates dual-sign complementarity. Preserves the previous
+    finite iterate if a KKT solve produces non-finite values.
 
     Args:
         data: Equality-box :class:`QPData`.
-        active_lower_init: Initial lower-active mask of shape ``(n,)``.
-        active_upper_init: Initial upper-active mask of shape ``(n,)``.
+        init_masks: Initial ``(active_lower, active_upper)`` indicator masks of shape ``(n,)``.
+        init_point: Fallback ``(primal, dual_eq)`` iterate from the forward solver.
         kkt_reg: Tikhonov regularization scalar for the reduced KKT solve.
-        feasibility_tol: Box-violation tolerance triggering active-set expansion.
+        feasibility_tol: Box-violation and dual-sign tolerance for active-set updates.
         max_refine_iters: Maximum number of active-set KKT solves.
         checkpointed: Whether to use a reverse-AD-compatible checkpointed loop.
 
     Returns:
         Tuple ``(primal, dual_eq, active_lower, active_upper)``.
     """
+    active_lower_init, active_upper_init = init_masks
+    primal_init, dual_eq_init = init_point
     dtype = data.linear.dtype
+    zero = jnp.asarray(0.0, dtype=dtype)
     tol = jnp.asarray(feasibility_tol, dtype=dtype)
+    hess = symmetrize(data.quadratic)
     finite_l = jnp.isfinite(data.lower)
     finite_u = jnp.isfinite(data.upper)
-    safe_l = jnp.where(finite_l, data.lower, jnp.asarray(0.0, dtype=dtype))
-    safe_u = jnp.where(finite_u, data.upper, jnp.asarray(0.0, dtype=dtype))
+    safe_l = jnp.where(finite_l, data.lower, zero)
+    safe_u = jnp.where(finite_u, data.upper, zero)
+    is_fixed = finite_l & finite_u & ((safe_u - safe_l) <= tol)
 
-    init_l = active_lower_init.astype(dtype)
+    init_l = jnp.maximum(active_lower_init.astype(dtype), is_fixed.astype(dtype))
     init_u = active_upper_init.astype(dtype) * (1.0 - init_l)
     init = _PolishCarry(
         active_lower=init_l,
         active_upper=init_u,
-        primal=jnp.zeros_like(data.linear),
-        dual_eq=jnp.zeros_like(data.eq_rhs),
+        primal=primal_init,
+        dual_eq=dual_eq_init,
         step_count=jnp.asarray(0, dtype=jnp.int32),
         done=jnp.asarray(False, dtype=jnp.bool_),
     )
 
     def _cond(carry: _PolishCarry) -> jax.Array:
-        """Continue refining while bounds remain violated within the refinement budget."""
+        """Continue refining while active set changes within the refinement budget."""
         return (~carry.done) & (carry.step_count < max_refine_iters)
 
     def _body(carry: _PolishCarry) -> _PolishCarry:
-        """Solve the reduced KKT system and add any newly violated box bounds."""
-        a_l = carry.active_lower
-        a_u = carry.active_upper * (1.0 - a_l)
-        x_pol, y_pol = solve_reduced_kkt(data, a_l, a_u, kkt_reg)
-        low_viol = (finite_l & (x_pol < safe_l - tol)).astype(dtype)
-        up_viol = (finite_u & (x_pol > safe_u + tol)).astype(dtype)
-        next_l = jnp.maximum(a_l, low_viol)
-        next_u = jnp.maximum(a_u, up_viol) * (1.0 - next_l)
-        no_new = jnp.all((next_l == a_l) & (next_u == a_u))
+        """Solve the reduced KKT system and update active bounds bidirectionally."""
+        a_l = jax.lax.stop_gradient(carry.active_lower)
+        a_u = jax.lax.stop_gradient(carry.active_upper * (1.0 - a_l))
+        # Double-where guard finished lanes under vmap + checkpointed AD so singular
+        # LU solves on completed lanes never leak NaN cotangents through _lu_jvp_inner.
+        safe_reg = jax.lax.stop_gradient(jnp.maximum(kkt_reg, jnp.asarray(1e-3, dtype=dtype)))
+        kkt_reg_in = jnp.where(carry.done, safe_reg, kkt_reg) if checkpointed else kkt_reg
+        x_pol, y_pol = solve_reduced_kkt(data, a_l, a_u, kkt_reg_in)
         nonfinite = (~jnp.all(jnp.isfinite(x_pol))) | (~jnp.all(jnp.isfinite(y_pol)))
+        x_safe = jnp.where(nonfinite, carry.primal, x_pol)
+        y_safe = jnp.where(nonfinite, carry.dual_eq, y_pol)
+
+        low_viol = finite_l & (x_safe < safe_l - tol)
+        up_viol = finite_u & (x_safe > safe_u + tol)
+        has_primal_viol = jnp.any(low_viol | up_viol)
+
+        grad_pol = hess @ x_safe + data.linear + data.eq_matrix.T @ y_safe
+        drop_l = (~has_primal_viol) & (~is_fixed) & (a_l > zero) & (grad_pol < -tol)
+        drop_u = (~has_primal_viol) & (~is_fixed) & (a_u > zero) & (grad_pol > tol)
+
+        next_l = jnp.where(
+            drop_l,
+            zero,
+            jnp.maximum(jnp.maximum(a_l, low_viol.astype(dtype)), is_fixed.astype(dtype)),
+        )
+        next_u = jnp.where(drop_u, zero, jnp.maximum(a_u, up_viol.astype(dtype))) * (1.0 - next_l)
+        no_change = jnp.all((next_l == a_l) & (next_u == a_u))
         return _PolishCarry(
-            active_lower=next_l,
-            active_upper=next_u,
-            primal=x_pol,
-            dual_eq=y_pol,
+            active_lower=jnp.where(nonfinite, a_l, next_l),
+            active_upper=jnp.where(nonfinite, a_u, next_u),
+            primal=x_safe,
+            dual_eq=y_safe,
             step_count=carry.step_count + jnp.asarray(1, dtype=jnp.int32),
-            done=no_new | nonfinite,
+            done=no_change | nonfinite,
         )
 
     loop_kind = "checkpointed" if checkpointed else "lax"

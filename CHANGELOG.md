@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (defaults):** `PrimalDualQP.max_iterations` now defaults to a finite `50_000`
+  (type `int`, removing unbounded `None` XLA loops), and `PrimalDualQP.tol` / `kkt_reg` default
+  to `None` (selecting `1e-6` / `1e-7` in `float64` and `1e-4` / `1e-4` in `float32`).
+- `opifex.solvers.qp`: `Solution.fields["dual_lower"]` and `["dual_upper"]` are now
+  differentiable with respect to problem parameters via KKT stationarity; `QPBackend.MPAX`
+  defers importing `mpax` until first use.
+- `opifex.solvers.proximal_gradient.fit_fractional_logit` now rejects constant-boundary target
+  vectors (`all(y == 0)` or `all(y == 1)`) with `ValueError` on concrete inputs and
+  `Status.INITIAL_FAILURE` under `jax.jit` (Albert & Anderson 1984), while continuing to solve
+  strictly interior constant targets `y = c in (0, 1)`.
+
+### Fixed
+
+- `opifex.solvers.qp`: added Banjac et al. (2019) / Applegate et al. (2024) primal and dual
+  infeasibility certificates (including `Q d_x = 0` for QPs) in `QPBackend.PDHG`, short-circuit
+  handling for crossed bounds `l > u`, strict three-measure monotone OSQP §4.3 polish acceptance
+  with bidirectional add/drop active-set refinement (preventing dual regression on
+  primal-degenerate LPs and near-bound interior optima), strict-inequality Robinson normal-map
+  implicit differentiation, small-norm LP step-size clamping, `m = 0` MPAX padding, `NaN`/`Inf`
+  hyperparameter validation, `RecursiveCheckpointAdjoint` unconverged `NaN` tangent poisoning,
+  and finished-lane double-where `stop_gradient` guards under `vmap`.
+- `opifex.solvers.proximal_gradient`: fixed Lipschitz-scaled `float32` `STALLED_SUCCESS`
+  certification with unit-step KKT cross-check (Beck 2017, Thm. 10.7), adapted `final_eta`
+  scaling inside backtracking `ImplicitAdjoint`, `inner_while_loop` checkpointing for
+  backtracking, `stop_gradient` on `fit_fractional_logit`'s SVD spectral-norm step size,
+  inactive `prox_l1` reverse-mode `NaN` propagation on unconverged solves, `NaN`/`Inf`
+  hyperparameter validation, and `RecursiveCheckpointAdjoint` tangent guards.
+- `opifex.core.solver.solve_custom_root_with_aux`: floored auxiliary packing dtype to `float32`
+  so `float16`/`bfloat16` solves do not truncate integer step counts.
+- `docs/api/solvers.md`: documented `QPData`, `project_box`, and `mpax_available`.
+
 ## [0.2.19] - 2026-12-05
 
 ### Added
