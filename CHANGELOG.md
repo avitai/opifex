@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-07
+
 ### Changed
 
 - **Breaking (defaults):** `PrimalDualQP.max_iterations` now defaults to a finite `50_000`
