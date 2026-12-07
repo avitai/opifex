@@ -34,8 +34,11 @@ from substrax.control_flow import while_loop
 from substrax.math import safe_divide, safe_norm
 
 from opifex.solvers.qp._equilibration import (
+    dual_infeasibility_certificate,
     is_optimal,
+    max_abs,
     optimality_measures,
+    primal_infeasibility_certificate,
     project_box,
     QPData,
     symmetrize,
@@ -51,6 +54,8 @@ _NECESSARY_REDUCTION: float = 0.8
 _PRIMAL_WEIGHT_SMOOTHING: float = 0.5
 _MIN_PRIMAL_WEIGHT: float = 1e-5
 _MAX_PRIMAL_WEIGHT: float = 1e5
+_INFEAS_TOL_FLOOR: float = 1e-8
+_INFEAS_EPS_MULT: float = 100.0
 
 
 class _PDHGState(struct.PyTreeNode):
@@ -67,6 +72,8 @@ class _PDHGState(struct.PyTreeNode):
     primal_weight: jax.Array
     iteration: jax.Array
     converged: jax.Array
+    primal_infeasible: jax.Array
+    dual_infeasible: jax.Array
 
 
 def _estimate_matrix_norm(matrix: jax.Array, n_iters: int = _POWER_ITER_SWEEPS) -> jax.Array:
@@ -127,7 +134,9 @@ def _step_sizes(
     dtype = primal_weight.dtype
     safety = jnp.asarray(_STEP_SAFETY, dtype=dtype)
     tiny = jnp.asarray(jnp.finfo(dtype).eps, dtype=dtype)
-    a_eff = jnp.maximum(a_norm, jnp.where(q_norm > tiny, jnp.asarray(0.0, dtype=dtype), 1.0))
+    zero = jnp.asarray(0.0, dtype=dtype)
+    one = jnp.asarray(1.0, dtype=dtype)
+    a_eff = jnp.where(a_norm > tiny, a_norm, jnp.where(q_norm > tiny, zero, one))
     l_over_w = q_norm / primal_weight
     disc = l_over_w * l_over_w + 4.0 * safety * a_eff * a_eff
     denom = l_over_w + jnp.sqrt(jnp.maximum(disc, tiny * tiny))
@@ -162,7 +171,11 @@ def _weighted_kkt_residual(
     """Evaluate weighted KKT restart score (Applegate et al. 2023)."""
     measures = optimality_measures(data, primal, dual_eq, eps_ratio=1.0)
     if is_lp:
-        return jnp.maximum(primal_weight * measures.primal_residual_norm, measures.absolute_gap)
+        dual_norm = max_abs(measures.dual_residual)
+        return jnp.maximum(
+            jnp.maximum(primal_weight * measures.primal_residual_norm, dual_norm / primal_weight),
+            measures.absolute_gap,
+        )
     return jnp.maximum(
         jnp.maximum(
             primal_weight * measures.relative_primal_residual,
@@ -204,6 +217,8 @@ def _take_step(
         primal_weight=state.primal_weight,
         iteration=state.iteration + jnp.asarray(1, dtype=jnp.int32),
         converged=state.converged,
+        primal_infeasible=state.primal_infeasible,
+        dual_infeasible=state.dual_infeasible,
     )
 
 
@@ -257,29 +272,46 @@ def _apply_restart(state: _PDHGState, data: QPData, *, is_lp: bool) -> _PDHGStat
         primal_weight=new_weight,
         iteration=state.iteration,
         converged=state.converged,
+        primal_infeasible=state.primal_infeasible,
+        dual_infeasible=state.dual_infeasible,
     )
     return jax.tree.map(lambda a, b: jnp.where(do_restart, a, b), restarted, state)
+
+
+def _sanitize_finished_state(state: _PDHGState, done: jax.Array) -> _PDHGState:
+    """Double-where guard finished/nonfinite lanes so vmap + checkpoint AD stays finite."""
+
+    def _guard_leaf(leaf: jax.Array) -> jax.Array:
+        """Replace non-finite values on completed lanes with stop-gradient zeros."""
+        if not jnp.issubdtype(leaf.dtype, jnp.inexact):
+            return leaf
+        clean = jax.lax.stop_gradient(jnp.where(jnp.isfinite(leaf), leaf, jnp.zeros_like(leaf)))
+        return jnp.where(done, clean, leaf)
+
+    return jax.tree.map(_guard_leaf, state)
 
 
 def run_pdhg(
     data: QPData,
     *,
     tol: float,
-    max_iterations: int | None,
+    max_iterations: int,
     is_lp: bool,
     checkpointed: bool = False,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Run restarted Condat-Vũ PDHG and return ``(primal, dual_eq, iterations)``.
+    valid_bounds: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Run restarted Condat-Vũ PDHG with QP/LP infeasibility detection.
 
     Args:
         data: Equilibrated equality-box :class:`QPData`.
         tol: PDLP relative optimality tolerance.
-        max_iterations: Optional outer step limit; ``None`` runs until ``tol`` is met.
+        max_iterations: Positive finite outer step limit.
         is_lp: Whether the problem has zero quadratic term.
         checkpointed: Whether to run the outer loop with reverse-mode checkpointing.
+        valid_bounds: Optional scalar boolean array; when ``False``, exits at iteration 0.
 
     Returns:
-        Tuple ``(primal, dual_eq, num_iterations)``.
+        Tuple ``(primal, dual_eq, primal_infeasible, dual_infeasible, num_iterations)``.
     """
     dtype = data.linear.dtype
     sym_data = QPData(
@@ -298,6 +330,11 @@ def run_pdhg(
     x0 = project_box(jnp.zeros_like(sym_data.linear), sym_data.lower, sym_data.upper)
     y0 = jnp.zeros_like(sym_data.eq_rhs)
     init_weight = _initial_primal_weight(sym_data.linear, sym_data.eq_rhs)
+    init_done = (
+        jnp.asarray(False, dtype=jnp.bool_)
+        if valid_bounds is None
+        else (~jnp.asarray(valid_bounds, dtype=jnp.bool_))
+    )
     init = _PDHGState(
         primal=x0,
         dual_eq=y0,
@@ -309,30 +346,50 @@ def run_pdhg(
         last_reduction_ratio=jnp.asarray(1.0, dtype=dtype),
         primal_weight=init_weight,
         iteration=jnp.asarray(0, dtype=jnp.int32),
-        converged=jnp.asarray(False, dtype=jnp.bool_),
+        converged=init_done,
+        primal_infeasible=jnp.asarray(False, dtype=jnp.bool_),
+        dual_infeasible=jnp.asarray(False, dtype=jnp.bool_),
     )
     tol_arr = jnp.asarray(tol, dtype=dtype)
-    limit = int(jnp.iinfo(jnp.int32).max) if max_iterations is None else int(max_iterations)
+    eps_infeas = jnp.asarray(
+        max(_INFEAS_TOL_FLOOR, _INFEAS_EPS_MULT * float(jnp.finfo(dtype).eps)),
+        dtype=dtype,
+    )
+    limit = int(max_iterations)
     inner_indices = jnp.arange(_TERMINATION_EVAL_FREQ, dtype=jnp.int32)
 
     def _outer(state: _PDHGState) -> _PDHGState:
-        """Check termination on the average, run restarts, and advance one block."""
+        """Check optimality and infeasibility certificates, restart, and advance one block."""
         x_eval, y_eval = _average_or_current(state)
         measures = optimality_measures(sym_data, x_eval, y_eval, eps_ratio=1.0)
         nonfinite = (~jnp.all(jnp.isfinite(x_eval))) | (~jnp.all(jnp.isfinite(y_eval)))
-        done = is_optimal(measures, tol_arr) | (state.iteration >= limit) | nonfinite
-        state_checked = state.replace(converged=done)
+        opt = (~nonfinite) & is_optimal(measures, tol_arr)
+        check_inf = (~opt) & (~nonfinite) & (state.iteration >= _TERMINATION_EVAL_FREQ)
+        p_inf = check_inf & primal_infeasibility_certificate(sym_data, state.dual_eq, eps_infeas)
+        d_inf = (
+            check_inf
+            & (~p_inf)
+            & dual_infeasibility_certificate(sym_data, state.primal - x0, eps_infeas)
+        )
+        done = opt | p_inf | d_inf | (state.iteration >= limit) | nonfinite
+        state_checked = state.replace(
+            converged=done,
+            primal_infeasible=p_inf,
+            dual_infeasible=d_inf,
+        )
 
         def _advance(cur: _PDHGState) -> _PDHGState:
             """Apply restart scheme and run up to ``_TERMINATION_EVAL_FREQ`` PDHG steps."""
-            restarted = _apply_restart(cur, sym_data, is_lp=is_lp)
+            cur_safe = _sanitize_finished_state(cur, done) if checkpointed else cur
+            restarted = _apply_restart(cur_safe, sym_data, is_lp=is_lp)
             tau, sigma = _step_sizes(restarted.primal_weight, a_norm, q_norm)
             n_steps = jnp.minimum(_TERMINATION_EVAL_FREQ, limit - restarted.iteration)
 
             def _inner(s: _PDHGState, step_idx: jax.Array) -> tuple[_PDHGState, None]:
                 """Masked single PDHG step."""
                 active = step_idx < n_steps
-                nxt = _take_step(s, sym_data, tau, sigma)
+                s_in = _sanitize_finished_state(s, ~active) if checkpointed else s
+                nxt = _take_step(s_in, sym_data, tau, sigma)
                 return jax.tree.map(lambda a, b: jnp.where(active, a, b), nxt, s), None
 
             advanced, _ = jax.lax.scan(_inner, restarted, inner_indices)
@@ -340,14 +397,11 @@ def run_pdhg(
 
         return jax.lax.cond(done, lambda s: s, _advance, state_checked)
 
-    if max_iterations is not None:
-        max_outer = max(1, (limit + _TERMINATION_EVAL_FREQ - 1) // _TERMINATION_EVAL_FREQ) + 1
-        kind = "checkpointed" if checkpointed else "lax"
-        final = while_loop(lambda s: ~s.converged, _outer, init, kind=kind, max_steps=max_outer)
-    else:
-        final = while_loop(lambda s: ~s.converged, _outer, init, kind="lax")
+    max_outer = max(1, (limit + _TERMINATION_EVAL_FREQ - 1) // _TERMINATION_EVAL_FREQ) + 1
+    kind = "checkpointed" if checkpointed else "lax"
+    final = while_loop(lambda s: ~s.converged, _outer, init, kind=kind, max_steps=max_outer)
     x_out, y_out = _average_or_current(final)
-    return x_out, y_out, final.iteration
+    return x_out, y_out, final.primal_infeasible, final.dual_infeasible, final.iteration
 
 
 def identify_active_set_from_dual(
@@ -356,13 +410,17 @@ def identify_active_set_from_dual(
     dual_eq: jax.Array,
     active_tol: float,
 ) -> tuple[jax.Array, jax.Array]:
-    """Identify active bounds using primal proximity and reduced-cost signs (Stellato 2020 §5.2).
+    """Identify active bounds via Robinson projected-gradient sign (Stellato 2020 §4.3).
+
+    Avoids pinning strictly interior points near a bound based on primal proximity alone:
+    a bound is marked active only when fixed (``u - l <= active_tol``) or when the
+    projected-gradient step pushes strictly across the bound (``x - g < l`` / ``x - g > u``).
 
     Args:
         data: Equality-box :class:`QPData`.
         primal: Approximate primal vector of shape ``(n,)``.
         dual_eq: Approximate equality multiplier vector of shape ``(m,)``.
-        active_tol: Activity threshold for both primal proximity and reduced-cost sign.
+        active_tol: Fixed-variable tolerance for equal lower and upper bounds.
 
     Returns:
         Tuple ``(active_lower, active_upper)`` of mutually exclusive ``{0, 1}`` masks.
@@ -375,12 +433,7 @@ def identify_active_set_from_dual(
     safe_l = jnp.where(finite_l, data.lower, primal)
     safe_u = jnp.where(finite_u, data.upper, primal)
 
-    near_l = (finite_l & (jnp.abs(primal - safe_l) <= tol)).astype(dtype)
-    near_u = (finite_u & (jnp.abs(primal - safe_u) <= tol)).astype(dtype)
-    sign_l = (finite_l & (grad_x > tol)).astype(dtype)
-    sign_u = (finite_u & (grad_x < -tol)).astype(dtype)
-    fixed = (finite_l & finite_u & ((safe_u - safe_l) <= tol)).astype(dtype)
-
-    active_l = jnp.maximum(jnp.maximum(near_l, sign_l), fixed)
-    active_u = jnp.maximum(near_u, sign_u) * (1.0 - active_l)
+    fixed = finite_l & finite_u & ((safe_u - safe_l) <= tol)
+    active_l = (fixed | (finite_l & ((primal - grad_x) < safe_l))).astype(dtype)
+    active_u = ((~fixed) & finite_u & ((primal - grad_x) > safe_u)).astype(dtype) * (1.0 - active_l)
     return active_l, active_u

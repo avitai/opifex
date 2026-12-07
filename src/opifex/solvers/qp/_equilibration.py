@@ -356,3 +356,134 @@ def is_optimal(measures: OptimalityMeasures, tol: jax.Array) -> jax.Array:
         & (measures.relative_primal_residual <= tol)
         & (measures.relative_gap <= tol)
     )
+
+
+def primal_infeasibility_certificate(
+    data: QPData,
+    dual_ray: jax.Array,
+    eps_infeas: jax.Array,
+) -> jax.Array:
+    """Test whether ``dual_ray`` certifies primal infeasibility via Farkas' lemma.
+
+    Follows Banjac et al. (2019, Prop. 3.1), Stellato et al. (2020, §3.4), and
+    Applegate et al. (2024, SIOPT) under sign convention
+    ``L(x, y) = 0.5 x^T Q x + q^T x + y^T(A x - b)``: with ``r = A^T d_y`` and
+    box-supported part ``r_hat``, primal infeasibility is certified when
+    ``phi_D(d_y) = -b^T d_y + sum(l * r_hat_+ + u * r_hat_-) > 0`` and
+    ``||r - r_hat||_inf <= eps_infeas * phi_D(d_y)``.
+
+    Args:
+        data: Canonical or equilibrated :class:`QPData`.
+        dual_ray: Candidate dual Farkas ray ``d_y`` of shape ``(m,)``.
+        eps_infeas: Relative infeasibility certificate tolerance.
+
+    Returns:
+        Scalar boolean array indicating certified primal infeasibility.
+    """
+    dtype = dual_ray.dtype
+    zero = jnp.asarray(0.0, dtype=dtype)
+    tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+    finite_l = jnp.isfinite(data.lower)
+    finite_u = jnp.isfinite(data.upper)
+    at_dy = data.eq_matrix.T @ dual_ray
+    r_hat = jnp.maximum(at_dy, zero) * finite_l + jnp.minimum(at_dy, zero) * finite_u
+    r_viol = at_dy - r_hat
+    scale = jnp.maximum(max_abs(dual_ray), max_abs(r_hat))
+    safe_scale = jnp.where(scale > tiny, scale, jnp.asarray(1.0, dtype=dtype))
+    dy_n = dual_ray / safe_scale
+    r_hat_n = r_hat / safe_scale
+    r_viol_n = r_viol / safe_scale
+
+    safe_l = jnp.where(finite_l, data.lower, zero)
+    safe_u = jnp.where(finite_u, data.upper, zero)
+    bound_term = jnp.sum(
+        jnp.where(
+            r_hat_n > zero,
+            safe_l * r_hat_n,
+            jnp.where(r_hat_n < zero, safe_u * r_hat_n, zero),
+        )
+    )
+    ray_obj = -jnp.dot(data.eq_rhs, dy_n) + bound_term
+    return (
+        (scale > tiny)
+        & jnp.isfinite(ray_obj)
+        & (ray_obj > zero)
+        & (max_abs(r_viol_n) <= eps_infeas * ray_obj)
+    )
+
+
+def dual_infeasibility_certificate(
+    data: QPData,
+    primal_ray: jax.Array,
+    eps_infeas: jax.Array,
+) -> jax.Array:
+    """Test whether ``primal_ray`` certifies dual infeasibility (primal unboundedness).
+
+    Follows Banjac et al. (2019, Prop. 3.1) and Stellato et al. (2020, §3.4): for a
+    convex QP with ``Q >= 0``, ``d_x != 0`` certifies dual infeasibility when
+    ``q^T d_x < 0``, ``Q d_x = 0``, ``A d_x = 0``, and ``d_x`` lies in the box
+    recession cone ``[l, u]^inf``.
+
+    Args:
+        data: Canonical or equilibrated :class:`QPData`.
+        primal_ray: Candidate primal recession ray ``d_x`` of shape ``(n,)``.
+        eps_infeas: Relative infeasibility certificate tolerance.
+
+    Returns:
+        Scalar boolean array indicating certified dual infeasibility.
+    """
+    dtype = primal_ray.dtype
+    zero = jnp.asarray(0.0, dtype=dtype)
+    tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+    scale = max_abs(primal_ray)
+    safe_scale = jnp.where(scale > tiny, scale, jnp.asarray(1.0, dtype=dtype))
+    dx = primal_ray / safe_scale
+    lin_obj = jnp.dot(data.linear, dx)
+    q_viol = max_abs(data.quadratic @ dx)
+    a_viol = max_abs(data.eq_matrix @ dx)
+    l_viol = max_abs(jnp.where(jnp.isfinite(data.lower), jnp.maximum(-dx, zero), zero))
+    u_viol = max_abs(jnp.where(jnp.isfinite(data.upper), jnp.maximum(dx, zero), zero))
+    max_viol = jnp.maximum(jnp.maximum(q_viol, a_viol), jnp.maximum(l_viol, u_viol))
+    return (
+        (scale > tiny)
+        & jnp.isfinite(lin_obj)
+        & (lin_obj < zero)
+        & (max_viol <= eps_infeas * (-lin_obj))
+    )
+
+
+def polish_improves_measures(
+    fwd: OptimalityMeasures,
+    pol: OptimalityMeasures,
+    pol_finite: jax.Array,
+    tol: jax.Array,
+) -> jax.Array:
+    """Return ``True`` iff polished residuals strictly improve without regressing any metric.
+
+    Enforces monotone three-measure acceptance across primal, dual, and duality-gap
+    residuals (Stellato et al. 2020 §4.3, guarding against one-sided regressions).
+
+    Args:
+        fwd: Optimality measures of the unpolished forward iterate.
+        pol: Optimality measures of the polished candidate iterate.
+        pol_finite: Scalar boolean indicating all polished primal/dual entries are finite.
+        tol: Target relative optimality tolerance.
+
+    Returns:
+        Scalar boolean array indicating whether the polished iterate should be accepted.
+    """
+    fwd_max = jnp.maximum(
+        jnp.maximum(fwd.relative_primal_residual, fwd.relative_dual_residual),
+        fwd.relative_gap,
+    )
+    pol_max = jnp.maximum(
+        jnp.maximum(pol.relative_primal_residual, pol.relative_dual_residual),
+        pol.relative_gap,
+    )
+    no_regression = (
+        (pol.relative_primal_residual <= jnp.maximum(fwd.relative_primal_residual, tol))
+        & (pol.relative_dual_residual <= jnp.maximum(fwd.relative_dual_residual, tol))
+        & (pol.relative_gap <= jnp.maximum(fwd.relative_gap, tol))
+    )
+    newly_optimal = is_optimal(pol, tol) & (~is_optimal(fwd, tol))
+    return pol_finite & (newly_optimal | (no_regression & (pol_max < fwd_max)))

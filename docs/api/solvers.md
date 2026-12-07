@@ -25,14 +25,17 @@ operators, and Papke & Wooldridge (1996) fractional-logit regression.
 
 ## Equality- and Box-Constrained Quadratic & Linear Programming
 
-Restarted Condat-Vũ / Chambolle-Pock PDHG with Ruiz equilibration, reduced `(n + m)` active-set
-KKT polish, optional MPAX LP backend, and `jax.lax.custom_root` forward/reverse implicit
-differentiation.
+Restarted Condat-Vũ / Chambolle-Pock PDHG with Ruiz equilibration, QP/LP primal and dual
+infeasibility certificates (Banjac et al. 2019; Applegate et al. 2024), reduced `(n + m)`
+active-set KKT polish with strict monotone OSQP §4.3 residual acceptance, optional lazy-loaded
+MPAX LP backend, and `jax.lax.custom_root` forward/reverse implicit differentiation across
+primal, equality-dual, and bound-dual outputs.
 
 ::: opifex.solvers.qp
     options:
       members:
         - QPBackend
+        - QPData
         - QuadraticProgram
         - PrimalDualQP
         - solve_qp
@@ -40,3 +43,5 @@ differentiation.
         - OptimalityMeasures
         - ruiz_equilibrate
         - optimality_measures
+        - project_box
+        - mpax_available
