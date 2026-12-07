@@ -198,7 +198,9 @@ def solve_custom_root_with_aux(
     Returns:
         Tuple ``(guarded_sol_vec, status_i32, steps_i32, *extra_aux)``.
     """
-    aux_dtype = jnp.finfo(init_vec.dtype).dtype
+    # Floor auxiliary packing precision to float32 so low-precision solves (float16/bfloat16)
+    # do not truncate integer step counts above 256 while preserving float64 when active.
+    aux_dtype = jnp.promote_types(jnp.finfo(init_vec.dtype).dtype, jnp.float32)
 
     def _root_solver(
         _: Callable[[jax.Array], jax.Array],
