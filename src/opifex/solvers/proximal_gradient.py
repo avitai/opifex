@@ -60,6 +60,7 @@ References:
 from __future__ import annotations
 
 import inspect
+import math
 from typing import Any, TYPE_CHECKING
 
 import jax
@@ -72,12 +73,13 @@ from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoi
 from opifex.core.solver.implicit import (
     call_unary_or_binary,
     cast_inexact_pytree,
+    guard_unconverged_tangents,
     infer_inexact_dtype,
     solve_custom_root_with_aux,
 )
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
+from opifex.core.solver.status import is_successful, Status
 
 
 if TYPE_CHECKING:
@@ -86,14 +88,17 @@ if TYPE_CHECKING:
 
 _BACKTRACK_ROUNDOFF_CUSHION: float = 8.0
 _FRACTIONAL_MEAN_CLIP: float = 1e-6
+_STALL_FLOOR_MAX_RATIO: float = 1e-2
 
 
 def _soft_threshold_array(u: jax.Array, threshold: jax.Array | float) -> jax.Array:
-    """Apply exact soft-thresholding with clean zero-kink and zero-threshold derivatives.
+    """Apply exact soft-thresholding with clean zero-kink and unconverged-NaN propagation.
 
-    Using ``relu(u - lam) - relu(-u - lam)`` yields zero derivative at the inactive boundary
-    ``|u| == lam > 0`` (consistent with ``w == 0``), while guarding ``(lam <= 0) & (u == 0)``
-    preserves unit derivative ``d/du = 1`` for unpenalized coordinates that land at zero.
+    Multiplying by binary float masks ``(u > lam)`` and ``(u < -lam)`` yields zero derivative
+    at the inactive boundary ``|u| <= lam`` for finite cotangents while preserving IEEE-754
+    ``0.0 * NaN = NaN`` propagation when an outer status guard poisons reverse cotangents.
+    Guarding ``(lam <= 0) & (u == 0)`` preserves unit derivative ``d/du = 1`` for unpenalized
+    coordinates that land at zero.
 
     Args:
         u: Input floating array.
@@ -103,7 +108,9 @@ def _soft_threshold_array(u: jax.Array, threshold: jax.Array | float) -> jax.Arr
         Soft-thresholded array with the same shape and dtype as ``u``.
     """
     lam = jnp.asarray(threshold, dtype=u.dtype)
-    shrunk = jax.nn.relu(u - lam) - jax.nn.relu(-u - lam)
+    pos_mask = (u > lam).astype(u.dtype)
+    neg_mask = (u < -lam).astype(u.dtype)
+    shrunk = pos_mask * (u - lam) + neg_mask * (u + lam)
     return jnp.where((lam <= 0.0) & (u == 0.0), u, shrunk)
 
 
@@ -278,16 +285,23 @@ def _backtrack_step(
     """Find a step size satisfying the quadratic majorization inequality."""
     dtype = y_k.dtype
     eps = float(jnp.finfo(dtype).eps)
+    tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
     cushion = _BACKTRACK_ROUNDOFF_CUSHION * eps * (jnp.abs(f_y) + 1.0)
     factor_arr = jnp.asarray(method.backtrack_factor, dtype=dtype)
 
     def _eval_cand(eta: jax.Array) -> tuple[jax.Array, jax.Array]:
         """Evaluate proximal trial step and majorization inequality at step ``eta``."""
-        x_cand = prox_vec(y_k - eta * g_y, eta)
+        safe_eta = jnp.maximum(eta, tiny)
+        x_cand = prox_vec(y_k - safe_eta * g_y, safe_eta)
         diff = x_cand - y_k
         f_cand = smooth_vec(x_cand)
-        quad_bound = f_y + jnp.dot(g_y, diff) + (0.5 / eta) * jnp.dot(diff, diff) + cushion
-        ok = jnp.isfinite(f_cand) & jnp.all(jnp.isfinite(x_cand)) & (f_cand <= quad_bound)
+        quad_bound = f_y + jnp.dot(g_y, diff) + (0.5 / safe_eta) * jnp.dot(diff, diff) + cushion
+        ok = (
+            (eta > tiny)
+            & jnp.isfinite(f_cand)
+            & jnp.all(jnp.isfinite(x_cand))
+            & (f_cand <= quad_bound)
+        )
         return x_cand, ok
 
     x0, ok0 = _eval_cand(eta_init)
@@ -313,15 +327,15 @@ def _backtrack_step(
             bt_steps=c.bt_steps + jnp.asarray(1, dtype=jnp.int32),
         )
 
-    final_bt = method.adjoint.while_loop(
+    final_bt = method.adjoint.inner_while_loop(
         bt_cond, bt_body, init_bt, max_steps=method.max_backtrack_steps
     )
     return final_bt.x_cand, final_bt.eta
 
 
-def _pg_status(final: _PGCarry) -> jax.Array:
+def _pg_status(final: _PGCarry, *, valid_inputs: jax.Array) -> jax.Array:
     """Map final proximal-gradient loop state to a traced ``int32`` :class:`Status`."""
-    return jnp.where(
+    outcome = jnp.where(
         final.has_nonfinite,
         jnp.asarray(int(Status.NONFINITE), dtype=jnp.int32),
         jnp.where(
@@ -333,6 +347,11 @@ def _pg_status(final: _PGCarry) -> jax.Array:
                 jnp.asarray(int(Status.MAX_ITERS), dtype=jnp.int32),
             ),
         ),
+    )
+    return jnp.where(
+        valid_inputs,
+        outcome,
+        jnp.asarray(int(Status.INITIAL_FAILURE), dtype=jnp.int32),
     )
 
 
@@ -367,6 +386,8 @@ def _run_pg_loop(
     x0: jax.Array,
     lipschitz: jax.Array | None,
     method: ProximalGradient,
+    *,
+    valid_inputs: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Run proximal gradient / adaptive-restart FISTA with one gradient call per step."""
     dtype = x0.dtype
@@ -375,6 +396,11 @@ def _run_pg_loop(
     one = jnp.asarray(1.0, dtype=dtype)
     zero_f = jnp.asarray(0.0, dtype=dtype)
     eps_arr = jnp.asarray(float(jnp.finfo(dtype).eps), dtype=dtype)
+    inputs_ok = (
+        jnp.asarray(True, dtype=jnp.bool_)
+        if valid_inputs is None
+        else jnp.asarray(valid_inputs, dtype=jnp.bool_)
+    )
 
     fixed_eta = None if lipschitz is None else one / jnp.asarray(lipschitz, dtype=dtype)
     init_eta = jnp.asarray(method.initial_step, dtype=dtype) if fixed_eta is None else fixed_eta
@@ -391,9 +417,9 @@ def _run_pg_loop(
         at_x=jnp.asarray(True, dtype=jnp.bool_),
         step_size=init_eta,
         step_count=jnp.asarray(0, dtype=jnp.int32),
-        converged=jnp.asarray((~lip_bad) & (x0.size == 0), dtype=jnp.bool_),
+        converged=jnp.asarray((~inputs_ok) | ((~lip_bad) & (x0.size == 0)), dtype=jnp.bool_),
         stalled_success=jnp.asarray(False, dtype=jnp.bool_),
-        has_nonfinite=jnp.asarray(lip_bad, dtype=jnp.bool_),
+        has_nonfinite=jnp.asarray(inputs_ok & lip_bad, dtype=jnp.bool_),
     )
 
     def cond_fn(c: _PGCarry) -> jax.Array:
@@ -407,14 +433,23 @@ def _run_pg_loop(
 
     def body_fn(c: _PGCarry) -> _PGCarry:
         """Execute one single-gradient proximal step and certify KKT when ``y == x``."""
-        f_y, g_y = val_and_grad(c.y)
+        lane_done = c.converged | c.stalled_success | c.has_nonfinite
+        y_in = jnp.where(
+            lane_done,
+            jax.lax.stop_gradient(jnp.where(jnp.isfinite(c.y), c.y, jnp.zeros_like(c.y))),
+            c.y,
+        )
+        eta_in = jnp.where(
+            lane_done,
+            jax.lax.stop_gradient(jnp.where(jnp.isfinite(c.step_size), c.step_size, one)),
+            c.step_size,
+        )
+        f_y, g_y = val_and_grad(y_in)
         if fixed_eta is not None:
             eta_next = fixed_eta
-            x_next = prox_vec(c.y - eta_next * g_y, eta_next)
+            x_next = prox_vec(y_in - eta_next * g_y, eta_next)
         else:
-            x_next, eta_next = _backtrack_step(
-                smooth_vec, prox_vec, c.y, f_y, g_y, c.step_size, method
-            )
+            x_next, eta_next = _backtrack_step(smooth_vec, prox_vec, y_in, f_y, g_y, eta_in, method)
 
         step_nonfinite = (
             (~jnp.isfinite(f_y))
@@ -423,26 +458,36 @@ def _run_pg_loop(
             | (~jnp.isfinite(eta_next))
             | (eta_next <= zero_f)
         )
-        safe_x = jnp.where(step_nonfinite, c.x, x_next)
-        safe_eta = jnp.where(step_nonfinite, c.step_size, eta_next)
+        # Double-where guard prevents 0 * NaN cotangent leaks under RecursiveCheckpointAdjoint.
+        clean_x_next = jnp.where(step_nonfinite, jax.lax.stop_gradient(c.x), x_next)
+        clean_eta_next = jnp.where(step_nonfinite, jax.lax.stop_gradient(eta_in), eta_next)
+        safe_x = jnp.where(step_nonfinite, c.x, clean_x_next)
+        safe_eta = jnp.where(step_nonfinite, eta_in, clean_eta_next)
         map_y = jnp.where(
             step_nonfinite,
             jnp.asarray(jnp.inf, dtype=dtype),
-            jnp.max(jnp.abs(c.y - safe_x)) / safe_eta if safe_x.size > 0 else zero_f,
+            jnp.max(jnp.abs(y_in - safe_x)) / safe_eta if safe_x.size > 0 else zero_f,
         )
         x_scale = jnp.max(jnp.abs(safe_x)) + one if safe_x.size > 0 else one
         step_move = jnp.max(jnp.abs(safe_x - c.x)) if safe_x.size > 0 else zero_f
 
-        # When c.at_x is True (c.y == c.x), map_y is identically ||G_eta(c.x)||_inf.
-        # When c.at_x is False (extrapolated y != x), approaching tolerance forces a
-        # momentum reset so the very next single-gradient step certifies exact KKT at x.
+        # When c.at_x is True (y == x), map_y is ||G_eta(x)||_inf = step_move / eta.
+        # At a 1-2 ULP primal stall (step_move <= 2 * eps * x_scale), the achievable gradient-
+        # mapping floor scales with L = 1 / eta; cross-check the unit-step KKT residual
+        # G_1(x) = x - prox_g(x - grad f(x)) (Beck 2017, Thm. 10.7) and reject stalls when
+        # 4 * eps / eta >= _STALL_FLOOR_MAX_RATIO (step too tiny for working precision).
+        inv_eta = jnp.maximum(one, one / safe_eta)
+        stall_grad_floor = 4.0 * eps_arr * inv_eta * x_scale
+        unit_kkt = jnp.max(jnp.abs(y_in - prox_vec(y_in - g_y, one))) if safe_x.size > 0 else zero_f
         converged_next = (~step_nonfinite) & c.at_x & (map_y <= tol_arr)
         stalled_ok = (
             (~step_nonfinite)
             & c.at_x
             & (~converged_next)
             & (step_move <= 2.0 * eps_arr * x_scale)
-            & (map_y <= eps_arr * x_scale)
+            & ((4.0 * eps_arr * inv_eta) < _STALL_FLOOR_MAX_RATIO)
+            & (map_y <= stall_grad_floor)
+            & (unit_kkt <= stall_grad_floor)
         )
         done = converged_next | stalled_ok
         near_done = (
@@ -468,7 +513,7 @@ def _run_pg_loop(
         )
 
     final = method.adjoint.while_loop(cond_fn, body_fn, init_carry, max_steps=method.max_iterations)
-    return final.x, _pg_status(final), final.step_count, final.step_size
+    return final.x, _pg_status(final, valid_inputs=inputs_ok), final.step_count, final.step_size
 
 
 class ProximalGradient(Method[CompositeOptimizationProblem]):
@@ -509,19 +554,19 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
 
     def _validate_configuration(self) -> None:
         """Validate static solver hyperparameters on the host at trace time."""
-        if self.max_iterations < 1:
+        if isinstance(self.max_iterations, bool) or self.max_iterations < 1:
             msg = f"max_iterations must be at least 1, got {self.max_iterations}"
             raise ValueError(msg)
-        if self.tol < 0.0:
-            msg = f"tol must be non-negative, got {self.tol}"
+        if not math.isfinite(self.tol) or self.tol < 0.0:
+            msg = f"tol must be finite and non-negative, got {self.tol}"
             raise ValueError(msg)
-        if self.initial_step <= 0.0:
-            msg = f"initial_step must be positive, got {self.initial_step}"
+        if not math.isfinite(self.initial_step) or self.initial_step <= 0.0:
+            msg = f"initial_step must be finite and positive, got {self.initial_step}"
             raise ValueError(msg)
-        if not 0.0 < self.backtrack_factor < 1.0:
+        if not math.isfinite(self.backtrack_factor) or not 0.0 < self.backtrack_factor < 1.0:
             msg = f"backtrack_factor must lie in (0, 1), got {self.backtrack_factor}"
             raise ValueError(msg)
-        if self.max_backtrack_steps < 1:
+        if isinstance(self.max_backtrack_steps, bool) or self.max_backtrack_steps < 1:
             msg = f"max_backtrack_steps must be at least 1, got {self.max_backtrack_steps}"
             raise ValueError(msg)
         if not isinstance(self.adjoint, (ImplicitAdjoint, RecursiveCheckpointAdjoint)):
@@ -531,17 +576,13 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
             )
             raise TypeError(msg)
 
-    def solve(self, problem: CompositeOptimizationProblem) -> Solution:
-        """Solve ``problem`` and return a traced :class:`~opifex.core.solver.solution.Solution`.
-
-        Args:
-            problem: Composite optimization problem instance.
-
-        Returns:
-            Solution carrying ``fields={"params": ...}``,
-            ``metrics={"smooth_loss": ..., "kkt_inf_norm": ..., "step_size": ...}``,
-            traced ``status``, and ``stats={"num_iterations": ...}``.
-        """
+    def _solve_with_validity(
+        self,
+        problem: CompositeOptimizationProblem,
+        *,
+        valid_inputs: jax.Array | None = None,
+    ) -> Solution:
+        """Solve ``problem`` with optional traced ``valid_inputs`` short-circuit."""
         self._validate_configuration()
         dtype = infer_inexact_dtype(problem.initial_params, problem.args, problem.lipschitz)
         init_typed = cast_inexact_pytree(problem.initial_params, dtype)
@@ -566,24 +607,28 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
             return flat
 
         if isinstance(self.adjoint, ImplicitAdjoint):
-            # Fixed positive eta0 guarantees an invariant proximal fixed-point residual
-            # F(x) = x - prox_{eta0 g}(x - eta0 grad f(x)) = 0 even when backtracking adapts eta.
-            eta0 = (
+            # Run primal forward solve once under stop_gradient so backtracking's adapted
+            # final_eta scales F(x) = x - prox_{eta g}(x - eta grad f(x)) with O(1)
+            # Jacobian conditioning instead of kappa = L.
+            sol_fwd, status_fwd, steps_fwd, final_eta_fwd = jax.lax.stop_gradient(
+                _run_pg_loop(smooth_vec, prox_vec, x0, lip_typed, self, valid_inputs=valid_inputs)
+            )
+            eta_opt = jax.lax.stop_gradient(
                 jnp.asarray(1.0, dtype=dtype) / lip_typed
                 if lip_typed is not None
-                else jnp.asarray(self.initial_step, dtype=dtype)
+                else final_eta_fwd
             )
             grad_smooth = jax.grad(smooth_vec)
 
             def _optimality(vec: jax.Array) -> jax.Array:
-                """Fixed-point stationarity residual ``x - prox(x - eta0 * grad f(x))``."""
-                return vec - prox_vec(vec - eta0 * grad_smooth(vec), eta0)
+                """Fixed-point stationarity residual ``x - prox(x - eta_opt * grad f(x))``."""
+                return vec - prox_vec(vec - eta_opt * grad_smooth(vec), eta_opt)
 
             def _forward_pg(
-                init_vec: jax.Array,
+                _init_vec: jax.Array,
             ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-                """Run primal proximal-gradient loop for ``solve_custom_root_with_aux``."""
-                return _run_pg_loop(smooth_vec, prox_vec, init_vec, lip_typed, self)
+                """Return precomputed primal solution for ``solve_custom_root_with_aux``."""
+                return sol_fwd, status_fwd, steps_fwd, final_eta_fwd
 
             sol_vec, status, steps, final_eta = solve_custom_root_with_aux(
                 _optimality,
@@ -592,9 +637,10 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
                 self.adjoint.linear_solver,
             )
         else:
-            sol_vec, status, steps, final_eta = _run_pg_loop(
-                smooth_vec, prox_vec, x0, lip_typed, self
+            raw_vec, status, steps, final_eta = _run_pg_loop(
+                smooth_vec, prox_vec, x0, lip_typed, self, valid_inputs=valid_inputs
             )
+            sol_vec = guard_unconverged_tangents(raw_vec, is_successful(status))
 
         final_loss, final_grad = jax.value_and_grad(smooth_vec)(sol_vec)
         final_kkt = (
@@ -613,6 +659,19 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
             status=status,
             stats={"num_iterations": steps},
         )
+
+    def solve(self, problem: CompositeOptimizationProblem) -> Solution:
+        """Solve ``problem`` and return a traced :class:`~opifex.core.solver.solution.Solution`.
+
+        Args:
+            problem: Composite optimization problem instance.
+
+        Returns:
+            Solution carrying ``fields={"params": ...}``,
+            ``metrics={"smooth_loss": ..., "kkt_inf_norm": ..., "step_size": ...}``,
+            traced ``status``, and ``stats={"num_iterations": ...}``.
+        """
+        return self._solve_with_validity(problem)
 
 
 def proximal_gradient(
@@ -683,6 +742,36 @@ def fractional_logit_smooth_loss(
     return jnp.mean(optax.losses.sigmoid_binary_cross_entropy(logits=logits, labels=targets))
 
 
+def _validate_concrete_targets(targets: jax.Array) -> None:
+    """Reject non-finite, out-of-range, or constant-boundary concrete target arrays."""
+    y_arr = jnp.asarray(targets)
+    try:
+        all_finite = bool(jnp.all(jnp.isfinite(y_arr)))
+        out_of_bounds = bool(jnp.any((y_arr < 0.0) | (y_arr > 1.0)))
+        constant_boundary = bool(jnp.all(y_arr == 0.0)) or bool(jnp.all(y_arr == 1.0))
+    except jax.errors.TracerBoolConversionError:
+        return
+    if not all_finite:
+        msg = "targets must contain only finite values"
+        raise ValueError(msg)
+    if out_of_bounds:
+        msg = "targets must lie within [0, 1]"
+        raise ValueError(msg)
+    if constant_boundary:
+        msg = (
+            "targets cannot be constant boundary values (all 0 or all 1): "
+            "unpenalized intercept has no finite MLE (Albert & Anderson 1984)"
+        )
+        raise ValueError(msg)
+
+
+def _validate_regularization_scalar(name: str, value: float | jax.Array) -> None:
+    """Reject negative or non-finite host regularization strengths."""
+    if isinstance(value, (int, float)) and (not math.isfinite(value) or value < 0.0):
+        msg = f"{name} must be finite and non-negative, got {value}"
+        raise ValueError(msg)
+
+
 def _validate_fractional_logit_inputs(
     features: jax.Array,
     targets: jax.Array,
@@ -705,12 +794,8 @@ def _validate_fractional_logit_inputs(
     if features.shape[0] < 2:
         msg = f"at least 2 samples are required to fit fractional logit, got {features.shape[0]}"
         raise ValueError(msg)
-    if isinstance(l1_strength, (int, float)) and l1_strength < 0.0:
-        msg = f"l1_strength must be non-negative, got {l1_strength}"
-        raise ValueError(msg)
-    if isinstance(l2_strength, (int, float)) and l2_strength < 0.0:
-        msg = f"l2_strength must be non-negative, got {l2_strength}"
-        raise ValueError(msg)
+    _validate_regularization_scalar("l1_strength", l1_strength)
+    _validate_regularization_scalar("l2_strength", l2_strength)
     if (
         isinstance(l1_strength, (int, float))
         and isinstance(l2_strength, (int, float))
@@ -722,6 +807,7 @@ def _validate_fractional_logit_inputs(
             "complete-separation divergence (Albert & Anderson 1984)"
         )
         raise ValueError(msg)
+    _validate_concrete_targets(targets)
 
 
 def fit_fractional_logit(
@@ -776,8 +862,18 @@ def fit_fractional_logit(
 
     n_samples, n_features = x_mat.shape
     x_aug = jnp.concatenate([x_mat, jnp.ones((n_samples, 1), dtype=dtype)], axis=1)
-    smax = jnp.linalg.norm(x_aug, ord=2)
-    lipschitz = (smax * smax) / (4.0 * n_samples) + jnp.asarray(jnp.finfo(dtype).eps, dtype=dtype)
+    # Stop gradient on SVD spectral-norm step size so repeated singular values in features
+    # never produce NaN gradients when differentiating with respect to features.
+    smax = jax.lax.stop_gradient(jnp.linalg.norm(x_aug, ord=2))
+    lipschitz = jax.lax.stop_gradient(
+        (smax * smax) / (4.0 * n_samples) + jnp.asarray(jnp.finfo(dtype).eps, dtype=dtype)
+    )
+    bad_targets = (
+        (~jnp.all(jnp.isfinite(y_vec)))
+        | jnp.any((y_vec < 0.0) | (y_vec > 1.0))
+        | jnp.all(y_vec == 0.0)
+        | jnp.all(y_vec == 1.0)
+    )
 
     y_bar = jnp.clip(jnp.mean(y_vec), _FRACTIONAL_MEAN_CLIP, 1.0 - _FRACTIONAL_MEAN_CLIP)
     init_w = jnp.zeros((n_features,), dtype=dtype)
@@ -802,20 +898,21 @@ def fit_fractional_logit(
         w_next = prox_elastic_net(weights, step * l1_w, step * l2_w)
         return (w_next, intercept)
 
-    return proximal_gradient(
-        _smooth,
-        _prox,
-        (init_w, init_b),
+    problem = CompositeOptimizationProblem(
+        smooth_fn=_smooth,
+        prox_fn=_prox,
+        initial_params=(init_w, init_b),
         args=(x_mat, y_vec, lam1, lam2),
         lipschitz=lipschitz,
-        method=ProximalGradient(
-            max_iterations=max_iterations,
-            tol=tol,
-            accelerated=True,
-            adaptive_restart=True,
-            adjoint=ImplicitAdjoint() if adjoint is None else adjoint,
-        ),
     )
+    method = ProximalGradient(
+        max_iterations=max_iterations,
+        tol=tol,
+        accelerated=True,
+        adaptive_restart=True,
+        adjoint=ImplicitAdjoint() if adjoint is None else adjoint,
+    )
+    return method._solve_with_validity(problem, valid_inputs=~bad_targets)
 
 
 __all__ = [

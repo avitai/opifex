@@ -118,10 +118,11 @@ def _fractional_logit_kkt_ratios(
     norm_h1 = float(np.linalg.norm(h_act, ord=1))
     cond1 = float(np.linalg.cond(h_act, p=1))
     wb_act = np.concatenate([w[active], np.array([b], dtype=np.float64)])
-    norm_wb_inf = float(np.max(np.abs(wb_act)))
-    eps = float(np.finfo(np.float64).eps)
-    scale = max(norm_h1 * norm_wb_inf + l1_strength, 1.0)
-    stat_ratio = max_kkt / (scale * eps)
+    norm_wb1 = float(np.sum(np.abs(wb_act)))
+    kkt_l1 = float(np.sum(kkt_w) + abs(gb))
+    u_roundoff = accuracy.unit_roundoff(np.float64)
+    scale = max(norm_h1 * norm_wb1 + l1_strength * max(1, int(np.sum(active))), 1.0)
+    stat_ratio = kkt_l1 / (scale * u_roundoff)
     return stat_ratio, cond1, max_kkt
 
 
@@ -139,16 +140,24 @@ def test_prox_l1_kink_and_zero_threshold_derivatives() -> None:
         for lam, u_val, exp_val, exp_du, exp_dlam in cases:
             ua = jnp.asarray(u_val, dtype=jnp.float64)
             la = jnp.asarray(lam, dtype=jnp.float64)
-            val = float(prox_l1(ua, la))
-            du_rev = float(jax.grad(prox_l1, argnums=0)(ua, la))
-            du_fwd = float(jax.jacfwd(prox_l1, argnums=0)(ua, la))
-            dl_rev = float(jax.grad(prox_l1, argnums=1)(ua, la))
-            dl_fwd = float(jax.jacfwd(prox_l1, argnums=1)(ua, la))
-            assert val == pytest.approx(exp_val, abs=1e-15)
-            assert du_rev == pytest.approx(exp_du, abs=1e-15)
-            assert du_fwd == pytest.approx(exp_du, abs=1e-15)
-            assert dl_rev == pytest.approx(exp_dlam, abs=1e-15)
-            assert dl_fwd == pytest.approx(exp_dlam, abs=1e-15)
+            got = jnp.asarray(
+                [
+                    prox_l1(ua, la),
+                    jax.grad(prox_l1, argnums=0)(ua, la),
+                    jax.jacfwd(prox_l1, argnums=0)(ua, la),
+                    jax.grad(prox_l1, argnums=1)(ua, la),
+                    jax.jacfwd(prox_l1, argnums=1)(ua, la),
+                ],
+                dtype=jnp.float64,
+            )
+            exp = jnp.asarray([exp_val, exp_du, exp_du, exp_dlam, exp_dlam], dtype=jnp.float64)
+            if float(jnp.max(jnp.abs(exp))) == 0.0:
+                # Exact IEEE-754 zero (0.0 * finite) at the inactive kink |u| == lam > 0.
+                np.testing.assert_array_equal(np.asarray(got), np.asarray(exp))
+            else:
+                accuracy.assert_forward_error(
+                    got, exp, condition=1.0, what=f"prox_l1 value/grads at lam={lam}, u={u_val}"
+                )
 
 
 def test_prox_operators_and_sr3_l2_factor_reconciliation() -> None:
@@ -500,10 +509,15 @@ def test_recursive_checkpoint_adjoint_matches_implicit_adjoint() -> None:
             w_s, b_s = sol.fields["params"]
             return jnp.sum(w_s * w_s) + b_s * b_s
 
+        sol_ref = fit_fractional_logit(x_j, y_j, l1_strength=0.08, tol=0.0, max_iterations=1000)
+        w_ref, b_ref = sol_ref.fields["params"]
+        _, cond_h, _ = _fractional_logit_kkt_ratios(
+            x_np, y_np, np.asarray(w_ref), float(b_ref), l1_strength=0.08
+        )
         g_imp = jax.grad(scalar_loss, argnums=0)(y_j, ImplicitAdjoint())
         g_chk = jax.grad(scalar_loss, argnums=0)(y_j, RecursiveCheckpointAdjoint())
         accuracy.assert_forward_error(
-            g_chk, g_imp, condition=10.0, what="RecursiveCheckpointAdjoint vs ImplicitAdjoint"
+            g_chk, g_imp, condition=cond_h, what="RecursiveCheckpointAdjoint vs ImplicitAdjoint"
         )
 
 
@@ -674,3 +688,201 @@ def test_single_gradient_per_iteration_and_exact_kkt_stopping(accelerated: bool)
         assert bool(is_successful(sol_warm.status))
         assert int(sol_warm.stats["num_iterations"]) == 0
         assert eval_counter[0] == 2
+
+
+def test_float32_high_lipschitz_reaches_stalled_success_with_finite_grads() -> None:
+    """High-Lipschitz ``float32`` solves certify ``STALLED_SUCCESS`` instead of ``MAX_ITERS``."""
+    rng = np.random.default_rng(101)
+    # 1. float32 Lasso with L ~ 50 and default tol=1e-10.
+    a_np = rng.normal(size=(30, 10)).astype(np.float32) * 1.3
+    x_true = np.array([1.5, -1.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    b_np = a_np @ x_true + 0.05 * rng.normal(size=30).astype(np.float32)
+    a32 = jnp.asarray(a_np, dtype=jnp.float32)
+    b32 = jnp.asarray(b_np, dtype=jnp.float32)
+    lip32 = float(np.linalg.norm(a_np, ord=2) ** 2)
+
+    def lasso_sol(b_in: jax.Array) -> jax.Array:
+        sol = proximal_gradient(
+            lambda w, d: 0.5 * jnp.sum((a32 @ w - d) ** 2),
+            lambda w, step, _d: prox_l1(w, step * 0.5),
+            jnp.zeros(10, dtype=jnp.float32),
+            args=b_in,
+            lipschitz=lip32,
+            method=ProximalGradient(tol=1e-10, max_iterations=2000),
+        )
+        return sol.fields["params"]
+
+    sol_lasso = proximal_gradient(
+        lambda w, d: 0.5 * jnp.sum((a32 @ w - d) ** 2),
+        lambda w, step, _d: prox_l1(w, step * 0.5),
+        jnp.zeros(10, dtype=jnp.float32),
+        args=b32,
+        lipschitz=lip32,
+        method=ProximalGradient(tol=1e-10, max_iterations=2000),
+    )
+    assert bool(is_successful(sol_lasso.status))
+    assert int(sol_lasso.stats["num_iterations"]) < 2000
+    assert bool(jnp.all(jnp.isfinite(jax.jacrev(lasso_sol)(b32))))
+
+    # 2. float32 fractional logit with scaled features (L ~ 300) and default tol=1e-10.
+    x_fl = (rng.normal(size=(30, 12)) * 25.0).astype(np.float32)
+    y_fl = (1.0 / (1.0 + np.exp(-0.04 * x_fl[:, 0]))).astype(np.float32)
+    sol_fl = fit_fractional_logit(
+        jnp.asarray(x_fl, dtype=jnp.float32),
+        jnp.asarray(y_fl, dtype=jnp.float32),
+        l1_strength=0.1,
+    )
+    assert bool(is_successful(sol_fl.status))
+    assert int(sol_fl.stats["num_iterations"]) < 2000
+
+
+def test_backtracking_implicit_adjoint_uses_adapted_step_and_second_order() -> None:
+    """Backtracking ``ImplicitAdjoint`` uses adapted ``final_eta`` for stiff Hessians & Hessian AD."""
+    # Stiff float32 diagonal quadratic H = 1e7 * I: lipschitz=None must match lipschitz=1e7.
+    h_scale = jnp.asarray(1e7, dtype=jnp.float32)
+    c32 = jnp.array([2.0, -3.0, 1.5, -2.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=jnp.float32)
+
+    def solve_stiff(c_in: jax.Array, lip: float | None) -> jax.Array:
+        return proximal_gradient(
+            lambda x, d: 0.5 * h_scale * jnp.sum((x - d) ** 2),
+            lambda x, step, _d: prox_l1(x, step * jnp.asarray(1e5, dtype=jnp.float32)),
+            jnp.zeros(10, dtype=jnp.float32),
+            args=c_in,
+            lipschitz=lip,
+            method=ProximalGradient(tol=1e-4, max_iterations=500),
+        ).fields["params"]
+
+    g_bt_rev = jax.jacrev(lambda d: solve_stiff(d, None))(c32)
+    g_bt_fwd = jax.jacfwd(lambda d: solve_stiff(d, None))(c32)
+    g_lip_rev = jax.jacrev(lambda d: solve_stiff(d, 1e7))(c32)
+    assert bool(jnp.all(jnp.isfinite(g_bt_rev)))
+    assert bool(jnp.all(jnp.isfinite(g_bt_fwd)))
+    accuracy.assert_forward_error(
+        g_bt_rev, g_lip_rev, condition=1.0, what="backtracking stiff H=1e7 jacrev"
+    )
+    accuracy.assert_forward_error(
+        g_bt_fwd, g_lip_rev, condition=1.0, what="backtracking stiff H=1e7 jacfwd"
+    )
+
+    # 2nd-order AD (Hessian) on backtracking ImplicitAdjoint in float64.
+    with jax.enable_x64(True):
+        q_diag = jnp.array([2.0, 4.0], dtype=jnp.float64)
+        c64 = jnp.array([1.5, -2.0], dtype=jnp.float64)
+
+        def loss_bt(c_in: jax.Array) -> jax.Array:
+            x = proximal_gradient(
+                lambda x_v, d: 0.5 * jnp.sum(q_diag * x_v * x_v) - jnp.dot(d, x_v),
+                lambda x_v, _step, _d: x_v,
+                jnp.zeros(2, dtype=jnp.float64),
+                args=c_in,
+                lipschitz=None,
+                method=ProximalGradient(tol=1e-12, max_iterations=500),
+            ).fields["params"]
+            return 0.5 * jnp.sum(x * x)
+
+        # x* = c / q_diag => 0.5 * sum((c / q_diag)^2) => Hessian = diag(1 / q_diag^2).
+        hess_bt = jax.hessian(loss_bt)(c64)
+        expected_hess = jnp.diag(1.0 / (q_diag * q_diag))
+        accuracy.assert_forward_error(
+            hess_bt, expected_hess, condition=4.0, what="backtracking 2nd-order Hessian"
+        )
+
+
+def test_fractional_logit_boundary_targets_nan_knobs_and_repeated_sv_grads() -> None:
+    """Reject all-0/all-1 targets & NaN knobs, allow interior constants, guard SVD grads."""
+    rng = np.random.default_rng(17)
+    x_np = rng.normal(size=(8, 4))
+    y_ok = np.linspace(0.2, 0.8, 8)
+
+    # 1. NaN hyperparameters fail fast with ValueError.
+    dummy_prob = CompositeOptimizationProblem(
+        smooth_fn=lambda x: 0.5 * jnp.sum(x * x),
+        prox_fn=lambda x, step: prox_l1(x, 0.1 * step),
+        initial_params=jnp.ones(2),
+    )
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="tol"):
+            solve(dummy_prob, ProximalGradient(tol=bad))
+        with pytest.raises(ValueError, match="initial_step"):
+            solve(dummy_prob, ProximalGradient(initial_step=bad))
+        with pytest.raises(ValueError, match="l1_strength"):
+            fit_fractional_logit(jnp.asarray(x_np), jnp.asarray(y_ok), l1_strength=bad)
+        with pytest.raises(ValueError, match="l2_strength"):
+            fit_fractional_logit(jnp.asarray(x_np), jnp.asarray(y_ok), l2_strength=bad)
+
+    # 2. Concrete all-0 and all-1 targets fail fast (Albert & Anderson 1984 intercept separation).
+    with pytest.raises(ValueError, match="constant boundary"):
+        fit_fractional_logit(jnp.asarray(x_np), jnp.zeros(8), l1_strength=0.1)
+    with pytest.raises(ValueError, match="constant boundary"):
+        fit_fractional_logit(jnp.asarray(x_np), jnp.ones(8), l1_strength=0.1)
+
+    with jax.enable_x64(True):
+        x64 = jnp.asarray(x_np, dtype=jnp.float64)
+        # 3. Traced (jitted) all-0 targets short-circuit cleanly to INITIAL_FAILURE + NaN grads.
+        jitted_fl = jax.jit(
+            lambda y_in: fit_fractional_logit(x64, y_in, l1_strength=0.1, max_iterations=200)
+        )
+        sol_zero = jitted_fl(jnp.zeros(8, dtype=jnp.float64))
+        assert int(sol_zero.status) == int(Status.INITIAL_FAILURE)
+        assert int(sol_zero.stats["num_iterations"]) == 0
+        g_zero = jax.jit(
+            jax.grad(
+                lambda y_in: jnp.sum(
+                    fit_fractional_logit(x64, y_in, l1_strength=0.1).fields["params"][0]
+                )
+            )
+        )(jnp.zeros(8, dtype=jnp.float64))
+        assert bool(jnp.all(jnp.isnan(g_zero)))
+
+        # 4. Strictly interior constant target y = 0.25 has exact finite optimum w*=0, b*=logit(0.25).
+        sol_const = fit_fractional_logit(
+            x64, jnp.full((8,), 0.25, dtype=jnp.float64), l1_strength=0.1
+        )
+        assert bool(is_successful(sol_const.status))
+        w_c, b_c = sol_const.fields["params"]
+        accuracy.assert_forward_error(
+            jnp.concatenate([w_c, jnp.asarray([b_c])]),
+            jnp.array([0.0, 0.0, 0.0, 0.0, np.log(0.25 / 0.75)], dtype=jnp.float64),
+            condition=1.0,
+            what="interior constant target fractional logit",
+        )
+
+        # 5. Orthonormal columns (repeated singular values) -> finite grad wrt features.
+        x_orth = jnp.eye(6, 4, dtype=jnp.float64)
+        y_orth = jnp.linspace(0.2, 0.8, 6, dtype=jnp.float64)
+        g_x = jax.grad(
+            lambda xm: jnp.sum(
+                fit_fractional_logit(xm, y_orth, l1_strength=0.05, l2_strength=0.1).fields[
+                    "params"
+                ][0]
+            )
+        )(x_orth)
+        assert bool(jnp.all(jnp.isfinite(g_x)))
+
+
+def test_unconverged_prox_l1_poisons_inactive_coords_and_checkpoint_adjoint() -> None:
+    """``ImplicitAdjoint`` poisons all coords (including inactive); checkpoint poisons active."""
+    with jax.enable_x64(True):
+        c64 = jnp.array([2.0, -3.0, 0.05], dtype=jnp.float64)  # coord 2 inactive under lam=0.5
+
+        def solve_bad(
+            c_in: jax.Array, adj: ImplicitAdjoint | RecursiveCheckpointAdjoint
+        ) -> jax.Array:
+            return proximal_gradient(
+                lambda x, d: 0.5 * jnp.sum((x - d) ** 2),
+                lambda x, step, _d: prox_l1(x, step * 0.5),
+                jnp.zeros(3, dtype=jnp.float64),
+                args=c_in,
+                lipschitz=1.0,
+                method=ProximalGradient(tol=0.0, max_iterations=1, adjoint=adj),
+            ).fields["params"]
+
+        # ImplicitAdjoint propagates NaN across ALL coordinates (including inactive coord 2).
+        g_imp = jax.grad(lambda d: jnp.sum(solve_bad(d, ImplicitAdjoint())))(c64)
+        assert bool(jnp.all(jnp.isnan(g_imp))), f"expected all-NaN for ImplicitAdjoint, got {g_imp}"
+
+        # RecursiveCheckpointAdjoint poisons active coordinates participating in the executed step.
+        g_ckpt = jax.grad(lambda d: jnp.sum(solve_bad(d, RecursiveCheckpointAdjoint())))(c64)
+        assert bool(jnp.all(jnp.isnan(g_ckpt[:2]))), (
+            f"expected NaN on active coords for RecursiveCheckpointAdjoint, got {g_ckpt}"
+        )
