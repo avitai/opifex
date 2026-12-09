@@ -150,8 +150,9 @@ class CenteredGrid:
     @property
     def dx(self) -> jnp.ndarray:
         """Cell size in each dimension."""
-        res = jnp.array(self.resolution, dtype=jnp.float32)
-        return self.box.size / res
+        dtype = jnp.result_type(self.values, 0.0)
+        res = jnp.array(self.resolution, dtype=dtype)
+        return self.box.size.astype(dtype) / res
 
     def cell_centers(self) -> jnp.ndarray:
         """Compute physical coordinates of cell centers.
