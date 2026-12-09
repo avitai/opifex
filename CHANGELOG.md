@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `opifex.neural.operators.physics.PhysicsAwareAttention` and
+  `PhysicsCrossAttention` remove unused `q_proj`, `k_proj`, and `v_proj` linear
+  submodules and test-only `out_proj` / `physics_proj` attribute aliases, reducing
+  the parameter tree to active `nnx.MultiHeadAttention` and constraint projections;
+  initial weights for a given `nnx.Rngs` seed change because the three unused linear
+  layers no longer consume parameter keys, and restoring an Orbax / `nnx.State`
+  checkpoint saved before this change raises `ValueError` on the removed projection
+  keys.
 - **Breaking:** `opifex.core.physics.autodiff_engine.compute_divergence` now requires
   explicit keyword-only `output_indices` and `input_indices` (removing the implicit
   all-columns Jacobian trace default), evaluates selected partial derivatives via
@@ -48,6 +56,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.neural.operators.physics.PhysicsAwareAttention`, `PhysicsCrossAttention`,
+  and `opifex.neural.operators.specialized.GeometryAttention`: default each
+  `nnx.MultiHeadAttention` leaf to `deterministic=False` at construction (matching
+  `nnx.Dropout` while remaining overridable by `.train()`, `.eval()`, and `nnx.view`),
+  preserve `float64` softmax accumulator precision under `jax.enable_x64(True)` even
+  when `dropout_rate == 0.0`, and support grouped-query attention value-head
+  broadcasting in `precision_preserving_dot_product_attention`.
 - `opifex.fields`: preserved explicit `bfloat16`, `float32`, and `float64` grid
   precision in `CenteredGrid.dx`, `StaggeredGrid.dx`, `staggered.divergence`,
   `operations.divergence`, and `operations.laplacian` when `jax_enable_x64` is active.

@@ -7,8 +7,120 @@ and conservation laws for enhanced neural operator learning.
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from flax.nnx.nn.attention import (
+    dot_product_attention_weights,
+    PromoteDtypeFn,
+)
+from flax.nnx.nn.dtypes import promote_dtype as _default_promote_dtype
+from flax.typing import PrecisionLike
 
 from opifex.core.physics.continuity import conservation_residual_loss
+
+
+def precision_preserving_dot_product_attention(
+    query: jax.Array,
+    key: jax.Array,
+    value: jax.Array,
+    bias: jax.Array | None = None,
+    mask: jax.Array | None = None,
+    broadcast_dropout: bool = True,
+    dropout_rng: jax.Array | None = None,
+    dropout_rate: float = 0.0,
+    *,
+    deterministic: bool,
+    dtype: jnp.dtype | None = None,
+    precision: PrecisionLike = None,
+    module: nnx.Module | None = None,
+    promote_dtype: PromoteDtypeFn = _default_promote_dtype,
+    is_causal: bool = False,
+) -> jax.Array:
+    """Dot-product attention keeping ``float64`` softmax accumulators under ``x64``.
+
+    ``flax.nnx.dot_product_attention`` delegates to ``jax.nn.dot_product_attention`` when
+    ``dropout_rate == 0.0 and module is None``, whose XLA lowering accumulates softmax in
+    ``float32``. Routing ``float64`` queries through ``dot_product_attention_weights``
+    preserves full ``float64`` precision (including grouped-query attention when
+    ``query.shape[-2]`` is a multiple of ``key.shape[-2]`` and ``value.shape[-2]``) while
+    retaining the fused kernel for ``float32`` and ``bfloat16``.
+
+    Args:
+        query: Query tensor of shape ``(..., q_length, q_heads, head_dim)``.
+        key: Key tensor of shape ``(..., kv_length, kv_heads, head_dim)``.
+        value: Value tensor of shape ``(..., kv_length, v_heads, v_dim)``.
+        bias: Optional additive attention-logit bias.
+        mask: Optional boolean attention mask.
+        broadcast_dropout: Whether to broadcast dropout masks across batch/head axes.
+        dropout_rng: Optional PRNG key for attention-weight dropout when ``not deterministic``.
+        dropout_rate: Attention-weight dropout probability in ``[0, 1)``.
+        deterministic: If ``True``, disable attention-weight dropout.
+        dtype: Optional computation dtype override.
+        precision: Optional XLA matmul precision specification.
+        module: Optional module for storing intermediate attention weights.
+        promote_dtype: Dtype promotion callable applied to ``(query, key, value)``.
+        is_causal: If ``True``, apply a causal autoregressive attention mask.
+
+    Returns:
+        Attended value tensor of shape ``(..., q_length, q_heads, v_dim)``.
+
+    Raises:
+        ValueError: If ``key`` and ``value`` sequence lengths differ or query head count is not
+            a multiple of key or value head count.
+    """
+    query_p, key_p, value_p = promote_dtype((query, key, value), dtype=dtype)
+    if key_p.shape[-3] != value_p.shape[-3]:
+        raise ValueError(
+            f"k, v lengths must match, but got {key_p.shape[-3]} and {value_p.shape[-3]}."
+        )
+    resolved_dtype = query_p.dtype
+    if resolved_dtype != jnp.float64:
+        return nnx.dot_product_attention(
+            query_p,
+            key_p,
+            value_p,
+            bias=bias,
+            mask=mask,
+            broadcast_dropout=broadcast_dropout,
+            dropout_rng=dropout_rng,
+            dropout_rate=dropout_rate,
+            deterministic=deterministic,
+            dtype=resolved_dtype,
+            precision=precision,
+            module=module,
+            promote_dtype=promote_dtype,
+            is_causal=is_causal,
+        )
+    weights = dot_product_attention_weights(
+        query_p,
+        key_p,
+        bias=bias,
+        mask=mask,
+        broadcast_dropout=broadcast_dropout,
+        dropout_rng=dropout_rng,
+        dropout_rate=dropout_rate,
+        deterministic=deterministic,
+        dtype=resolved_dtype,
+        precision=precision,
+        module=module,
+        promote_dtype=promote_dtype,
+        is_causal=is_causal,
+    )
+    if weights.shape[-3] != value_p.shape[-2]:
+        q_heads = weights.shape[-3]
+        v_heads = value_p.shape[-2]
+        if q_heads % v_heads != 0:
+            raise ValueError(
+                f"Query heads ({q_heads}) must be multiple of Value heads ({v_heads})."
+            )
+        n_rep = q_heads // v_heads
+        grouped_weights = weights.reshape(
+            (*weights.shape[:-3], v_heads, n_rep, *weights.shape[-2:])
+        )
+        expanded_value = jnp.expand_dims(value_p, axis=-2)
+        grouped_out = jnp.einsum(
+            "...hgqk,...kh1d->...qhgd", grouped_weights, expanded_value, precision=precision
+        )
+        return grouped_out.reshape((*grouped_out.shape[:-3], q_heads, grouped_out.shape[-1]))
+    return jnp.einsum("...hqk,...khd->...qhd", weights, value_p, precision=precision)
 
 
 class PhysicsAwareAttention(nnx.Module):
@@ -35,6 +147,9 @@ class PhysicsAwareAttention(nnx.Module):
             physics_constraints: List of physics constraints to enforce
             dropout_rate: Dropout rate for attention weights
             rngs: Random number generators
+
+        Raises:
+            ValueError: If ``embed_dim`` is not divisible by ``num_heads``.
         """
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -45,76 +160,55 @@ class PhysicsAwareAttention(nnx.Module):
         if embed_dim % num_heads != 0:
             raise ValueError(f"embed_dim {embed_dim} must be divisible by num_heads {num_heads}")
 
-        # Core multi-head attention layer  handling
+        # Core multi-head attention layer; a fresh block defaults to training mode,
+        # matching nnx.Dropout while remaining overridable by .train(), .eval(), and nnx.view.
         self.attention = nnx.MultiHeadAttention(
             num_heads=num_heads,
             in_features=embed_dim,
             out_features=embed_dim,
             dropout_rate=dropout_rate,
+            deterministic=False,
             decode=False,
+            attention_fn=precision_preserving_dot_product_attention,
             rngs=rngs,
         )
 
         # Physics constraint projection (only if constraints are provided)
+        self.physics_projection: nnx.Linear | None
+        self.constraint_weights: nnx.Param[jax.Array] | None
         if self.physics_constraints:
             self.physics_projection = nnx.Linear(
                 in_features=embed_dim,
                 out_features=len(self.physics_constraints),
                 rngs=rngs,
             )
-
-            # Constraint weights for adaptive physics enforcement
-            # JAX-native precision handling
             self.constraint_weights = nnx.Param(jnp.ones((len(self.physics_constraints),)))
-
-            # Add aliases for test compatibility (only when physics_projection exists)
-            self.physics_proj = self.physics_projection
-
-        # Add explicit projection layers for gradient computation compatibility
-        # JAX-native precision handling
-        self.q_proj = nnx.Linear(
-            in_features=embed_dim,
-            out_features=embed_dim,
-            rngs=rngs,
-        )
-        self.k_proj = nnx.Linear(
-            in_features=embed_dim,
-            out_features=embed_dim,
-            rngs=rngs,
-        )
-        self.v_proj = nnx.Linear(
-            in_features=embed_dim,
-            out_features=embed_dim,
-            rngs=rngs,
-        )
-
-        # Keep other aliases that don't cause gradient issues
-        self.out_proj = self.attention.out
+        else:
+            self.physics_projection = None
+            self.constraint_weights = None
 
     def __call__(
         self,
         x: jax.Array,
         *,
         physics_info: jax.Array | None = None,
+        rngs: nnx.Rngs | None = None,
     ) -> jax.Array:
         """Apply physics-aware attention.
 
         Args:
             x: Input tensor (batch, seq_len, embed_dim)
             physics_info: Physics constraint information
+            rngs: Optional call-time random number generators for attention dropout
 
         Returns:
             Output tensor with physics-aware attention applied
         """
         # Apply multi-head attention
-        attention_output = self.attention(x)
+        attention_output = self.attention(x, rngs=rngs)
 
         # Apply physics constraints if available
-        if (
-            self.physics_constraints
-            and physics_info is not None
-            and hasattr(self, "physics_projection")
-        ):
+        if self.physics_projection is not None and physics_info is not None:
             # Project attention output to physics constraint space
             physics_weights = self.physics_projection(attention_output)
 
@@ -161,6 +255,9 @@ class PhysicsCrossAttention(nnx.Module):
             cross_system_coupling: Whether to enable cross-system coupling
             dropout_rate: Dropout rate for attention weights
             rngs: Random number generators
+
+        Raises:
+            ValueError: If ``embed_dim`` is not divisible by ``num_heads``.
         """
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -176,7 +273,6 @@ class PhysicsCrossAttention(nnx.Module):
             raise ValueError(f"embed_dim {embed_dim} must be divisible by num_heads {num_heads}")
 
         # Multi-head cross-attention for each physics system
-        # JAX-native precision handling
         cross_attention_layers_temp = []
         for _ in range(num_physics_systems):
             attention_layer = nnx.MultiHeadAttention(
@@ -184,11 +280,13 @@ class PhysicsCrossAttention(nnx.Module):
                 in_features=embed_dim,
                 out_features=embed_dim,
                 dropout_rate=dropout_rate,
+                deterministic=False,
                 decode=False,
+                attention_fn=precision_preserving_dot_product_attention,
                 rngs=rngs,
             )
             cross_attention_layers_temp.append(attention_layer)
-            self.cross_attention_layers = nnx.List(cross_attention_layers_temp)
+        self.cross_attention_layers = nnx.List(cross_attention_layers_temp)
 
         # Shared physics constraint projection layer  handling
         self.physics_projection = nnx.Linear(
@@ -212,31 +310,12 @@ class PhysicsCrossAttention(nnx.Module):
         if self.cross_system_coupling:
             self.coupling_matrix = nnx.Param(jnp.eye(num_physics_systems))
 
-        # Add explicit projection layers for test compatibility
-        # This ensures gradient computation works properly with NNX
-        self.q_proj = nnx.Linear(
-            in_features=embed_dim,
-            out_features=embed_dim,
-            rngs=rngs,
-        )
-
-        self.k_proj = nnx.Linear(
-            in_features=embed_dim,
-            out_features=embed_dim,
-            rngs=rngs,
-        )
-
-        self.v_proj = nnx.Linear(
-            in_features=embed_dim,
-            out_features=embed_dim,
-            rngs=rngs,
-        )
-
     def __call__(
         self,
         x: jax.Array,
         *,
         physics_info: jax.Array | None = None,
+        rngs: nnx.Rngs | None = None,
     ) -> jax.Array:
         """Apply Physics-Cross-Attention mechanism.
 
@@ -244,27 +323,33 @@ class PhysicsCrossAttention(nnx.Module):
             x: Input tensor for single system: (batch, seq_len, embed_dim)
                      or multi-system: (batch, num_systems, seq_len, embed_dim)
             physics_info: Physics constraint information
+            rngs: Optional call-time random number generators for attention dropout
 
         Returns:
             Output tensor with physics-aware cross-attention applied
+
+        Raises:
+            ValueError: If ``x`` is not 3D or 4D.
         """
         # Detect input format
         if x.ndim == 3:
             # Single system: (batch, seq_len, embed_dim)
-            return self._apply_single_system_attention(x, physics_info)
+            return self._apply_single_system_attention(x, physics_info, rngs=rngs)
         if x.ndim == 4:
             # Multi-system: (batch, num_systems, seq_len, embed_dim)
-            return self._apply_multi_system_attention(x, physics_info)
+            return self._apply_multi_system_attention(x, physics_info, rngs=rngs)
         raise ValueError(f"Input must be 3D or 4D, got {x.ndim}D")
 
     def _apply_single_system_attention(
         self,
         x: jax.Array,
         physics_info: jax.Array | None,
+        *,
+        rngs: nnx.Rngs | None = None,
     ) -> jax.Array:
         """Apply attention for single physics system."""
         # Apply cross-attention
-        attention_output = self.cross_attention_layers[0](x)
+        attention_output = self.cross_attention_layers[0](x, rngs=rngs)
 
         # Apply physics constraints
         if physics_info is not None:
@@ -282,12 +367,15 @@ class PhysicsCrossAttention(nnx.Module):
         self,
         x: jax.Array,
         physics_info: jax.Array | None,
+        *,
+        rngs: nnx.Rngs | None = None,
     ) -> jax.Array:
         """Apply attention for multiple physics systems.
 
         Args:
             x: Input (batch, num_systems, seq_len, embed_dim)
             physics_info: Physics constraint information
+            rngs: Optional call-time random number generators for attention dropout
 
         Returns:
             Output (batch, num_systems, seq_len, embed_dim)
@@ -304,7 +392,7 @@ class PhysicsCrossAttention(nnx.Module):
             attention_layer = self.cross_attention_layers[
                 min(system_idx, len(self.cross_attention_layers) - 1)
             ]
-            system_output = attention_layer(system_input)
+            system_output = attention_layer(system_input, rngs=rngs)
 
             # Apply physics constraints for this system
             if physics_info is not None:
