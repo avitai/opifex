@@ -103,6 +103,11 @@ def require_boundary(extrapolation: Extrapolation, operation: str) -> None:
     raise ValueError(msg)
 
 
+def _staggered_working_dtype(components: tuple[jax.Array, ...], box: Box) -> jnp.dtype:
+    """Resolve the floating-point working precision of a staggered grid."""
+    return jnp.result_type(*components, 0.0) if components else jnp.result_type(box.size, 0.0)
+
+
 @struct.dataclass
 class StaggeredGrid:
     """A vector field on the faces of a uniform Cartesian grid.
@@ -186,7 +191,8 @@ class StaggeredGrid:
     @property
     def dx(self) -> jax.Array:
         """Cell size in each dimension."""
-        return self.box.size / jnp.asarray(self.resolution, dtype=jnp.float32)
+        dtype = _staggered_working_dtype(self.components, self.box)
+        return self.box.size.astype(dtype) / jnp.asarray(self.resolution, dtype=dtype)
 
 
 def divergence(field: StaggeredGrid) -> jax.Array:
@@ -202,7 +208,8 @@ def divergence(field: StaggeredGrid) -> jax.Array:
     Returns:
         Divergence at cell centres, of shape ``field.resolution``.
     """
-    total = jnp.zeros(field.resolution)
+    dtype = _staggered_working_dtype(field.components, field.box)
+    total = jnp.zeros(field.resolution, dtype=dtype)
     for axis, component in enumerate(field.components):
         spacing = field.dx[axis]
         if field.extrapolation == Extrapolation.PERIODIC:

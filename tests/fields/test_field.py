@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from opifex.fields.field import Box, CenteredGrid, Extrapolation
+from opifex.fields.staggered import divergence as staggered_divergence, StaggeredGrid
 
 
 class TestBox:
@@ -99,3 +100,24 @@ class TestCenteredGrid:
         grid = CenteredGrid(values=values, box=box)
         scaled = grid * 2.0
         assert jnp.allclose(scaled.values, 6.0 * jnp.ones((8, 8)))
+
+    def test_dx_preserves_grid_floating_precision_under_x64(self) -> None:
+        """CenteredGrid.dx and StaggeredGrid.dx preserve explicit float32 and float64 under x64."""
+        with jax.enable_x64(True):
+            box = Box(lower=(0.0, 0.0), upper=(1.0, 2.0))
+            c32 = CenteredGrid(jnp.ones((8, 8), dtype=jnp.float32), box)
+            c64 = CenteredGrid(jnp.ones((8, 8), dtype=jnp.float64), box)
+            assert c32.dx.dtype == jnp.float32
+            assert c64.dx.dtype == jnp.float64
+
+            s32 = StaggeredGrid(
+                (jnp.zeros((8, 8), dtype=jnp.float32), jnp.zeros((8, 8), dtype=jnp.float32)),
+                box,
+                Extrapolation.PERIODIC,
+                (8, 8),
+            )
+            s64 = StaggeredGrid.zeros((8, 8), box, Extrapolation.PERIODIC)
+            assert s32.dx.dtype == jnp.float32
+            assert staggered_divergence(s32).dtype == jnp.float32
+            assert s64.dx.dtype == jnp.float64
+            assert staggered_divergence(s64).dtype == jnp.float64

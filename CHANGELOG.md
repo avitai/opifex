@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `opifex.fields`: preserved explicit `bfloat16`, `float32`, and `float64` grid
+  precision in `CenteredGrid.dx`, `StaggeredGrid.dx`, `staggered.divergence`,
+  `operations.divergence`, and `operations.laplacian` when `jax_enable_x64` is active.
+
 ## [0.2.20] - 2026-12-07
 
 ### Changed
