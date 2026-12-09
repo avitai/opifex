@@ -272,23 +272,33 @@ class TestConservationLawEnforcer:
         assert enforcer.tolerance == 1e-6
 
     def test_mass_conservation(self):
-        """Test mass conservation enforcement."""
+        """Test mass conservation enforcement on collocation points and explicit grids."""
 
         enforcer = ConservationLawEnforcer(
             conservation_laws=["mass"],
             tolerance=1e-6,
         )
 
-        # Mock velocity field (should be divergence-free for mass conservation)
-        x = jnp.linspace(0, 1, 100).reshape(-1, 1)
-        u = jnp.sin(2 * jnp.pi * x)  # velocity field
+        x = jnp.linspace(0, 1, 100, endpoint=False).reshape(-1, 1)
+        spacing = float(x[1, 0] - x[0, 0])
+        u_const = jnp.full_like(x, 1.5)
+        assert float(enforcer.compute_residual("mass", u_const, cell_sizes=spacing)) == 0.0
 
-        # Compute mass conservation residual
-        mass_residual = enforcer.compute_residual("mass", u, x)
+        def sin_vel(pts: jax.Array) -> jax.Array:
+            return jnp.sin(2.0 * jnp.pi * pts)
 
-        # Should be a scalar residual
-        assert mass_residual.shape == ()
-        assert jnp.isfinite(mass_residual)
+        u = sin_vel(x)
+        grid_residual = enforcer.compute_residual(
+            "mass", u, cell_sizes=spacing, boundary="periodic"
+        )
+        colloc_residual = enforcer.compute_residual(
+            "mass", u, x, model=sin_vel, spatial_indices=(0,), velocity_indices=(0,)
+        )
+
+        assert grid_residual.shape == ()
+        assert jnp.isfinite(grid_residual)
+        assert float(grid_residual) > 15.0
+        assert jnp.allclose(colloc_residual, 2.0 * (jnp.pi**2), rtol=1e-4)
 
     def test_energy_conservation(self):
         """Test energy conservation enforcement."""

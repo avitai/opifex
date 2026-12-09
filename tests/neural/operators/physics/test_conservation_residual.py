@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from opifex.neural.operators.physics._conservation import (
+from opifex.core.physics.continuity import (
     central_difference,
     conservation_residual_loss,
     flux_divergence,

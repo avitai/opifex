@@ -28,6 +28,11 @@ from opifex.core.physics.boundaries import (
     BoundaryType,
 )
 from opifex.core.physics.conservation import ConservationLaw
+from opifex.core.physics.continuity import (
+    conservation_residual_loss,
+    continuity_residual_loss,
+    spatial_divergence,
+)
 from opifex.core.physics.losses import (
     AdaptiveWeightScheduler,
     ConservationLawEnforcer,
@@ -75,9 +80,12 @@ __all__ = [
     "compute_hessian",
     "compute_laplacian",
     "compute_laplacian_nnx",
+    "conservation_residual_loss",
+    "continuity_residual_loss",
     # Quantum constraints
     "density_positivity_violation",
     "hermiticity_violation",
     "probability_conservation",
+    "spatial_divergence",
     "wavefunction_normalization",
 ]

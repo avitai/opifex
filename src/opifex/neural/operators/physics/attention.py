@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
-from opifex.neural.operators.physics._conservation import conservation_residual_loss
+from opifex.core.physics.continuity import conservation_residual_loss
 
 
 class PhysicsAwareAttention(nnx.Module):

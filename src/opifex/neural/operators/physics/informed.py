@@ -18,9 +18,10 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
+from opifex.core.physics.continuity import conservation_residual_loss
+
 # Import neural network components
 from opifex.neural.base import StandardMLP
-from opifex.neural.operators.physics._conservation import conservation_residual_loss
 
 
 class PhysicsInformedOperator(nnx.Module):
