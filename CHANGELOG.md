@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.core.physics.continuity_residual_loss`, `conservation_residual_loss`, and
+  `spatial_divergence`: shared 1D/2D/3D cell-centered uniform-Cartesian
+  central-difference divergence stencil, ghost-boundary padding (`"interior"`,
+  `"periodic"`, `"no_flux"`, `"neumann"`, `"zero"`), and discrete Eulerian continuity
+  PDE residual loss with per-axis Cartesian orientation signs, midpoint or forward
+  flux discretization, `bfloat16`/`float32`/`float64` precision preservation, and
+  `jax.jit` / `jax.vmap` scalar spacing and `dt` validation via
+  `calibrax.core.validate_scalar_numeric`.
+
+### Changed
+
+- **Breaking:** `opifex.core.physics.autodiff_engine.compute_divergence` now requires
+  explicit keyword-only `output_indices` and `input_indices` (removing the implicit
+  all-columns Jacobian trace default), evaluates selected partial derivatives via
+  directional JVPs without per-call closure JIT cache growth, evaluates
+  `flax.nnx.Module` inputs deterministically in eval mode via `nnx.view`, and catches
+  `flax.errors.TraceContextError` narrowly when converting state mutations into
+  `ValueError`.
+- **Breaking:** `opifex.core.physics.losses.ConservationLawEnforcer` replaces the
+  `"mass"` law's `mean(|v|)^2` placeholder with tolerance-gated PDE divergence that
+  separates structured uniform grids (single-state vector `CenteredGrid` with leading
+  spatial axes or raw arrays with explicit `cell_sizes`, plus explicit `dt` and
+  `cell_sizes` for raw-array `(density, velocity)` tuples via
+  `opifex.core.physics.continuity`, raising `TypeError` on `(CenteredGrid, CenteredGrid)`
+  tuples) from unstructured collocation points (exact permutation-invariant directional
+  JVPs via `AutoDiffEngine.compute_divergence` under an explicit
+  `(spatial_indices, velocity_indices)` contract, failing fast with `ValueError` when
+  neither contract is supplied; `PhysicsInformedLoss` accepts optional
+  `spatial_indices`, `velocity_indices`, `cell_sizes`, `dt`, and `boundary` for `"mass"`
+  and raises `ValueError` on raw array predictions when `"mass"` is weighted without a
+  grid or collocation index contract). `opifex.fields.operations` (`_pad_field`,
+  `gradient`, `divergence`, `curl_2d`) and `opifex.neural.operators.physics`
+  (`PhysicsCrossAttention`, `PhysicsInformedOperator`) now delegate to
+  `opifex.core.physics.continuity` (`extrapolation_to_boundary`,
+  `pad_cartesian_boundary`, `central_difference`, `spatial_divergence`,
+  `conservation_residual_loss`, removing `opifex.neural.operators.physics._conservation`).
+
 ### Fixed
 
 - `opifex.fields`: preserved explicit `bfloat16`, `float32`, and `float64` grid

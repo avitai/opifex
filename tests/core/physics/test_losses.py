@@ -275,10 +275,8 @@ class TestConservationLawEnforcer:
         """Test mass conservation residual computation."""
         enforcer = ConservationLawEnforcer(["mass"], tolerance=1e-6)
 
-        velocity_field = jnp.array([0.1, 0.2, 0.3])
-        coords = jnp.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
-
-        residual = enforcer.compute_residual("mass", velocity_field, coords)
+        velocity_field = jnp.array([[0.1], [0.2], [0.3]])
+        residual = enforcer.compute_residual("mass", velocity_field, cell_sizes=1.0)
         assert residual >= 0  # Residual should be non-negative
 
     def test_momentum_conservation(self):
@@ -347,9 +345,9 @@ class TestConservationLawEnforcer:
             ["mass", "particle_number", "charge", "symmetry"], tolerance=1e-6
         )
 
-        # Test mass with tuple
-        velocity_tuple = (jnp.array([1.0, 2.0]),)
-        residual = enforcer.compute_residual("mass", velocity_tuple, None)
+        # Test mass with 1-element velocity grid tuple
+        velocity_tuple = (jnp.array([[1.0], [2.0], [3.0]]),)
+        residual = enforcer.compute_residual("mass", velocity_tuple, cell_sizes=1.0)
         assert residual >= 0
 
         # Test particle_number with tuple
@@ -547,6 +545,34 @@ class TestPhysicsInformedLoss:
         assert "energy" in components
         assert "momentum" in components
 
+    def test_loss_with_mass_conservation_contracts(self):
+        """PhysicsInformedLoss supports collocation and grid mass contracts and refuses missing ones."""
+        config_mass = PhysicsLossConfig(conservation_weights={"mass": 0.5})
+        pts_xyt = jnp.array([[0.2, 0.3, 0.5], [0.7, -0.4, 1.0]])
+
+        def unsteady_solenoidal(xyt: jax.Array) -> jax.Array:
+            return jnp.stack([xyt[..., 0], -xyt[..., 1], xyt[..., 2]], axis=-1)
+
+        preds = unsteady_solenoidal(pts_xyt)
+        loss_missing = PhysicsInformedLoss(config_mass, "poisson", "2d")
+        with pytest.raises(ValueError, match="explicit"):
+            loss_missing.compute_loss(preds, preds, pts_xyt, model=unsteady_solenoidal)
+
+        loss_colloc = PhysicsInformedLoss(
+            config_mass,
+            "poisson",
+            "2d",
+            spatial_indices=(0, 1),
+            velocity_indices=(0, 1),
+        )
+        _, comp_colloc = loss_colloc.compute_loss(preds, preds, pts_xyt, model=unsteady_solenoidal)
+        assert float(comp_colloc["mass"]) == 0.0
+
+        grid_vel = jnp.ones((4, 4, 2))
+        loss_grid = PhysicsInformedLoss(config_mass, "poisson", "2d", cell_sizes=0.25)
+        _, comp_grid = loss_grid.compute_loss(grid_vel, grid_vel, pts_xyt[:, :2])
+        assert float(comp_grid["mass"]) == 0.0
+
     def test_loss_with_quantum_constraints(self):
         """Test loss computation with quantum constraints."""
         config = PhysicsLossConfig(
@@ -726,3 +752,16 @@ class TestEdgeCases:
 
         # Should not crash, quantum constraints should be skipped
         assert "quantum_constraints" not in components
+
+    def test_physics_informed_loss_refuses_mixed_grid_and_collocation_mass_contracts(self):
+        """Passing both cell_sizes and spatial_indices/velocity_indices raises ValueError."""
+        config = PhysicsLossConfig(conservation_weights={"mass": 1.0})
+        with pytest.raises(ValueError, match="cannot combine structured grid cell_sizes"):
+            PhysicsInformedLoss(
+                config,
+                "navier_stokes",
+                "2d",
+                cell_sizes=0.1,
+                spatial_indices=(0, 1),
+                velocity_indices=(0, 1),
+            )

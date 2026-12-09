@@ -1,22 +1,29 @@
 """Differential operators for grid fields.
 
 Finite-difference implementations of gradient, divergence, curl, and
-Laplacian on CenteredGrid fields. Boundary conditions are handled via
-padding according to the grid's extrapolation type.
-
-These build on opifex's existing autodiff engine for consistency with
-the PINN infrastructure, but operate on discrete grid data rather than
-continuous neural network functions.
+Laplacian on CenteredGrid fields. First-order central differences, ghost-cell
+padding, and spatial divergence delegate to :mod:`opifex.core.physics.continuity`;
+:func:`laplacian` applies the second-order three-point stencil on the shared
+ghost-padded field.
 """
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 
+from opifex.core.physics.continuity import (
+    central_difference,
+    extrapolation_to_boundary,
+    pad_cartesian_boundary,
+    spatial_divergence,
+)
 from opifex.fields.field import CenteredGrid, Extrapolation
 
 
-def _pad_field(values: jnp.ndarray, extrapolation: Extrapolation) -> jnp.ndarray:
+def _pad_field(
+    values: jnp.ndarray,
+    extrapolation: Extrapolation,
+) -> jnp.ndarray:
     """Pad field values with one ghost cell on each side.
 
     Args:
@@ -26,18 +33,11 @@ def _pad_field(values: jnp.ndarray, extrapolation: Extrapolation) -> jnp.ndarray
     Returns:
         Padded values with shape (*[dim+2 for dim in spatial_dims]).
     """
-    ndim = values.ndim
-    if extrapolation == Extrapolation.ZERO:
-        return jnp.pad(values, [(1, 1)] * ndim, mode="constant", constant_values=0.0)
-    if extrapolation == Extrapolation.PERIODIC:
-        return jnp.pad(values, [(1, 1)] * ndim, mode="wrap")
-    if extrapolation == Extrapolation.NEUMANN:
-        return jnp.pad(values, [(1, 1)] * ndim, mode="edge")
-    raise ValueError(f"Unknown extrapolation: {extrapolation}")
+    return pad_cartesian_boundary(values, boundary=extrapolation_to_boundary(extrapolation))
 
 
 def gradient(field: CenteredGrid) -> CenteredGrid:
-    """Compute spatial gradient using central finite differences.
+    """Compute spatial gradient using shared central finite differences.
 
     For a scalar field u, returns ∇u as a vector field with an extra
     trailing dimension for the gradient components.
@@ -48,27 +48,21 @@ def gradient(field: CenteredGrid) -> CenteredGrid:
     Returns:
         CenteredGrid with values shape (*resolution, spatial_dim).
     """
-    padded = _pad_field(field.values, field.extrapolation)
+    boundary = extrapolation_to_boundary(field.extrapolation)
     dx = field.dx
-    ndim = field.spatial_dim
-
-    components = []
-    for d in range(ndim):
-        # Central difference: (u[i+1] - u[i-1]) / (2*dx)
-        slc_fwd = tuple(slice(2, None) if i == d else slice(1, -1) for i in range(ndim))
-        slc_bwd = tuple(slice(None, -2) if i == d else slice(1, -1) for i in range(ndim))
-        grad_d = (padded[slc_fwd] - padded[slc_bwd]) / (2.0 * dx[d])
-        components.append(grad_d)
-
+    components = [
+        central_difference(field.values, axis=d, spacing=dx[d], boundary=boundary)
+        for d in range(field.spatial_dim)
+    ]
     grad_values = jnp.stack(components, axis=-1)
     return CenteredGrid(values=grad_values, box=field.box, extrapolation=field.extrapolation)
 
 
 def divergence(field: CenteredGrid) -> CenteredGrid:
-    """Compute divergence of a vector field using central differences.
+    """Compute divergence of a vector field using shared central differences.
 
     For a vector field v with shape (*resolution, spatial_dim), returns
-    the scalar divergence ∇·v.
+    the scalar divergence ∇·v via :func:`opifex.core.physics.continuity.spatial_divergence`.
 
     Args:
         field: Vector CenteredGrid with trailing vector dimension.
@@ -76,19 +70,8 @@ def divergence(field: CenteredGrid) -> CenteredGrid:
     Returns:
         Scalar CenteredGrid with divergence values.
     """
-    ndim = field.spatial_dim
-    dx = field.dx
-    div_values = jnp.zeros(field.resolution)
-
-    for d in range(ndim):
-        component = field.values[..., d]
-        padded = _pad_field(component, field.extrapolation)
-
-        slc_fwd = tuple(slice(2, None) if i == d else slice(1, -1) for i in range(ndim))
-        slc_bwd = tuple(slice(None, -2) if i == d else slice(1, -1) for i in range(ndim))
-        div_d = (padded[slc_fwd] - padded[slc_bwd]) / (2.0 * dx[d])
-        div_values = div_values + div_d
-
+    boundary = extrapolation_to_boundary(field.extrapolation)
+    div_values = spatial_divergence(field.values, cell_sizes=field.dx, boundary=boundary)
     return CenteredGrid(values=div_values, box=field.box, extrapolation=field.extrapolation)
 
 
@@ -106,7 +89,7 @@ def laplacian(field: CenteredGrid) -> CenteredGrid:
     padded = _pad_field(field.values, field.extrapolation)
     dx = field.dx
     ndim = field.spatial_dim
-    lap_values = jnp.zeros(field.resolution)
+    lap_values = jnp.zeros(field.resolution, dtype=field.values.dtype)
 
     interior = tuple(slice(1, -1) for _ in range(ndim))
     for d in range(ndim):
@@ -129,21 +112,20 @@ def curl_2d(field: CenteredGrid) -> CenteredGrid:
 
     Returns:
         Scalar CenteredGrid with vorticity values.
+
+    Raises:
+        ValueError: If ``field`` is not 2D.
     """
     if field.spatial_dim != 2:
         raise ValueError(f"2D curl requires 2D field, got {field.spatial_dim}D")
 
+    boundary = extrapolation_to_boundary(field.extrapolation)
     dx = field.dx
     vx = field.values[..., 0]
     vy = field.values[..., 1]
 
-    vx_padded = _pad_field(vx, field.extrapolation)
-    vy_padded = _pad_field(vy, field.extrapolation)
-
-    # ∂vy/∂x
-    dvy_dx = (vy_padded[2:, 1:-1] - vy_padded[:-2, 1:-1]) / (2.0 * float(dx[0]))
-    # ∂vx/∂y
-    dvx_dy = (vx_padded[1:-1, 2:] - vx_padded[1:-1, :-2]) / (2.0 * float(dx[1]))
+    dvy_dx = central_difference(vy, axis=0, spacing=dx[0], boundary=boundary)
+    dvx_dy = central_difference(vx, axis=1, spacing=dx[1], boundary=boundary)
 
     curl_values = dvy_dx - dvx_dy
     return CenteredGrid(values=curl_values, box=field.box, extrapolation=field.extrapolation)

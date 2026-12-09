@@ -14,8 +14,13 @@ Key principles:
 - Works with any JAX-compatible model
 """
 
+import gc
+import weakref
+
 import jax
 import jax.numpy as jnp
+import pytest
+from flax import nnx
 
 from opifex.core.physics import autodiff_engine
 
@@ -130,7 +135,9 @@ class TestDivergenceOperator:
 
         x = jnp.array([[1.0, 2.0], [3.0, 4.0]])
 
-        div = autodiff_engine.compute_divergence(vector_field, x)
+        div = autodiff_engine.compute_divergence(
+            vector_field, x, output_indices=(0, 1), input_indices=(0, 1)
+        )
         expected = jnp.zeros(2)
         assert jnp.allclose(div, expected, atol=1e-6)
 
@@ -142,7 +149,9 @@ class TestDivergenceOperator:
 
         x = jnp.array([[1.0, 2.0], [3.0, 4.0]])
 
-        div = autodiff_engine.compute_divergence(vector_field, x)
+        div = autodiff_engine.compute_divergence(
+            vector_field, x, output_indices=(0, 1), input_indices=(0, 1)
+        )
         expected = jnp.full(2, 2.0)  # ∂x/∂x + ∂y/∂y = 1 + 1 = 2
         assert jnp.allclose(div, expected, atol=1e-6)
 
@@ -156,9 +165,118 @@ class TestDivergenceOperator:
         x = jnp.array([[2.0, 3.0]])
 
         # For F = [x, y]: ∇·F = 2 (in 2D)
-        div = autodiff_engine.compute_divergence(vector_field, x)
+        div = autodiff_engine.compute_divergence(
+            vector_field, x, output_indices=(0, 1), input_indices=(0, 1)
+        )
         expected = jnp.array([2.0])
         assert jnp.allclose(div, expected, atol=1e-6)
+
+    def test_divergence_requires_explicit_indices_and_handles_spacetime_and_nnx(self):
+        """compute_divergence refuses missing/invalid indices, excludes dp/dt, and avoids closure leaks."""
+        x_st = jnp.array([[0.2, 0.3, 0.5], [0.7, -0.4, 1.0]])
+
+        def unsteady_ns(xyt):
+            return jnp.stack([xyt[..., 0], -xyt[..., 1], xyt[..., 2]], axis=-1)
+
+        with pytest.raises(TypeError):
+            autodiff_engine.compute_divergence(unsteady_ns, x_st)  # type: ignore[call-arg]
+        with pytest.raises(ValueError, match="equal length"):
+            autodiff_engine.compute_divergence(
+                unsteady_ns, x_st, output_indices=(0,), input_indices=(0, 1)
+            )
+        with pytest.raises(ValueError, match="out of bounds"):
+            autodiff_engine.compute_divergence(
+                unsteady_ns, x_st, output_indices=(0,), input_indices=(4,)
+            )
+
+        div_ns = autodiff_engine.compute_divergence(
+            unsteady_ns, x_st, output_indices=(0, 1), input_indices=(0, 1)
+        )
+        assert jnp.allclose(div_ns, jnp.zeros((2,)), atol=1e-6)
+
+        class StatefulNNXField(nnx.Module):
+            def __init__(self, rngs: nnx.Rngs) -> None:
+                self.lin = nnx.Linear(3, 3, rngs=rngs)
+                self.bn = nnx.BatchNorm(3, rngs=rngs)
+                self.drop = nnx.Dropout(0.25, rngs=rngs)
+
+            def __call__(self, z: jax.Array) -> jax.Array:
+                return self.drop(self.bn(self.lin(z)))
+
+        stateful_mod = StatefulNNXField(nnx.Rngs(0))
+        mean_before = stateful_mod.bn.mean[...].copy()
+        div_nnx = autodiff_engine.compute_divergence(
+            stateful_mod, x_st, output_indices=(0, 1), input_indices=(0, 1)
+        )
+        assert div_nnx.shape == (2,)
+        assert jnp.all(jnp.isfinite(div_nnx))
+        assert jnp.array_equal(stateful_mod.bn.mean[...], mean_before)
+
+        class StatelessNNXField(nnx.Module):
+            def __init__(self, rngs: nnx.Rngs) -> None:
+                self.lin = nnx.Linear(3, 3, rngs=rngs)
+
+            def __call__(self, z: jax.Array) -> jax.Array:
+                return self.lin(z)
+
+        stateless_mod = StatelessNNXField(nnx.Rngs(1))
+        div_plain = autodiff_engine.compute_divergence(
+            stateless_mod, x_st, output_indices=(0, 1), input_indices=(0, 1)
+        )
+        assert div_plain.shape == (2,)
+        assert jnp.allclose(
+            div_plain,
+            jnp.full(
+                (2,), stateless_mod.lin.kernel[...][0, 0] + stateless_mod.lin.kernel[...][1, 1]
+            ),
+            atol=1e-6,
+        )
+
+        class _Payload:
+            pass
+
+        refs: list[weakref.ReferenceType[_Payload]] = []
+        for idx in range(5):
+            token = _Payload()
+            refs.append(weakref.ref(token))
+            scale = float(idx + 1)
+            _ = autodiff_engine.compute_divergence(
+                lambda pts, s=scale, _tok=token: s * pts,
+                x_st[:, :2],
+                output_indices=(0, 1),
+                input_indices=(0, 1),
+            )
+            del token
+        gc.collect()
+        assert all(ref() is None for ref in refs)
+
+        # Mutating an outer nnx.Variable across the vmap/jvp trace boundary raises
+        # flax.errors.TraceContextError, which compute_divergence converts to ValueError,
+        # whereas an unrelated RuntimeError propagates untouched.
+        leaked_counter = nnx.Variable(jnp.array(0.0))
+
+        def mutating_field(pts: jax.Array) -> jax.Array:
+            leaked_counter[...] = leaked_counter[...] + 1.0
+            return pts
+
+        with pytest.raises(ValueError, match="state mutation across the autodiff trace boundary"):
+            autodiff_engine.compute_divergence(
+                mutating_field,
+                x_st[:, :2],
+                output_indices=(0, 1),
+                input_indices=(0, 1),
+            )
+
+        def broken_field(_pts: jax.Array) -> jax.Array:
+            raise RuntimeError("unrelated failure")
+
+        with pytest.raises(RuntimeError, match="unrelated failure"):
+            autodiff_engine.compute_divergence(
+                broken_field,
+                x_st[:, :2],
+                output_indices=(0, 1),
+                input_indices=(0, 1),
+            )
 
 
 class TestHessianOperator:

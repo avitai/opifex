@@ -36,17 +36,15 @@ Usage - NNX Models:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence  # noqa: TC003
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from flax.errors import TraceContextError
 from jaxtyping import Array, Float  # noqa: TC002
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 @partial(jax.jit, static_argnums=(0,))
@@ -142,36 +140,135 @@ def compute_laplacian(
     return jax.vmap(laplacian_single)(x)
 
 
-@partial(jax.jit, static_argnums=(0,))
-def compute_divergence(
-    F: Callable[[Float[Array, "... dim"]], Float[Array, "... dim"]],
-    x: Float[Array, "batch dim"],
-) -> Float[Array, batch]:
-    """Compute divergence ∇·F = Σᵢ ∂Fᵢ/∂xᵢ for vector field F.
+def _validate_divergence_indices(
+    output_indices: Sequence[int],
+    input_indices: Sequence[int],
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Validate paired velocity/flux output and spatial input column indices."""
+    out_tuple = tuple(output_indices)
+    in_tuple = tuple(input_indices)
+    if not out_tuple or len(out_tuple) != len(in_tuple):
+        raise ValueError(
+            "output_indices and input_indices must be non-empty sequences of equal length; "
+            f"got {out_tuple!r} and {in_tuple!r}."
+        )
+    for label, seq in (("output_indices", out_tuple), ("input_indices", in_tuple)):
+        if any(isinstance(idx, bool) or not isinstance(idx, int) or idx < 0 for idx in seq):
+            raise ValueError(f"{label} must contain non-negative integers; got {seq!r}.")
+        if len(set(seq)) != len(seq):
+            raise ValueError(f"{label} must not contain duplicate indices; got {seq!r}.")
+    return out_tuple, in_tuple
 
-    The divergence measures the "outflow" of a vector field at each point.
+
+def _eval_pointwise_outputs(
+    fn: Callable[[jax.Array], Any],
+    pts: jax.Array,
+    min_out_width: int,
+) -> jax.Array:
+    """Evaluate ``fn`` on ``(N, D_in)`` points and normalize 1D outputs to ``(N, 1)``."""
+    out = jnp.asarray(fn(pts))
+    if out.ndim == 1:
+        out = out[:, None]
+    if out.ndim != 2 or out.shape[-1] < min_out_width:
+        raise ValueError(
+            f"compute_divergence requires output shape (batch, >= {min_out_width}) "
+            f"covering output_indices; got shape {out.shape}."
+        )
+    return out
+
+
+def compute_divergence(
+    F: Callable[[Float[Array, "... dim_in"]], Float[Array, "... dim_out"]],
+    x: Float[Array, "batch dim_in"],
+    *,
+    output_indices: Sequence[int],
+    input_indices: Sequence[int],
+) -> Float[Array, batch]:
+    """Compute selected divergence ``Σ_k ∂F_{out[k]} / ∂x_{in[k]}`` via directional JVPs.
+
+    Requires explicit paired ``output_indices`` and ``input_indices`` (no implicit
+    all-columns trace default) so space-time inputs ``(x, y, t)`` and multi-field
+    outputs ``(u, v, p)`` or scalar fields cannot silently include non-spatial or
+    non-flux derivatives. Supports both pure callables and :class:`flax.nnx.Module`
+    instances (evaluated deterministically via ``nnx.view`` without caching per-call
+    closures).
 
     Args:
-        F: Vector field F: R^n -> R^n (returns vector of same dimension as input)
-        x: Input points, shape (batch, dim)
+        F: Differentiable pointwise field ``R^{D_in} -> R^{D_out}`` (callable or
+            pointwise eval-mode :class:`flax.nnx.Module`).
+        x: Input coordinates of shape ``(batch, D_in)`` (or 1D ``(batch,)`` when
+            ``D_in == 1``).
+        output_indices: Required sequence of output component indices ``out[k]``.
+        input_indices: Required sequence of input coordinate indices ``in[k]`` paired
+            one-to-one with ``output_indices``.
 
     Returns:
-        Divergence ∇·F at each point, shape (batch,)
+        Per-point divergence array of shape ``(batch,)``.
+
+    Raises:
+        ValueError: If ``output_indices`` / ``input_indices`` are empty, mismatched,
+            duplicated, negative, out of bounds for ``x`` or ``F(x)``, or if ``F``
+            mutates stateful variables across the autodiff trace boundary.
 
     Example:
         >>> def F(x):
         ...     return x  # Radial field [x, y]
         >>> x = jnp.array([[1.0, 2.0], [3.0, 4.0]])
-        >>> div = compute_divergence(F, x)
+        >>> div = compute_divergence(F, x, output_indices=(0, 1), input_indices=(0, 1))
         >>> # Expected: [2.0, 2.0] (∂x/∂x + ∂y/∂y = 1 + 1)
     """
+    out_tuple, in_tuple = _validate_divergence_indices(output_indices, input_indices)
+    pts_raw = jnp.asarray(x)
+    if pts_raw.ndim == 0:
+        raise ValueError("Input coordinates x must be at least 1D.")
+    pts = pts_raw[:, None] if pts_raw.ndim == 1 else pts_raw
+    if pts.ndim != 2:
+        raise ValueError(f"Input coordinates x must have shape (batch, dim); got {pts_raw.shape}.")
+    in_dim = pts.shape[-1]
+    if max(in_tuple) >= in_dim:
+        raise ValueError(f"input_indices {in_tuple} out of bounds for input dimension {in_dim}.")
+    min_out_width = max(out_tuple) + 1
+    work_dtype = jnp.result_type(pts, 0.0)
+    pts_f = pts if pts.dtype == work_dtype else pts.astype(work_dtype)
+
+    if isinstance(F, nnx.Module):
+        eval_view = nnx.view(
+            F,
+            only=nnx.Module,
+            raise_if_not_found=False,
+            deterministic=True,
+            use_running_average=True,
+        )
+        graphdef, m_state = nnx.split(eval_view)
+
+        def eval_point(z: jax.Array) -> jax.Array:
+            mod = nnx.merge(graphdef, m_state)
+            return _eval_pointwise_outputs(mod, z[None, :], min_out_width)[0]
+
+    else:
+
+        def eval_point(z: jax.Array) -> jax.Array:
+            return _eval_pointwise_outputs(F, z[None, :], min_out_width)[0]
+
+    basis_vectors = tuple(
+        jnp.zeros((in_dim,), dtype=work_dtype).at[in_idx].set(jnp.ones((), dtype=work_dtype))
+        for in_idx in in_tuple
+    )
 
     def divergence_single(x_single: Float[Array, dim]) -> Float[Array, ""]:
-        """Compute divergence for a single point via Jacobian trace."""
-        jac = jax.jacobian(lambda x: F(x[None, ...])[0])(x_single)
-        return jnp.trace(jac)  # Sum of diagonal elements
+        acc = jnp.zeros((), dtype=work_dtype)
+        for basis_vec, out_idx in zip(basis_vectors, out_tuple, strict=True):
+            _, tangent_out = jax.jvp(eval_point, (x_single,), (basis_vec,))
+            acc = acc + tangent_out[out_idx]
+        return acc
 
-    return jax.vmap(divergence_single)(x)
+    try:
+        return jax.vmap(divergence_single)(pts_f)
+    except TraceContextError as err:
+        raise ValueError(
+            "compute_divergence requires a pointwise, state-immutable (eval-mode) model; "
+            "state mutation across the autodiff trace boundary is not permitted."
+        ) from err
 
 
 @partial(jax.jit, static_argnums=(0,))

@@ -9,12 +9,12 @@ import jax.numpy as jnp
 from flax import nnx
 
 from opifex.core.physics import PhysicsInformedLoss, PhysicsLossConfig
+from opifex.core.physics.continuity import conservation_residual_loss
 
 # Import TestEnvironmentManager from extracted location
 from opifex.neural.base import StandardMLP
 from opifex.neural.operators.fno.base import FourierNeuralOperator
 from opifex.neural.operators.physics import PhysicsInformedOperator
-from opifex.neural.operators.physics._conservation import conservation_residual_loss
 
 
 class TestPhysicsInformedOperator:

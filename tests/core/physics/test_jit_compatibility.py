@@ -190,7 +190,9 @@ class TestAutoDiffEngineJIT:
 
         @jax.jit
         def divergence_jitted(x):
-            return AutoDiffEngine.compute_divergence(F, x)
+            return AutoDiffEngine.compute_divergence(
+                F, x, output_indices=(0, 1), input_indices=(0, 1)
+            )
 
         x = jnp.array([[1.0, 2.0], [3.0, 4.0]])
         div = divergence_jitted(x)

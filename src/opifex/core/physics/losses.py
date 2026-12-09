@@ -22,19 +22,23 @@ Classes:
     PhysicsInformedLoss: Integrated physics-informed loss system
 """
 
-from __future__ import annotations
-
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable, TYPE_CHECKING
+from typing import Any, Protocol, runtime_checkable
 
 import jax
 import jax.numpy as jnp
+from jax.typing import ArrayLike
 
+from opifex.core.physics.autodiff_engine import AutoDiffEngine
 from opifex.core.physics.conservation import symmetry_violation
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from opifex.core.physics.continuity import (
+    BoundaryMode,
+    continuity_residual_loss as _continuity_residual_loss,
+    extrapolation_to_boundary,
+    spatial_divergence as _spatial_divergence,
+)
+from opifex.core.physics.pde_registry import PDEResidualRegistry
 
 
 @runtime_checkable
@@ -289,19 +293,169 @@ class AdaptiveWeightScheduler:
         return weight
 
 
+@runtime_checkable
+class CartesianGridField(Protocol):
+    """Structural protocol for uniform-Cartesian cell-centered grid fields.
+
+    Satisfied by :class:`opifex.fields.CenteredGrid` without introducing an
+    upward import from ``opifex.core`` to ``opifex.fields``.
+    """
+
+    @property
+    def values(self) -> jax.Array:
+        """Grid cell-center tensor."""
+        ...
+
+    @property
+    def box(self) -> Any:
+        """Physical domain bounding box."""
+        ...
+
+    @property
+    def spatial_dim(self) -> int:
+        """Number of spatial dimensions."""
+        ...
+
+    @property
+    def extrapolation(self) -> Any:
+        """Boundary extrapolation mode."""
+        ...
+
+
+def _validate_index_pair(
+    spatial_indices: Sequence[int],
+    velocity_indices: Sequence[int],
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Validate paired spatial-input and velocity-output column index tuples."""
+    s_tuple = tuple(spatial_indices)
+    v_tuple = tuple(velocity_indices)
+    if not s_tuple or len(s_tuple) != len(v_tuple):
+        raise ValueError(
+            "spatial_indices and velocity_indices must be non-empty sequences of equal length; "
+            f"got {s_tuple!r} and {v_tuple!r}."
+        )
+    for label, seq in (("spatial_indices", s_tuple), ("velocity_indices", v_tuple)):
+        if any(isinstance(idx, bool) or not isinstance(idx, int) or idx < 0 for idx in seq):
+            raise ValueError(f"{label} must contain non-negative integers; got {seq!r}.")
+        if len(set(seq)) != len(seq):
+            raise ValueError(f"{label} must not contain duplicate indices; got {seq!r}.")
+    return s_tuple, v_tuple
+
+
+def _extract_grid_contract(
+    grid: CartesianGridField,
+) -> tuple[tuple[jax.Array, ...], BoundaryMode]:
+    """Derive per-axis spacings from leading spatial axes and map boundary mode."""
+    boundary = extrapolation_to_boundary(grid.extrapolation)
+    d = grid.spatial_dim
+    if grid.values.ndim != d + 1 or grid.values.shape[-1] != d:
+        raise ValueError(
+            f"Vector CenteredGrid values shape {grid.values.shape} must match (*resolution, {d}) "
+            f"with {d} leading spatial axes."
+        )
+    spatial_res = grid.values.shape[:d]
+    dtype = jnp.result_type(grid.values, 0.0)
+    box_size = jnp.asarray(grid.box.size, dtype=dtype)
+    dx_vec = box_size / jnp.asarray(spatial_res, dtype=dtype)
+    spacings = tuple(dx_vec[idx] for idx in range(d))
+    return spacings, boundary
+
+
+def _collocation_mass_divergence_mse(
+    model: Callable[[jax.Array], jax.Array],
+    coordinates: jax.Array,
+    *,
+    spatial_indices: tuple[int, ...],
+    velocity_indices: tuple[int, ...],
+    dtype: jnp.dtype,
+) -> jax.Array:
+    """Point-wise analytical divergence MSE ``mean((Σ_k ∂u_{vel[k]} / ∂x_{spatial[k]})²)``."""
+    coords = jnp.asarray(coordinates)
+    coords = coords if jnp.issubdtype(coords.dtype, jnp.floating) else coords.astype(dtype)
+    if coords.ndim == 0:
+        raise ValueError("Collocation coordinates must be at least 1D.")
+    pts = coords[:, None] if coords.ndim == 1 else coords.reshape(-1, coords.shape[-1])
+    div_vals = AutoDiffEngine.compute_divergence(
+        model,
+        pts,
+        output_indices=velocity_indices,
+        input_indices=spatial_indices,
+    )
+    return jnp.mean(div_vals * div_vals)
+
+
+def _tuple_continuity_residual_mse(
+    rho_item: Any,
+    vel_item: Any,
+    *,
+    dt: float | ArrayLike | None,
+    cell_sizes: float | ArrayLike | Sequence[float | ArrayLike] | None,
+    boundary: BoundaryMode,
+) -> jax.Array:
+    """Evaluate time-dependent ``(density, velocity)`` continuity MSE on raw grid arrays."""
+    if isinstance(rho_item, CartesianGridField) or isinstance(vel_item, CartesianGridField):
+        raise TypeError(
+            "CenteredGrid stores spatial axes first without a time axis; pass raw "
+            "(density, velocity) arrays of shape (..., T, *spatial) and (..., T, *spatial, D) "
+            "with explicit cell_sizes=tuple(grid.dx) and dt."
+        )
+    if dt is None:
+        raise ValueError(
+            "Time-dependent (density, velocity) mass conservation requires explicit dt."
+        )
+    if cell_sizes is None:
+        raise ValueError(
+            "Time-dependent (density, velocity) mass conservation requires explicit cell_sizes."
+        )
+    return _continuity_residual_loss(
+        rho_item,
+        vel_item,
+        dt=dt,
+        cell_sizes=cell_sizes,
+        boundary=boundary,
+    )
+
+
+def _grid_mass_residual_mse(
+    state: Any,
+    *,
+    dt: float | ArrayLike | None,
+    cell_sizes: float | ArrayLike | Sequence[float | ArrayLike] | None,
+    boundary: BoundaryMode,
+) -> jax.Array:
+    """Evaluate uniform-Cartesian continuity or divergence MSE under an explicit grid contract."""
+    if isinstance(state, CartesianGridField):
+        spacings, grid_boundary = _extract_grid_contract(state)
+        div_v = _spatial_divergence(state.values, cell_sizes=spacings, boundary=grid_boundary)
+        return jnp.mean(div_v * div_v)
+
+    if isinstance(state, tuple):
+        if len(state) == 0:
+            raise ValueError("Mass conservation requires a non-empty state.")
+        if len(state) >= 2:
+            return _tuple_continuity_residual_mse(
+                state[0],
+                state[1],
+                dt=dt,
+                cell_sizes=cell_sizes,
+                boundary=boundary,
+            )
+        state = state[0]
+
+    if cell_sizes is None:
+        raise ValueError("Uniform-grid mass conservation requires explicit cell_sizes.")
+    div_v = _spatial_divergence(state, cell_sizes=cell_sizes, boundary=boundary)
+    return jnp.mean(div_v * div_v)
+
+
 class ConservationLawEnforcer:
     """Conservation law enforcement for physics constraints.
 
-    This class enforces conservation laws as single-state self-consistency
-    residuals (mass divergence proxy, momentum/energy variation, quantum
-    particle-number/charge trace variation). These are distinct from the
-    two-argument ``(y_pred, y_true)`` violation functions in
-    ``opifex.core.physics.conservation`` and have no counterpart there.
-
-    The ``symmetry`` law *does* match the single source of truth and
-    therefore dispatches directly to
-    ``opifex.core.physics.conservation.symmetry_violation`` (which applies
-    tolerance gating, unlike the legacy inline body).
+    Enforces single-state conservation residuals: discrete continuity / velocity
+    divergence for ``"mass"`` (via :mod:`opifex.core.physics.continuity`),
+    momentum/energy variation, quantum particle-number/charge trace variation,
+    and reflection symmetry (via
+    :func:`opifex.core.physics.conservation.symmetry_violation`).
 
     Attributes:
         conservation_laws: List of conservation laws to enforce
@@ -312,13 +466,35 @@ class ConservationLawEnforcer:
         self,
         conservation_laws: list[str],
         tolerance: float = 1e-6,
+        *,
+        spatial_indices: Sequence[int] | None = None,
+        velocity_indices: Sequence[int] | None = None,
     ) -> None:
         """Initialize conservation law enforcer.
 
         Args:
             conservation_laws: List of laws to enforce
             tolerance: Numerical tolerance for violations
+            spatial_indices: Optional spatial input-column indices for collocation
+                ``"mass"`` autodiff divergence
+            velocity_indices: Optional velocity output-column indices paired with
+                ``spatial_indices`` for collocation ``"mass"`` autodiff divergence
+
+        Raises:
+            ValueError: If only one of ``spatial_indices`` / ``velocity_indices`` is
+                provided or if the index tuples are empty, negative, or mismatched.
         """
+        if (spatial_indices is None) != (velocity_indices is None):
+            raise ValueError(
+                "spatial_indices and velocity_indices must either both be provided "
+                "or both be omitted."
+            )
+        self.spatial_indices: tuple[int, ...] | None = None
+        self.velocity_indices: tuple[int, ...] | None = None
+        if spatial_indices is not None and velocity_indices is not None:
+            self.spatial_indices, self.velocity_indices = _validate_index_pair(
+                spatial_indices, velocity_indices
+            )
         self.conservation_laws = conservation_laws
         self.tolerance = tolerance
 
@@ -338,15 +514,33 @@ class ConservationLawEnforcer:
     def compute_residual(
         self,
         law: str,
-        state: jax.Array | tuple[jax.Array, ...],
+        state: Any,
         coordinates: jax.Array | None = None,
+        *,
+        model: Callable[[jax.Array], jax.Array] | None = None,
+        spatial_indices: Sequence[int] | None = None,
+        velocity_indices: Sequence[int] | None = None,
+        dt: float | ArrayLike | None = None,
+        cell_sizes: float | ArrayLike | Sequence[float | ArrayLike] | None = None,
+        boundary: BoundaryMode = "interior",
     ) -> jax.Array:
         """Compute conservation law residual.
 
         Args:
             law: Conservation law name
-            state: System state (velocity field, density, etc.)
-            coordinates: Spatial coordinates (if needed)
+            state: System state (grid field, array, or ``(density, velocity)`` tuple)
+            coordinates: Collocation coordinates (used with ``model``)
+            model: Optional callable field ``R^{D_in} -> R^{D_out}`` for exact autodiff
+                divergence at unstructured collocation ``coordinates``
+            spatial_indices: Spatial input-column indices paired with ``velocity_indices``
+                for collocation ``"mass"`` enforcement (overrides instance defaults)
+            velocity_indices: Velocity output-column indices paired with
+                ``spatial_indices`` for collocation ``"mass"`` enforcement
+            dt: Explicit positive time step for ``(density, velocity)`` grid tuples
+            cell_sizes: Explicit scalar or per-axis grid spacing enabling the uniform
+                Cartesian finite-difference stencil on raw array ``state`` inputs
+            boundary: Boundary stencil mode for uniform-Cartesian array inputs when
+                ``cell_sizes`` is provided
 
         Returns:
             Conservation law violation residual
@@ -354,7 +548,14 @@ class ConservationLawEnforcer:
         # Dispatch table for conservation law handlers
         handlers = {
             "mass": lambda: self._compute_mass_conservation(
-                self._extract_state_component(state), coordinates
+                state,
+                coordinates,
+                model=model,
+                spatial_indices=spatial_indices,
+                velocity_indices=velocity_indices,
+                dt=dt,
+                cell_sizes=cell_sizes,
+                boundary=boundary,
             ),
             "momentum": lambda: self._compute_momentum_conservation(state, coordinates),
             "energy": lambda: self._compute_energy_conservation(state, coordinates),
@@ -375,23 +576,83 @@ class ConservationLawEnforcer:
 
     def _compute_mass_conservation(
         self,
-        velocity_field: jax.Array,
-        coordinates: jax.Array | None,  # noqa: ARG002 - conservation-term interface takes coordinates
+        state: Any,
+        coordinates: jax.Array | None,
+        *,
+        model: Callable[[jax.Array], jax.Array] | None = None,
+        spatial_indices: Sequence[int] | None = None,
+        velocity_indices: Sequence[int] | None = None,
+        dt: float | ArrayLike | None = None,
+        cell_sizes: float | ArrayLike | Sequence[float | ArrayLike] | None = None,
+        boundary: BoundaryMode = "interior",
     ) -> jax.Array:
-        """Compute mass conservation residual (continuity equation).
+        """Compute mass-conservation residual under an explicit grid or collocation contract.
+
+        Structured uniform-Cartesian grids evaluate :mod:`opifex.core.physics.continuity`
+        under an explicit grid contract (:class:`CartesianGridField` such as
+        ``CenteredGrid``, or explicit ``cell_sizes`` — plus explicit ``dt`` for a
+        ``(density, velocity)`` tuple). Unstructured collocation points evaluate exact
+        permutation-invariant directional JVPs ``Σ_k ∂u_{vel[k]} / ∂x_{spatial[k]}`` when
+        ``model``, ``coordinates``, ``spatial_indices``, and ``velocity_indices`` are
+        supplied, and fail fast with ``ValueError`` when neither contract is given.
 
         Args:
-            velocity_field: Velocity field
-            coordinates: Spatial coordinates
+            state: Grid field, velocity array, or ``(density, velocity)`` tuple.
+            coordinates: Collocation coordinates ``(N, D_in)`` paired with ``model``.
+            model: Differentiable field ``R^{D_in} -> R^{D_out}`` for collocation autodiff.
+            spatial_indices: Spatial input-column indices paired with ``velocity_indices``.
+            velocity_indices: Velocity output-column indices paired with ``spatial_indices``.
+            dt: Positive time step required for ``(density, velocity)`` grid tuples.
+            cell_sizes: Explicit grid spacing activating the Cartesian stencil on arrays.
+            boundary: Cartesian stencil boundary mode when ``cell_sizes`` is provided.
 
         Returns:
-            Mass conservation residual
+            Tolerance-gated scalar mean-squared continuity or divergence residual.
+
+        Raises:
+            ValueError: If neither a structured grid contract nor a complete collocation
+                contract (``model``, ``coordinates``, ``spatial_indices``,
+                ``velocity_indices``) is supplied.
         """
-        # For demonstration: compute simple L2 norm of velocity divergence
-        # In practice, this would use proper finite differences
-        # or automatic differentiation
-        divergence = jnp.mean(jnp.abs(velocity_field))
-        return divergence**2
+        has_grid_contract = (
+            isinstance(state, CartesianGridField)
+            or (isinstance(state, tuple) and len(state) >= 2)
+            or cell_sizes is not None
+        )
+        if has_grid_contract:
+            mse = _grid_mass_residual_mse(
+                state,
+                dt=dt,
+                cell_sizes=cell_sizes,
+                boundary=boundary,
+            )
+            return jnp.where(mse > self.tolerance, mse, jnp.zeros((), dtype=mse.dtype))
+
+        eff_spatial = self.spatial_indices if spatial_indices is None else spatial_indices
+        eff_velocity = self.velocity_indices if velocity_indices is None else velocity_indices
+        if (eff_spatial is None) != (eff_velocity is None):
+            raise ValueError(
+                "spatial_indices and velocity_indices must either both be provided "
+                "or both be omitted."
+            )
+        if model is None or coordinates is None or eff_spatial is None or eff_velocity is None:
+            raise ValueError(
+                "Mass conservation requires either an explicit structured-grid contract "
+                "(CenteredGrid or cell_sizes, plus dt for (density, velocity) tuples) or an "
+                "explicit collocation contract (model, coordinates, spatial_indices, and "
+                "velocity_indices)."
+            )
+        s_tuple, v_tuple = _validate_index_pair(eff_spatial, eff_velocity)
+        raw = jnp.asarray(state[0] if isinstance(state, tuple) and len(state) > 0 else state)
+        dtype = jnp.result_type(raw, 0.0)
+        mse = _collocation_mass_divergence_mse(
+            model,
+            coordinates,
+            spatial_indices=s_tuple,
+            velocity_indices=v_tuple,
+            dtype=dtype,
+        )
+        return jnp.where(mse > self.tolerance, mse, jnp.zeros((), dtype=mse.dtype))
 
     def _compute_momentum_conservation(
         self,
@@ -545,10 +806,6 @@ class ResidualComputer:
             >>> x = jnp.array([[1.0, 1.0]])
             >>> residual = computer.compute_residual(u, x, source=jnp.array([4.0]))
         """
-        # Import here to avoid circular imports
-        from opifex.core.physics.autodiff_engine import AutoDiffEngine
-        from opifex.core.physics.pde_registry import PDEResidualRegistry
-
         # Get PDE residual function from registry
         pde_residual_fn = PDEResidualRegistry.get(self.equation_type)
 
@@ -584,6 +841,12 @@ class PhysicsInformedLoss:
         config: PhysicsLossConfig,
         equation_type: str,
         domain_type: str,
+        *,
+        spatial_indices: Sequence[int] | None = None,
+        velocity_indices: Sequence[int] | None = None,
+        cell_sizes: float | ArrayLike | Sequence[float | ArrayLike] | None = None,
+        dt: float | ArrayLike | None = None,
+        boundary: BoundaryMode = "interior",
         **equation_params,
     ) -> None:
         """Initialize integrated physics-informed loss system.
@@ -592,10 +855,31 @@ class PhysicsInformedLoss:
             config: Physics loss configuration
             equation_type: Physics equation type
             domain_type: Computational domain type
+            spatial_indices: Optional spatial input-column indices forwarded to
+                :class:`ConservationLawEnforcer` for collocation ``"mass"`` enforcement
+            velocity_indices: Optional velocity output-column indices paired with
+                ``spatial_indices`` for collocation ``"mass"`` enforcement
+            cell_sizes: Optional scalar or per-axis grid spacing forwarded to
+                :class:`ConservationLawEnforcer` for raw-array grid ``"mass"`` enforcement
+            dt: Optional positive time step for ``(density, velocity)`` grid ``"mass"``
+            boundary: Uniform-Cartesian boundary stencil mode when ``cell_sizes`` is used
             **equation_params: Additional equation parameters
+
+        Raises:
+            ValueError: If both ``cell_sizes`` (grid contract) and
+                ``spatial_indices``/``velocity_indices`` (collocation contract) are supplied,
+                or if only one of ``spatial_indices`` and ``velocity_indices`` is supplied.
         """
+        if cell_sizes is not None and (spatial_indices is not None or velocity_indices is not None):
+            raise ValueError(
+                "PhysicsInformedLoss cannot combine structured grid cell_sizes with "
+                "collocation spatial_indices/velocity_indices; configure one contract."
+            )
         self.config = config
         self.current_epoch = 0
+        self.cell_sizes = cell_sizes
+        self.dt = dt
+        self.boundary: BoundaryMode = boundary
 
         # Initialize components
         self.composer = PhysicsLossComposer(config)
@@ -615,8 +899,12 @@ class PhysicsInformedLoss:
             self.conservation_enforcer: ConservationLawEnforcer | None = ConservationLawEnforcer(
                 conservation_laws=list(config.conservation_weights.keys()),
                 tolerance=1e-6,
+                spatial_indices=spatial_indices,
+                velocity_indices=velocity_indices,
             )
         else:
+            if spatial_indices is not None or velocity_indices is not None:
+                _validate_index_pair(spatial_indices or (), velocity_indices or ())
             self.conservation_enforcer: ConservationLawEnforcer | None = None
 
         self.residual_computer = ResidualComputer(
@@ -627,8 +915,8 @@ class PhysicsInformedLoss:
 
     def compute_loss(
         self,
-        predictions: jax.Array,
-        targets: jax.Array,
+        predictions: jax.Array | CartesianGridField,
+        targets: jax.Array | CartesianGridField,
         inputs: jax.Array,
         model: Callable[[jax.Array], jax.Array] | None = None,
         boundary_predictions: jax.Array | None = None,
@@ -678,8 +966,8 @@ class PhysicsInformedLoss:
 
     def _execute_loss_computation(
         self,
-        predictions: jax.Array,
-        targets: jax.Array,
+        predictions: jax.Array | CartesianGridField,
+        targets: jax.Array | CartesianGridField,
         inputs: jax.Array,
         model: Callable[[jax.Array], jax.Array] | None,
         boundary_predictions: jax.Array | None,
@@ -704,9 +992,10 @@ class PhysicsInformedLoss:
             **kwargs,
         )
 
-        # Compute conservation law residuals
+        # Compute conservation law residuals (forwarding model into "mass" only when an
+        # explicit collocation index contract was configured on PhysicsInformedLoss).
         conservation_residuals = self._compute_conservation_residuals(
-            predictions, inputs, density_matrix
+            predictions, inputs, density_matrix, model=model
         )
 
         # Compute quantum constraint residuals
@@ -733,8 +1022,8 @@ class PhysicsInformedLoss:
 
     def _compute_basic_losses(
         self,
-        predictions: jax.Array,
-        targets: jax.Array,
+        predictions: jax.Array | CartesianGridField,
+        targets: jax.Array | CartesianGridField,
         inputs: jax.Array,
         model: Callable[[jax.Array], jax.Array] | None,
         boundary_predictions: jax.Array | None,
@@ -742,7 +1031,11 @@ class PhysicsInformedLoss:
         **kwargs,
     ) -> dict[str, jax.Array]:
         """Compute basic loss components (data, physics, boundary)."""
-        data_loss = jnp.mean((predictions - targets) ** 2)
+        pred_values = (
+            predictions.values if isinstance(predictions, CartesianGridField) else predictions
+        )
+        target_values = targets.values if isinstance(targets, CartesianGridField) else targets
+        data_loss = jnp.mean((pred_values - target_values) ** 2)
 
         # Compute physics residual only if model function is provided
         if model is not None:
@@ -766,20 +1059,37 @@ class PhysicsInformedLoss:
 
     def _compute_conservation_residuals(
         self,
-        predictions: jax.Array,
+        predictions: jax.Array | CartesianGridField,
         inputs: jax.Array,
         density_matrix: jax.Array | None,
+        *,
+        model: Callable[[jax.Array], jax.Array] | None = None,
     ) -> dict[str, jax.Array] | None:
         """Compute conservation law residuals."""
         if self.conservation_enforcer is None:
             return None
 
         conservation_residuals = {}
+        mass_model = model if self.conservation_enforcer.spatial_indices is not None else None
         for law in self.conservation_enforcer.conservation_laws:
             if law in ["particle_number", "charge"] and density_matrix is not None:
                 residual = self.conservation_enforcer.compute_residual(law, density_matrix)
+            elif law == "mass":
+                residual = self.conservation_enforcer.compute_residual(
+                    law,
+                    predictions,
+                    inputs,
+                    model=mass_model,
+                    dt=self.dt,
+                    cell_sizes=self.cell_sizes,
+                    boundary=self.boundary,
+                )
             else:
-                residual = self.conservation_enforcer.compute_residual(law, predictions, inputs)
+                residual = self.conservation_enforcer.compute_residual(
+                    law,
+                    predictions,
+                    inputs,
+                )
             conservation_residuals[law] = residual
 
         return conservation_residuals
@@ -878,3 +1188,14 @@ class PhysicsInformedLoss:
         if self.weight_scheduler is not None:
             return self.weight_scheduler.get_weight(self.current_epoch)
         return jnp.array(self.config.physics_loss_weight)
+
+
+__all__ = [
+    "AdaptiveWeightScheduler",
+    "ConservationLawEnforcer",
+    "PhysicsInformedLoss",
+    "PhysicsLossComposer",
+    "PhysicsLossConfig",
+    "PhysicsResidualReporter",
+    "ResidualComputer",
+]

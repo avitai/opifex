@@ -914,7 +914,15 @@ def _homogenization_residual(
 
     # ∇·(a∇u) = ∇a·∇u + a∇²u, computed directly as the divergence of the flux field so
     # the variable-coefficient ∇a·∇u term is retained exactly (no constant-a shortcut).
-    div_flux = jnp.real(autodiff_engine.compute_divergence(flux, x))
+    spatial_axes = tuple(range(x.shape[-1]))
+    div_flux = jnp.real(
+        autodiff_engine.compute_divergence(
+            flux,
+            x,
+            output_indices=spatial_axes,
+            input_indices=spatial_axes,
+        )
+    )
 
     # Handle source term - default to zero
     source = jnp.zeros(x.shape[0]) if source_term is None else source_term
