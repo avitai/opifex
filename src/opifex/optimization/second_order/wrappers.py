@@ -25,6 +25,7 @@ import jax.numpy as jnp
 import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from substrax.solver import Status
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import (
@@ -35,7 +36,6 @@ from opifex.core.solver.implicit import (
 )
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
 from opifex.optimization.second_order._zoom_linesearch import run_zoom_linesearch
 from opifex.optimization.second_order.config import (
     GaussNewtonConfig,

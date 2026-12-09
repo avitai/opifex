@@ -11,11 +11,11 @@ jit, map or differentiate -- which is the whole reason for combining two solvers
 
 import jax
 import jax.numpy as jnp
+from substrax.solver import combine_statuses
 
 from opifex.core.problems import Problem
 from opifex.core.solver.interface import Solver
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import combine_statuses
 
 
 def relative_field_discrepancy(classical_field: jax.Array, neural_field: jax.Array) -> jax.Array:

@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from substrax.solver import is_successful, Status
 from substrax.testing import accuracy
 from substrax.testing.traces import TraceCounter
 
@@ -30,11 +31,9 @@ from opifex.core.solver import (
     ForwardMode,
     ImplicitAdjoint,
     IncompatibleProblemError,
-    is_successful,
     Problem,
     RecursiveCheckpointAdjoint,
     solve,
-    Status,
 )
 from opifex.solvers import (
     PrimalDualQP,

@@ -90,6 +90,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   precision in `CenteredGrid.dx`, `StaggeredGrid.dx`, `staggered.divergence`,
   `operations.divergence`, and `operations.laplacian` when `jax_enable_x64` is active.
 
+### Removed
+
+- **Breaking:** Removed `opifex.core.solver.status` (`Status`, `is_successful`, `combine_statuses`,
+  `message`) and `opifex.core.solver.guard_unconverged_tangents` (along with their re-exports on
+  `opifex.core.solver` and `opifex.core.solver.interface`) in favor of `substrax.solver`, updating
+  all solver modules, tests, and documentation pages to import directly from `substrax.solver`.
+  Downstream consumers `cellifex` (`avitai/cellifex#22`), `seismifex`
+  (`mahdi-shafiei/seismifex#16`), `potenfex` (`avitai/potenfex#16`), and `calibrax`
+  (`avitai/calibrax#110`) adopt `substrax.solver` in the same release wave (`0` other sibling
+  callers across `datarax`, `artifex`, `DiffBio`, `DiffAV`, `DiffChem`, `curifex`, `fluctifex`,
+  `receptifex`, and `simulacrax`).
+
 ## [0.2.20] - 2026-12-07
 
 ### Changed

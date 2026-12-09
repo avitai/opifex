@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from substrax.solver import is_successful, Status
 from substrax.testing import TraceCounter
 from tests.jaxpr_intermediates import intermediate_shapes
 
@@ -17,10 +18,8 @@ from opifex.core.solver import (
     dense_tangent_solve,
     gmres_tangent_solve,
     infer_inexact_dtype,
-    is_successful,
     lsmr_tangent_solve,
     solve_custom_root_with_aux,
-    Status,
 )
 from opifex.neural.quantum.dft._fixed_point import (
     anderson_fixed_point,

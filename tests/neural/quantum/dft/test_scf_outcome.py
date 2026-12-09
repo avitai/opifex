@@ -8,7 +8,7 @@ metadata that forms the jit cache key, so a converged and a stalled solve would 
 separate programs.
 
 So the outcome travels as the same ``int32`` status code the rest of opifex uses
-(:mod:`opifex.core.solver.status`).
+(:mod:`substrax.solver`).
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import pytest
+from substrax.solver import Status
 
 from opifex.core.quantum.molecular_system import MolecularSystem
-from opifex.core.solver.status import Status
 from opifex.neural.quantum.dft._energy import DensitySolve
 from opifex.neural.quantum.dft._fixed_point import (
     anderson_fixed_point,

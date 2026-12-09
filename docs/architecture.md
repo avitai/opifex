@@ -38,7 +38,7 @@ This layer provides optimized implementations of state-of-the-art architectures.
 ### Layer 4: Solvers
 A solver is a callable from a problem to a `Solution` (`opifex.core.solver.interface.Solver`).
 
-- **Solution**: a pytree of arrays -- fields, scalar metrics, counters, and an `int32` `status` code -- so it can be built inside `jit` and returned through `jit`, `vmap` and `grad`. Under `vmap` the status carries one outcome per batch element; `is_successful` reads it. Wall-clock timing stays with the caller (`opifex.core.solver.report`).
+- **Solution**: a pytree of arrays -- fields, scalar metrics, counters, and an `int32` `status` code -- so it can be built inside `jit` and returned through `jit`, `vmap` and `grad`. Under `vmap` the status (`substrax.solver.Status`) carries one outcome per batch element; `substrax.solver.is_successful` reads it. Wall-clock timing stays with the caller (`opifex.core.solver.report`).
 - **Composition**: `additive_hybrid(classical, neural)` returns a solver that adds the neural fields to the classical ones and reports their discrepancy.
 - **Entry points**: `NeuralOperatorSolver.solve` returns a `Solution` but takes a state and configuration beyond the problem, and `PINNSolver.solve` takes a geometry and residual functions and returns a `PINNResult`, so neither is interchangeable with a `Solver`.
 

@@ -70,11 +70,11 @@ import jax
 import jax.numpy as jnp
 from flax import nnx, struct
 from jax import Array
+from substrax.solver import is_successful
 
 from opifex.core.quantum.basis import AtomicOrbitalBasis
 from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
-from opifex.core.solver.status import is_successful
 from opifex.neural.quantum.dft._energy import (
     _density_from_fock as _density_from_fock_impl,
     _Integrals,
@@ -118,7 +118,7 @@ class SCFResult(struct.PyTreeNode):
         density_matrix: Converged AO density matrix [Shape: (n_ao, n_ao)].
         coefficients: MO coefficients [Shape: (n_ao, n_ao)].
         n_iterations: Steps the solver took, as an ``int32`` array.
-        status: Why the solve stopped; see :mod:`opifex.core.solver.status`.
+        status: Why the solve stopped; see :mod:`substrax.solver`.
     """
 
     total_energy: Array

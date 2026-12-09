@@ -39,13 +39,13 @@ import jax.numpy as jnp
 import optax
 from flax import nnx, struct
 from jax import Array
+from substrax.solver import is_successful
 
 from opifex.core.quantum.backend import JaxGaussianBackend
 from opifex.core.quantum.basis import AtomicOrbitalBasis
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import loop_status
-from opifex.core.solver.status import is_successful
 from opifex.neural.quantum.dft._fixed_point import (
     anderson_fixed_point,
     AndersonAcceleration,
@@ -72,7 +72,7 @@ class DensitySolve(struct.PyTreeNode):
     Attributes:
         density: The converged closed-shell AO density matrix.
         n_iterations: Steps the solver actually took, as an ``int32`` array.
-        status: Why the solve stopped; see :mod:`opifex.core.solver.status`.
+        status: Why the solve stopped; see :mod:`substrax.solver`.
     """
 
     density: Array

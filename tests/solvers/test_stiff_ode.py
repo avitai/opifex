@@ -31,6 +31,7 @@ from calibrax.analysis import scaling_fit
 from calibrax.profiling import FlopsCounter, time_calls
 from flax import nnx
 from jax.test_util import check_grads
+from substrax.solver import Status
 from substrax.testing.compiles import expect_compiles
 from substrax.testing.gradients import check_input_gradients, check_parameter_gradients
 from tests.core.solver._import_isolation import assert_allowed_imports
@@ -45,14 +46,7 @@ from tests.fields.staggered_support import (
 
 import opifex.solvers.stiff_ode as stiff_mod
 from opifex.capabilities import UQ_CAPABILITIES
-from opifex.core.solver import (
-    IncompatibleProblemError,
-    Method,
-    Problem,
-    Snapshots,
-    solve,
-    Status,
-)
+from opifex.core.solver import IncompatibleProblemError, Method, Problem, Snapshots, solve
 from opifex.core.solver.report import timed_solve
 from opifex.solvers import (
     InitialValueProblem,
@@ -109,6 +103,7 @@ def test_stiff_ode_import_isolation_and_capability_contracts() -> None:
         "flax",
         "jax",
         "opifex",
+        "substrax",
         "optax",
         "typing",
     }

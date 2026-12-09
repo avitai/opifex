@@ -68,16 +68,12 @@ import math
 import jax
 import jax.numpy as jnp
 from flax import struct
+from substrax.solver import guard_unconverged_tangents, is_successful, Status
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
-from opifex.core.solver.implicit import (
-    guard_unconverged_tangents,
-    infer_inexact_dtype,
-    solve_custom_root_with_aux,
-)
+from opifex.core.solver.implicit import infer_inexact_dtype, solve_custom_root_with_aux
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import is_successful, Status
 from opifex.solvers.qp._equilibration import (
     apply_ruiz_scaling,
     identity_scaling,

@@ -3,7 +3,7 @@
 ## Overview
 
 The `opifex.solvers` package provides pure-JAX differentiable numerical solvers built on the
-`opifex.core.solver` (`Problem`, `Method`, `solve`, `Solution`, `Status`, `AbstractAdjoint`)
+`opifex.core.solver` (`Problem`, `Method`, `solve`, `Solution`, `AbstractAdjoint`) and `substrax.solver` (`Status`, `is_successful`)
 protocol.
 
 ## Composite Proximal-Gradient (FISTA) & Fractional-Logit GLM

@@ -9,7 +9,7 @@ a frozen dataclass it rides in the static metadata that forms the jit cache key,
 outcome would compile its own program. Both belong to whoever ran the solve; see
 :mod:`opifex.core.solver.report`.
 
-Outcome is a traced status code rather than a flag; :mod:`opifex.core.solver.status` has
+Outcome is a traced status code rather than a flag; :mod:`substrax.solver` has
 the reasoning.
 """
 
@@ -17,8 +17,7 @@ from typing import Any
 
 import jax
 from flax import struct
-
-from opifex.core.solver.status import is_successful
+from substrax.solver import is_successful
 
 
 class Solution(struct.PyTreeNode, kw_only=True):

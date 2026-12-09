@@ -35,17 +35,16 @@ mean/variance on top of the base solver; the function pair replaces
 them with no shim layer.
 """
 
-from __future__ import annotations
-
 import functools
-from typing import Any, TYPE_CHECKING
+from collections.abc import Sequence
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 from flax import struct
+from substrax.solver import combine_statuses, Status
 
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import combine_statuses, Status
 from opifex.uncertainty.types import (
     _VARIANCE_ATOL,
     _VARIANCE_RTOL,
@@ -54,10 +53,6 @@ from opifex.uncertainty.types import (
     PredictionSet,
     PredictiveDistribution,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 # The six canonical uncertainty-source labels a SolutionDistribution may

@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 from calibrax.analysis import scaling_fit
 from flax import nnx
+from substrax.solver import is_successful, Status
 from substrax.testing import TraceCounter
 from substrax.testing.gradients import check_input_gradients, check_parameter_gradients
 from substrax.testing.nnx_conformance import Case, CHECKS, module_classes
@@ -37,7 +38,6 @@ from opifex.core.solver import (
     RecursiveCheckpointAdjoint,
 )
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import is_successful, Status
 from opifex.solvers import SOLVER_CAPABILITIES
 from opifex.solvers.ude import (
     create_ude,
@@ -679,6 +679,7 @@ class TestPureJaxTsit5Contracts:
             "jaxtyping",
             "math",
             "opifex",
+            "substrax",
             "typing",
         }
         assert_allowed_imports(ude_mod, allowed_roots)
@@ -1741,7 +1742,7 @@ class TestStepLoopControlsAndAnalyticalBounds:
         script = (
             "import flax, jax, jax.numpy as jnp\n"
             "from flax import nnx\n"
-            "from opifex.core.solver.status import is_successful\n"
+            "from substrax.solver import is_successful\n"
             "from opifex.solvers.ude import create_ude, NeuralODE, UDEConfig\n"
             "assert flax.config.nnx_graph_mode is False\n"
             "assert flax.config.nnx_graph_updates is False\n"

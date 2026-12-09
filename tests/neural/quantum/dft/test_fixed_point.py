@@ -15,6 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from flax import nnx
+from substrax.solver import Status
 from substrax.testing import TraceCounter
 from tests.core.solver._import_isolation import assert_allowed_imports
 from tests.unrolled_differentiation_support import unrolled_fd_defect_check
@@ -29,7 +30,6 @@ from opifex.core.solver import (
     lsmr_tangent_solve,
     RecursiveCheckpointAdjoint,
 )
-from opifex.core.solver.status import Status
 from opifex.neural.quantum.dft._energy import _density_from_fock, _scf_step
 from opifex.neural.quantum.dft._fixed_point import (
     anderson_fixed_point,
@@ -356,6 +356,7 @@ def test_fixed_point_import_isolation_and_status_codes() -> None:
             "jaxtyping",
             "math",
             "opifex",
+            "substrax",
             "typing",
         },
     )

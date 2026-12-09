@@ -12,7 +12,6 @@ from typing import Any, Protocol, runtime_checkable
 
 from opifex.core.problems import Problem
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,6 +76,5 @@ __all__ = [
     "Solver",
     "SolverConfig",
     "SolverState",
-    "Status",
     "SupportsSolve",
 ]

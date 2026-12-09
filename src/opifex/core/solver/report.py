@@ -20,9 +20,9 @@ from typing import Any
 
 import jax
 from calibrax.profiling import time_calls
+from substrax.solver import message
 
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import message
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
