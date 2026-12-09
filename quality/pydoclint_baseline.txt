@@ -432,14 +432,6 @@ src/opifex/neural/operators/graph/utils.py
     DOC501: Function `_create_edge_indices` has raise statements, but the docstring does not have a "Raises" section
     DOC503: Function `_create_edge_indices` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
 --------------------
-src/opifex/neural/operators/physics/attention.py
-    DOC501: Method `PhysicsAwareAttention.__init__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `PhysicsAwareAttention.__init__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
-    DOC501: Method `PhysicsCrossAttention.__init__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `PhysicsCrossAttention.__init__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
-    DOC501: Method `PhysicsCrossAttention.__call__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `PhysicsCrossAttention.__call__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
---------------------
 src/opifex/neural/operators/specialized/fourier_continuation.py
     DOC102: Method `FourierContinuationExtender.__init__`: Docstring contains more arguments than in function signature.
     DOC103: Method `FourierContinuationExtender.__init__`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the docstring but not in the function signature: [precision: ].

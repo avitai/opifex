@@ -27,6 +27,9 @@ import jax.numpy as jnp
 from flax import nnx
 
 from opifex.neural.operators.common.embeddings import SinusoidalEmbedding
+from opifex.neural.operators.physics.attention import (
+    precision_preserving_dot_product_attention,
+)
 
 
 class GeometryEncoder(nnx.Module):
@@ -171,7 +174,11 @@ class GeometryAttention(nnx.Module):
 
         # Feature attention layers
         self.feature_attention = nnx.MultiHeadAttention(
-            num_heads=num_heads, in_features=feature_dim, rngs=rngs
+            num_heads=num_heads,
+            in_features=feature_dim,
+            deterministic=False,
+            attention_fn=precision_preserving_dot_product_attention,
+            rngs=rngs,
         )
 
         # Geometry projection layers with matching dimensions
