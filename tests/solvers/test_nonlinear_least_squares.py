@@ -28,6 +28,7 @@ from calibrax.profiling import FlopsCounter, time_calls
 from flax import nnx
 from jax.test_util import check_grads
 from substrax.jacobians import JacobianMode
+from substrax.solver import is_successful, Status
 from substrax.testing.compiles import expect_compiles
 from substrax.testing.gradients import check_input_gradients, check_parameter_gradients
 from tests.core.solver._import_isolation import assert_allowed_imports
@@ -48,12 +49,10 @@ from opifex.core.solver import (
     ForwardMode,
     ImplicitAdjoint,
     IncompatibleProblemError,
-    is_successful,
     Problem,
     RecursiveCheckpointAdjoint,
     Solution,
     solve,
-    Status,
 )
 from opifex.core.solver.report import timed_solve
 from opifex.optimization.second_order.config import GaussNewtonConfig

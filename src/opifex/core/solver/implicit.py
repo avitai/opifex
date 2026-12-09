@@ -36,7 +36,7 @@ solvers for :func:`jax.lax.custom_root`, all wrapped in
    :math:`\|\hat{x} - x\|_2 / \|x\|_2 \le \|A\|_2\,\|A^{-1}\|_2\,\|A\hat{x} - b\|_2 /
    \|b\|_2 = \kappa_2(A)\,\|A\hat{x} - b\|_2 / \|b\|_2` (Higham 2002, Ch. 7).
 
-All three tangent solvers apply :func:`guard_unconverged_tangents` around
+All three tangent solvers apply :func:`substrax.solver.guard_unconverged_tangents` around
 :func:`jax.lax.custom_linear_solve`, establishing Opifex's ``jit``-safe ``NaN`` convention:
 whenever a primal solve is refused (``NaN``), forward and reverse derivatives through that
 solve also evaluate to ``NaN`` rather than propagating partial coordinate derivatives.
@@ -73,9 +73,9 @@ import jax.scipy.linalg as jsp_linalg
 import numpy as np
 from jax.flatten_util import ravel_pytree
 from substrax.jacobians import materialize_linear_map
+from substrax.solver import guard_unconverged_tangents, is_successful, Status
 
 from opifex.core.solver.lsmr import solve_unit_lsmr_stopping, validate_reorthogonalize
-from opifex.core.solver.status import is_successful, Status
 
 
 TangentSolverFn = Callable[[Callable[[Any], Any], Any], Any]
@@ -128,50 +128,6 @@ def call_unary_or_binary(
     if args is None and _is_unary_when_args_omitted(fn):
         return fn(params)
     return fn(params, args)
-
-
-@jax.custom_jvp
-def guard_unconverged_tangents(value: jax.Array, is_converged: jax.Array) -> jax.Array:
-    """Return ``value`` unchanged while poisoning forward/reverse tangents if unconverged.
-
-    Implements Opifex's ``jit``-safe ``NaN`` convention for failed root or linear solves
-    (emitting no finite derivative from a failed primal solve, without host exceptions):
-    when ``~is_converged``, first- and higher-order derivatives evaluate to ``NaN`` while
-    the primal array ``value`` is returned unchanged.
-
-    Note:
-        For upstream inputs with no dependency path through the guarded solve, forward-mode
-        differentiation (:func:`jax.jacfwd`) instantiates zero tangents and multiplies them
-        by ``NaN`` (yielding ``NaN``), whereas reverse-mode (:func:`jax.jacrev`) propagates
-        cotangents only along active dependency edges.
-
-    Args:
-        value: Flattened solver output vector ``x*``.
-        is_converged: Scalar boolean array indicating root/stationarity convergence.
-
-    Returns:
-        Primal ``value`` unchanged; ``NaN`` tangents/cotangents when ``~is_converged``.
-    """
-    del is_converged
-    return value
-
-
-def _guard_unconverged_tangents_jvp(
-    primals: tuple[jax.Array, jax.Array],
-    tangents: tuple[jax.Array, jax.Array],
-) -> tuple[jax.Array, jax.Array]:
-    """Multiply tangent vectors by ``1`` when converged and ``NaN`` otherwise."""
-    value, is_converged = primals
-    value_dot, _ = tangents
-    scale = jnp.where(
-        is_converged,
-        jnp.ones((), dtype=value_dot.dtype),
-        jnp.asarray(jnp.nan, dtype=value_dot.dtype),
-    )
-    return guard_unconverged_tangents(value, is_converged), scale * value_dot
-
-
-guard_unconverged_tangents.defjvp(_guard_unconverged_tangents_jvp)
 
 
 def solve_custom_root_with_aux(
@@ -944,7 +900,6 @@ __all__ = [
     "cast_inexact_pytree",
     "dense_tangent_solve",
     "gmres_tangent_solve",
-    "guard_unconverged_tangents",
     "infer_inexact_dtype",
     "loop_status",
     "lsmr_tangent_solve",

@@ -50,6 +50,7 @@ import jax.numpy as jnp
 from flax import struct
 from jax.flatten_util import ravel_pytree
 from jaxtyping import Array, PyTree
+from substrax.solver import is_successful
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import (
@@ -58,7 +59,6 @@ from opifex.core.solver.implicit import (
     loop_status,
     solve_custom_root_with_aux,
 )
-from opifex.core.solver.status import is_successful
 
 
 def _max_norm(tree: PyTree) -> Array:
@@ -88,7 +88,7 @@ class FixedPointSolution(struct.PyTreeNode):
 
     Attributes:
         value: Final iterate pytree matching ``y0``.
-        status: Scalar ``int32`` status code (:class:`~opifex.core.solver.status.Status`).
+        status: Scalar ``int32`` status code (:class:`~substrax.solver.Status`).
         n_iterations: Scalar ``int32`` step count taken by the forward iteration.
     """
 

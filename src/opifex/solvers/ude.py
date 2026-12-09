@@ -32,11 +32,11 @@ import jax
 import jax.numpy as jnp
 from flax import nnx, struct
 from jaxtyping import Array, Float
+from substrax.solver import is_successful, Status
 
 from opifex.core.solver.adjoint import DirectAdjoint, ForwardMode, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import infer_inexact_dtype
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import is_successful, Status
 
 
 # Tsitouras (2011, Table 1) 7-stage FSAL 5(4) explicit Runge-Kutta tableau.
@@ -103,7 +103,7 @@ class UDEConfig:
         dtmin: Optional minimum step size ``> 0`` for adaptive control.
         force_dtmin: When ``True`` (default), clamp ``|dt|`` to ``dtmin`` and accept
             steps taken at ``dtmin``; when ``False``, halt with
-            :attr:`~opifex.core.solver.status.Status.STEP_TOO_SMALL` if ``|dt| < dtmin``.
+            :attr:`~substrax.solver.Status.STEP_TOO_SMALL` if ``|dt| < dtmin``.
         adaptive: When ``True`` (default), adapt step sizes via the
             Hairer-Nørsett-Wanner (§II.4) deadbeat I-controller; when ``False``,
             advance with constant step size ``dt0`` (clamping the final step to ``t1``).

@@ -254,7 +254,8 @@ exact solve:
 import jax
 import jax.numpy as jnp
 
-from opifex.core.solver import Solution, Status
+from opifex.core.solver import Solution
+from substrax.solver import Status
 from opifex.physics.spectral import solve_advection_diffusion_exact
 from opifex.uncertainty.scientific import aggregate_solver_solutions
 

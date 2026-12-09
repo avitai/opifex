@@ -77,6 +77,7 @@ import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
 from substrax.jacobians import block_jacobian, JacobianMode, materialize_linear_map
+from substrax.solver import Status
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import (
@@ -88,7 +89,6 @@ from opifex.core.solver.implicit import (
 from opifex.core.solver.lsmr import lsmr
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
 
 
 LinearSolverKind = Literal["qr", "cholesky", "lsmr"]
@@ -555,7 +555,7 @@ def _classify_step_status(
     damping_overflow: jax.Array,
     gtol: float,
 ) -> jax.Array:
-    """Map step diagnostics to a traced :class:`~opifex.core.solver.status.Status` code."""
+    """Map step diagnostics to a traced :class:`~substrax.solver.Status` code."""
     stalled_code = jnp.where(
         overdamped_away_from_min,
         jnp.asarray(Status.STALLED, dtype=jnp.int32),

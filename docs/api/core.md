@@ -14,7 +14,8 @@ differentiates in reverse mode.
 ```python
 import jax
 import jax.numpy as jnp
-from opifex.core.solver import Method, Problem, Solution, Status, solve
+from opifex.core.solver import Method, Problem, Solution, solve
+from substrax.solver import Status
 
 
 class DecayProblem(Problem):

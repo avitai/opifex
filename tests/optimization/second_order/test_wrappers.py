@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
+from substrax.solver import Status
 from substrax.testing import TraceCounter
 from tests.core.solver._import_isolation import assert_allowed_imports
 from tests.unrolled_differentiation_support import unrolled_fd_defect_check
@@ -22,7 +23,6 @@ from opifex.core.solver import (
     RecursiveCheckpointAdjoint,
 )
 from opifex.core.solver.problem import solve
-from opifex.core.solver.status import Status
 from opifex.optimization.second_order.config import (
     GaussNewtonConfig,
     LBFGSConfig,
@@ -291,6 +291,7 @@ class TestCreateBFGSSolver:
             "flax",
             "jax",
             "opifex",
+            "substrax",
             "optax",
             "typing",
         }

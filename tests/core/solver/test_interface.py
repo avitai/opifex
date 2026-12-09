@@ -10,10 +10,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from substrax.solver import Status
 
 from opifex.core.solver.interface import SupportsSolve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
 
 
 def _solution(status: Status = Status.SUCCESS, value: float = 1.0) -> Solution:

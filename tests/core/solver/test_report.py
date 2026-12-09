@@ -12,10 +12,10 @@ turning a traced status into a sentence, and carrying the measured median alongs
 import time
 
 import jax.numpy as jnp
+from substrax.solver import Status
 
 from opifex.core.solver.report import report, timed_solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
 
 
 def _solution(status: Status = Status.SUCCESS) -> Solution:

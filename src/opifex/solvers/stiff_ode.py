@@ -52,12 +52,12 @@ import jax.scipy.linalg as jsp_linalg
 import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from substrax.solver import Status
 
 from opifex.core.solver.implicit import cast_inexact_pytree, infer_inexact_dtype
 from opifex.core.solver.integrate import FINAL_STATE, integrate, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import Status
 
 
 GridKind = Literal["uniform", "geometric"]

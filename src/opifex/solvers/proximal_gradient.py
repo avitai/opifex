@@ -57,33 +57,27 @@ References:
       *NeurIPS* 35, 5230-5242.
 """
 
-from __future__ import annotations
-
 import inspect
 import math
-from typing import Any, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from substrax.solver import guard_unconverged_tangents, is_successful, Status
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import (
     call_unary_or_binary,
     cast_inexact_pytree,
-    guard_unconverged_tangents,
     infer_inexact_dtype,
     solve_custom_root_with_aux,
 )
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
-from opifex.core.solver.status import is_successful, Status
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 _BACKTRACK_ROUNDOFF_CUSHION: float = 8.0
@@ -280,7 +274,7 @@ def _backtrack_step(
     f_y: jax.Array,
     g_y: jax.Array,
     eta_init: jax.Array,
-    method: ProximalGradient,
+    method: "ProximalGradient",
 ) -> tuple[jax.Array, jax.Array]:
     """Find a step size satisfying the quadratic majorization inequality."""
     dtype = y_k.dtype
@@ -358,7 +352,7 @@ def _pg_status(final: _PGCarry, *, valid_inputs: jax.Array) -> jax.Array:
 def _momentum_extrapolate(
     c: _PGCarry,
     safe_x: jax.Array,
-    method: ProximalGradient,
+    method: "ProximalGradient",
     *,
     force_restart: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -385,7 +379,7 @@ def _run_pg_loop(
     prox_vec: Callable[[jax.Array, jax.Array], jax.Array],
     x0: jax.Array,
     lipschitz: jax.Array | None,
-    method: ProximalGradient,
+    method: "ProximalGradient",
     *,
     valid_inputs: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:

@@ -16,7 +16,9 @@ import dataclasses as dc
 import jax
 import jax.numpy as jnp
 import pytest
+from substrax.solver import Status
 
+from opifex.core.solver.solution import Solution
 from opifex.uncertainty.scientific.solutions import SolutionDistribution
 from opifex.uncertainty.types import (
     _VARIANCE_ATOL,
@@ -329,9 +331,6 @@ def test_uncertainty_sources_declares_six_canonical_values() -> None:
 
 
 def test_to_solution_keeps_mean_fields_and_stores_uq_in_auxiliary_data() -> None:
-    from opifex.core.solver.solution import Solution
-    from opifex.core.solver.status import Status
-
     sd = _two_field_distribution(with_uncertainty=True)
     solution = sd.to_solution(status=jnp.asarray(int(Status.SUCCESS), jnp.int32))
     assert isinstance(solution, Solution)

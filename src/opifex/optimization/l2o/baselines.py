@@ -18,8 +18,8 @@ import jax
 import jax.numpy as jnp
 import optax
 from jaxtyping import PyTree  # noqa: TC002
+from substrax.solver import is_successful
 
-from opifex.core.solver.status import is_successful
 from opifex.optimization.l2o.core import Task  # noqa: TC001
 from opifex.optimization.l2o.optimizers import OptaxOptimizer, Optimizer
 from opifex.optimization.second_order.wrappers import BFGSSolver
@@ -39,7 +39,7 @@ def bfgs_minimise(
 
     Every evaluation uses the caller-supplied ``key``, since classical quasi-Newton
     solvers require a deterministic objective. When the solver does not reach a
-    successful :class:`~opifex.core.solver.status.Status`, non-converged parameters
+    successful :class:`~substrax.solver.Status`, non-converged parameters
     and loss are guarded to ``NaN`` rather than silently treated as optimal.
 
     Args:
