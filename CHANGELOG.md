@@ -20,6 +20,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `opifex.neural.operators.fno.MultiScaleFourierNeuralOperator` now
+  replaces its previously disconnected `cross_scale_attention` submodule (and removes
+  the unused `attention_heads` constructor argument; downstream consumer `DiffAV`
+  `src/diffav/occupancy/flow_model.py` removes its `attention_heads` argument and
+  config field in the same release wave) with `ScaleAttentionGate`, a per-position
+  softmax scale-attention gate (Chen et al., CVPR 2016, Eq. 2; Liu et al., 2019, §3.2)
+  modulating each upsampled branch by `S * w_s` before `scale_fusion` when
+  `use_cross_scale_attention=True` (applying `dropout_rate` inside the scale-attention
+  bottleneck as well as the scale Fourier layers). Forward predictions, parameter tree
+  structure, and PRNG key consumption for a given seed change relative to earlier
+  releases; compiled `float32`
+  CPU `value_and_grad` temporary memory (`modes_per_scale=[16, 8, 4]`,
+  `num_layers_per_scale=[2, 2, 2]`, `use_gradient_checkpointing=True`) is `978 MiB` vs
+  `610 MiB` with attention off at 2D `256x256` (`batch=4`, `hidden_channels=64`; forward
+  `387 MiB` vs `448 MiB`), `30.2 MiB` vs `22.8 MiB` at 2D `128x128` (`batch=1`,
+  `hidden_channels=32`), and `179 MiB` vs `132 MiB` at 1D `4096` (`batch=8`,
+  `hidden_channels=64`).
 - **Breaking:** `opifex.neural.operators.physics.PhysicsAwareAttention` and
   `PhysicsCrossAttention` remove unused `q_proj`, `k_proj`, and `v_proj` linear
   submodules and test-only `out_proj` / `physics_proj` attribute aliases, reducing
@@ -63,6 +80,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserve `float64` softmax accumulator precision under `jax.enable_x64(True)` even
   when `dropout_rate == 0.0`, and support grouped-query attention value-head
   broadcasting in `precision_preserving_dot_product_attention`.
+- `opifex.neural.operators.fno.MultiScaleFourierNeuralOperator`: threaded optional
+  call-time `rngs` through scale dropout and `ScaleAttentionGate`, moved
+  `apply_remat` to a module-level import, and added upfront `ValueError` checks for
+  `spatial_dims in (1, 2)`, non-empty matching `modes_per_scale` /
+  `num_layers_per_scale` lengths, and spatial extents divisible by
+  `2 ** (num_scales - 1)`.
 - `opifex.fields`: preserved explicit `bfloat16`, `float32`, and `float64` grid
   precision in `CenteredGrid.dx`, `StaggeredGrid.dx`, `staggered.divergence`,
   `operations.divergence`, and `operations.laplacian` when `jax_enable_x64` is active.

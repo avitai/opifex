@@ -413,10 +413,6 @@ src/opifex/neural/operators/fno/local.py
     DOC101: Method `LocalFourierNeuralOperator.analyze_global_local_contributions`: Docstring contains fewer arguments than in function signature.
     DOC103: Method `LocalFourierNeuralOperator.analyze_global_local_contributions`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the function signature but not in the docstring: [x: Array].
 --------------------
-src/opifex/neural/operators/fno/multiscale.py
-    DOC501: Method `MultiScaleFourierNeuralOperator.__call__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `MultiScaleFourierNeuralOperator.__call__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
---------------------
 src/opifex/neural/operators/fno/tensorly_integration.py
     DOC501: Method `TensorLyTuckerInitializer.decompose_tensor` has raise statements, but the docstring does not have a "Raises" section
     DOC503: Method `TensorLyTuckerInitializer.decompose_tensor` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['RuntimeError'].

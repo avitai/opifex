@@ -237,7 +237,6 @@ ms_fno = MultiScaleFourierNeuralOperator(
     modes_per_scale=[16, 8, 4],  # Multi-resolution processing
     num_layers_per_scale=[2, 2, 2],
     use_cross_scale_attention=True,
-    attention_heads=8,
     rngs=rngs
 )
 
