@@ -228,6 +228,6 @@ class TestLoader:
             seed=0,
         )
         batch = next(iter(loader))
-        assert set(batch) == {"input", "target"}
+        assert set(batch.data) == {"input", "target"}
         assert batch["input"].shape == (3, X, 2, 1)
         assert batch["target"].shape == (3, X, T, 1)

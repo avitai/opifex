@@ -437,16 +437,13 @@ def _build_pipeline(
         "energy": data.energy[indices],
         "forces": data.forces[indices],
     }
-    source = MemorySource(
-        MemorySourceConfig(shuffle=shuffle),
-        data=subset,
-        rngs=rngs_from_seed(seed, ("shuffle",)),
-    )
+    source = MemorySource(MemorySourceConfig(), data=subset)
     return Pipeline(
         source=source,
         stages=[],
         batch_size=batch_size,
         rngs=rngs_from_seed(seed),
+        shuffle=shuffle,
     )
 
 

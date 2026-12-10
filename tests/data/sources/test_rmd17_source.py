@@ -163,7 +163,7 @@ def test_pipeline_yields_batched_dicts(synthetic_rmd17_npz: Path) -> None:
         seed=0,
     )
     batch = next(iter(loaders.train))
-    assert set(batch).issuperset({"positions", "energy", "forces"})
+    assert set(batch.data).issuperset({"positions", "energy", "forces"})
     assert batch["positions"].shape == (2, N_ATOMS, 3)
     assert batch["energy"].shape == (2,)
     assert batch["forces"].shape == (2, N_ATOMS, 3)

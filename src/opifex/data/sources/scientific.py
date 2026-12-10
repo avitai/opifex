@@ -21,10 +21,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from datarax.core.config import StructuralConfig
-from datarax.core.data_source import DataSourceModule
+from datarax.core.data_source import DataSourceModule, RecordIdentity
+from datarax.core.element_batch import Batch
+from datarax.core.index_words import low_words
 from datarax.pipeline import Pipeline
-from datarax.sources import resolve_wrapped_indices
+from datarax.sources.eager_source import HostColumns, read_host_batch
 from flax import nnx
+from jax.typing import ArrayLike
 
 
 logger = logging.getLogger(__name__)
@@ -45,14 +48,12 @@ class VTKMeshConfig(StructuralConfig):
         node_features: Tuple of point data array names
         cell_features: Tuple of cell data array names
         include_connectivity: Whether to build edge lists (default: True)
-        shuffle: Whether ``record_indices_at`` shuffles by the supplied key (default: False)
     """
 
     directory: Path | None = None
     file_pattern: str = "*.vtu"
     node_features: tuple[str, ...] | None = None
     cell_features: tuple[str, ...] | None = None
-    shuffle: bool = False
     include_connectivity: bool = True
 
     def __post_init__(self) -> None:
@@ -169,7 +170,7 @@ class VTKMeshSource(DataSourceModule):
         # dataset maximum and carry boolean masks, so the records stack into uniform arrays that
         # satisfy the datarax static-shape contract (get_records / element_spec) and JIT.
         self._fields = nnx.data(self._pad_and_stack(mesh_list))
-        self._shuffle = config.shuffle
+        self._host_fields = HostColumns(jax.tree.map(np.asarray, self._fields))
 
         logger.info(
             "Loaded %d meshes from %s",
@@ -262,6 +263,11 @@ class VTKMeshSource(DataSourceModule):
 
         return fields
 
+    @property
+    def record_identity(self) -> RecordIdentity:
+        """Each mesh is identified by its stable index in the loaded directory."""
+        return RecordIdentity.INDEXED
+
     def __len__(self) -> int:
         """Return the number of meshes."""
         if not self._fields:
@@ -275,18 +281,21 @@ class VTKMeshSource(DataSourceModule):
             for key, value in self._fields.items()
         }
 
-    def record_indices_at(
+    def get_batch(
         self,
-        start: int | jax.Array,
-        size: int,
-        key: jax.Array | None = None,
-    ) -> jax.Array:
-        """The index of each mesh at positions ``start .. start + size`` (datarax contract).
-
-        In stored order, or with ``shuffle=True`` and a ``key`` the keyed bijection datarax
-        shuffles by: O(1) per mesh and no stored permutation, so a batch costs O(size).
-        """
-        return resolve_wrapped_indices(start, size, len(self), self._shuffle, key)
+        indices: ArrayLike,
+        *,
+        epochs: ArrayLike = 0,
+        contiguous: bool = False,
+    ) -> Batch:
+        """Read the padded meshes at ``indices`` on the host as a datarax ``Batch``."""
+        return read_host_batch(
+            self._host_fields.value,
+            len(self),
+            indices,
+            epochs=epochs,
+            contiguous=contiguous,
+        )
 
     def get_records(self, indices: jax.Array) -> dict[str, jax.Array]:
         """The padded meshes (fields and masks) at ``indices`` (datarax contract).
@@ -294,9 +303,8 @@ class VTKMeshSource(DataSourceModule):
         Stateless and JAX-traceable, so ``Pipeline`` iterates it in a compiled session and
         ``step()`` / ``scan`` drive it.
         """
-        return {
-            key_name: jnp.take(value, indices, axis=0) for key_name, value in self._fields.items()
-        }
+        rows = low_words(indices, len(self))
+        return {key_name: jnp.take(value, rows, axis=0) for key_name, value in self._fields.items()}
 
     def __getitem__(self, index: int) -> dict[str, jax.Array]:  # type: ignore[override]
         """Return the padded fields (+ masks) for the mesh at ``index`` (supports negatives)."""
@@ -318,6 +326,7 @@ def create_vtk_mesh_loader(
     *,
     batch_size: int,
     seed: int,
+    shuffle: bool = False,
 ) -> Pipeline:
     """Build a datarax ``Pipeline`` over a :class:`VTKMeshSource` (canonical loader pattern).
 
@@ -328,10 +337,17 @@ def create_vtk_mesh_loader(
     Args:
         config: VTK mesh source configuration.
         batch_size: Meshes per batch.
-        seed: Seed for the source's shuffle stream and the pipeline rngs.
+        seed: Seed for the pipeline streams and optional shuffle order.
+        shuffle: Whether the pipeline shuffles epoch order (default: False).
 
     Returns:
         A configured datarax ``Pipeline``.
     """
     source = VTKMeshSource(config, rngs=nnx.Rngs(seed))
-    return Pipeline(source=source, stages=[], batch_size=batch_size, rngs=nnx.Rngs(seed))
+    return Pipeline(
+        source=source,
+        stages=[],
+        batch_size=batch_size,
+        rngs=nnx.Rngs(seed),
+        shuffle=shuffle,
+    )

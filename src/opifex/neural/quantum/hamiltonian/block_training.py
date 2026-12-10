@@ -58,6 +58,7 @@ from typing import Literal
 
 import jax.numpy as jnp
 import optax
+from datarax.core import batch_ops
 from datarax.core.operator import OperatorModule  # noqa: TC002
 from flax import nnx
 from jaxtyping import Array, Float, Int  # noqa: TC002
@@ -341,13 +342,8 @@ def make_fused_block_train_step(
     del num_molecules  # The leading molecule axis carries the batch; no segment static needed.
 
     def _cut_batch(raw_batch: dict[str, Array]) -> dict[str, Array]:
-        # Empty per-element state + explicit empty stats: the operators carry no
-        # state and need no statistics; passing `stats={}` avoids the flax-0.12
-        # `get_statistics().get_value()` path. The framework vmaps `apply` over
-        # the molecule axis of `raw_batch` Batch-free.
-        decoded, _ = decode_op._apply_on_raw(raw_batch, {}, {})
-        cut_batch, _ = cut_op._apply_on_raw(decoded, {}, {})
-        return cut_batch
+        batch = batch_ops.from_arrays(raw_batch)
+        return cut_op(decode_op(batch)).data
 
     def loss_fn(
         module: BlockHamiltonianPredictor, cut_batch: dict[str, Array]
@@ -397,8 +393,7 @@ def make_fused_block_eval_step(
     def eval_step(
         module: BlockHamiltonianPredictor, raw_batch: dict[str, Array]
     ) -> Float[Array, ""]:
-        decoded, _ = decode_op._apply_on_raw(raw_batch, {}, {})
-        cut_batch, _ = cut_op._apply_on_raw(decoded, {}, {})
+        cut_batch = cut_op(decode_op(batch_ops.from_arrays(raw_batch))).data
         predictions = predict_blocks_vmapped(module, cut_batch, swap_edges=swap_edges)
         _, metrics = per_molecule_block_loss(predictions, cut_batch)
         return metrics["hamiltonian_mae"]

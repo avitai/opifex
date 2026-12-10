@@ -271,8 +271,13 @@ def create_pdebench_loader(config: PDEBenchConfig, *, batch_size: int, seed: int
     """
     data = load_pdebench(config)
     source = MemorySource(
-        MemorySourceConfig(shuffle=config.split == "train"),
+        MemorySourceConfig(),
         data={"input": data.inputs, "target": data.targets},
-        rngs=rngs_from_seed(seed, ("shuffle",)),
     )
-    return Pipeline(source=source, stages=[], batch_size=batch_size, rngs=rngs_from_seed(seed))
+    return Pipeline(
+        source=source,
+        stages=[],
+        batch_size=batch_size,
+        rngs=rngs_from_seed(seed),
+        shuffle=config.split == "train",
+    )

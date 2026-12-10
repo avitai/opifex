@@ -18,6 +18,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from datarax.core import batch_ops
+from datarax.core.element_batch import Element
 
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.data.sources.qh9_blocks import cut_fock_to_blocks
@@ -107,8 +109,8 @@ def test_apply_per_molecule_equals_numpy_cut(atoms: list[int], seed: int) -> Non
 
         padded = {k: jnp.asarray(v) for k, v in _pad_molecule(example, _config()).items()}
         decode_op, cut_op = _operators()
-        decoded, _, _ = decode_op.apply(padded, {}, None, stats={})
-        cut, _, _ = cut_op.apply(decoded, {}, None, stats={})
+        decoded = decode_op.apply(Element(padded))
+        cut = cut_op.apply(decoded).data
 
         np.testing.assert_allclose(np.asarray(cut["diagonal_blocks"])[:n_atoms], diag, atol=_TOL)
         np.testing.assert_allclose(np.asarray(cut["off_diagonal_blocks"])[:n_edges], off, atol=_TOL)
@@ -123,12 +125,12 @@ def test_decode_apply_equals_matrix_transform() -> None:
         n_ao = example.n_ao
         padded = {k: jnp.asarray(v) for k, v in _pad_molecule(example, _config()).items()}
         decode_op, _ = _operators()
-        decoded, _, _ = decode_op.apply(padded, {}, None, stats={})
+        decoded = decode_op.apply(Element(padded)).data
         np.testing.assert_allclose(np.asarray(decoded["fock"])[:n_ao, :n_ao], spherical, atol=_TOL)
 
 
 # =============================================================================
-# Batched chain via _apply_on_raw (Batch-free vmap) == per-molecule reference
+# Batched chain via datarax Batch vmap == per-molecule reference
 # =============================================================================
 
 
@@ -142,8 +144,7 @@ def test_apply_on_raw_chain_equals_per_molecule_numpy() -> None:
             for k, v in _stack_padded([_pad_molecule(e, config) for e in examples]).items()
         }
         decode_op, cut_op = _operators()
-        decoded, _ = decode_op._apply_on_raw(batch, {}, {})
-        cut, _ = cut_op._apply_on_raw(decoded, {}, {})
+        cut = cut_op(decode_op(batch_ops.from_arrays(batch))).data
 
         for index, example in enumerate(examples):
             diag, _, off, _, edge_index = cut_fock_to_blocks(example.atomic_numbers, example.fock)
@@ -166,8 +167,7 @@ def test_apply_on_raw_adds_block_keys() -> None:
         for k, v in _stack_padded([_pad_molecule(e, config) for e in examples]).items()
     }
     decode_op, cut_op = _operators()
-    decoded, _ = decode_op._apply_on_raw(batch, {}, {})
-    cut, _ = cut_op._apply_on_raw(decoded, {}, {})
+    cut = cut_op(decode_op(batch_ops.from_arrays(batch))).data
     added = set(cut) - set(batch)
     assert added == {
         "fock",
@@ -195,8 +195,7 @@ def test_apply_is_jit_grad_vmap_clean() -> None:
 
     def _forward(native_fock: jax.Array) -> jax.Array:
         data = {**batch, "native_fock": native_fock}
-        decoded, _ = decode_op._apply_on_raw(data, {}, {})
-        cut, _ = cut_op._apply_on_raw(decoded, {}, {})
+        cut = cut_op(decode_op(batch_ops.from_arrays(data))).data
         return jnp.sum(cut["diagonal_blocks"] ** 2)
 
     jitted = jax.jit(_forward)
@@ -226,8 +225,7 @@ def test_real_qh9_molecules_match_numpy(tmp_path: Path) -> None:
             for k, v in _stack_padded([_pad_molecule(e, config) for e in chosen]).items()
         }
         decode_op, cut_op = _operators()
-        decoded, _ = decode_op._apply_on_raw(batch, {}, {})
-        cut, _ = cut_op._apply_on_raw(decoded, {}, {})
+        cut = cut_op(decode_op(batch_ops.from_arrays(batch))).data
         for index, example in enumerate(chosen):
             diag, _, off, _, edge_index = cut_fock_to_blocks(example.atomic_numbers, example.fock)
             n_atoms = example.n_atoms

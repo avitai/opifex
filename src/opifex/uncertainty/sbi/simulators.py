@@ -26,7 +26,8 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from datarax.core.element_batch import Batch, Element
+from datarax.core import batch_ops
+from datarax.core.element_batch import Batch  # noqa: TC002 — eager per opifex convention
 from flax import nnx  # noqa: TC002 — eager per opifex convention
 from substrax.rng import key_from
 
@@ -158,11 +159,7 @@ def sample_joint(
                 f"got shape {x.shape!r} for num_simulations={num_simulations}."
             )
 
-    elements = [
-        Element(data={"theta": jnp.asarray(theta[i]), "x": jnp.asarray(x[i])})
-        for i in range(num_simulations)
-    ]
-    return Batch(elements, validate=False)
+    return batch_ops.from_arrays({"theta": jnp.asarray(theta), "x": jnp.asarray(x)})
 
 
 __all__ = [
