@@ -5,7 +5,7 @@ domains using spherical harmonic decompositions. Ideal for global climate
 modeling, atmospheric science, and planetary-scale phenomena.
 
 The spectral transform is a genuine orthonormalized real spherical harmonic
-transform (SHT) provided by :mod:`opifex.neural.operators.fno._spherical_harmonics`
+transform (SHT) provided by :mod:`opifex.neural.operators.fno._sht_quadrature`
 -- replacing the earlier 2D-FFT approximation. The operator follows the Spherical
 Fourier Neural Operator of Bonev et al. 2023 (arXiv:2306.03838); the spectral
 convolution applies a learnable complex channel weight per ``(l, m)`` mode.
@@ -13,6 +13,7 @@ convolution applies a learnable complex channel weight per ``(l, m)`` mode.
 
 from collections.abc import Callable, Sequence
 from functools import cache
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -20,18 +21,22 @@ from beartype import beartype
 from flax import nnx
 from jaxtyping import Array
 
-from opifex.neural.operators.fno._spherical_harmonics import SphericalHarmonicBasis
+from opifex.neural.operators.fno._sht_quadrature import (
+    quadrature_nodes_and_weights,
+    RealSphericalHarmonicTransform,
+)
 
 
 @cache
 def _get_spherical_basis(
     nlat: int, nlon: int, lmax: int, mmax: int, grid: str
-) -> SphericalHarmonicBasis:
-    """Return a cached real SHT basis for a fixed grid and truncation.
+) -> RealSphericalHarmonicTransform:
+    """Return a cached real SHT transform for a fixed grid and truncation.
 
-    The basis holds only static (closed-over) JAX-array constants, so caching it
-    by concrete grid/truncation keeps the forward/inverse transforms ``jit`` /
-    ``grad`` / ``vmap`` compatible while avoiding repeated Legendre precompute.
+    The transform holds only static NumPy float64 constants (trace-agnostic across
+    JIT traces), so caching it by concrete grid/truncation keeps the forward
+    and inverse transforms ``jit`` / ``grad`` / ``vmap`` compatible while
+    avoiding repeated Legendre precompute.
 
     Args:
         nlat: Number of latitude grid points.
@@ -41,9 +46,9 @@ def _get_spherical_basis(
         grid: Latitude quadrature grid identifier.
 
     Returns:
-        Cached :class:`SphericalHarmonicBasis` for the requested configuration.
+        Cached :class:`RealSphericalHarmonicTransform` for the requested configuration.
     """
-    return SphericalHarmonicBasis(nlat=nlat, nlon=nlon, lmax=lmax, mmax=mmax, grid=grid)
+    return RealSphericalHarmonicTransform(nlat=nlat, nlon=nlon, lmax=lmax, mmax=mmax, grid=grid)
 
 
 class SphericalHarmonicConvolution(nnx.Module):
@@ -52,7 +57,7 @@ class SphericalHarmonicConvolution(nnx.Module):
     Operates in spherical harmonic space analogous to how standard FNO operates
     in Fourier space, but adapted for spherical geometry. The coefficient layout
     is ``(batch, channels, lmax, mmax)`` with non-negative orders ``m`` only,
-    matching the real SHT of :class:`SphericalHarmonicBasis`.
+    matching the real SHT of :class:`RealSphericalHarmonicTransform`.
     A learnable complex weight contracts the channel axis per spherical mode.
     """
 
@@ -151,7 +156,8 @@ class SphericalFourierNeuralOperator(nnx.Module):
             num_layers: Number of SFNO layers.
             activation: Activation function.
             grid: Latitude quadrature grid for the real SHT
-                (``"legendre-gauss"``).
+                (``"legendre-gauss"``, ``"equiangular"``, ``"clenshaw-curtis"``,
+                ``"equiangular-poles"``, ``"driscoll-healy"``, or ``"healpix"``).
             rngs: Random number generator state.
         """
         self.lmax = lmax
@@ -163,27 +169,31 @@ class SphericalFourierNeuralOperator(nnx.Module):
         # Lifting layer
         self.lifting = nnx.Linear(in_channels, hidden_channels, rngs=rngs)
 
-        # Spherical convolution layers
-        for i in range(num_layers):
-            conv = SphericalHarmonicConvolution(
-                hidden_channels, hidden_channels, lmax, mmax, rngs=rngs
-            )
-            skip = nnx.Linear(hidden_channels, hidden_channels, rngs=rngs)
-            setattr(self, f"conv_{i}", conv)
-            setattr(self, f"skip_{i}", skip)
+        # Spherical convolution and pointwise skip layers stored in nnx.List.
+        self.convs = nnx.List(
+            [
+                SphericalHarmonicConvolution(
+                    hidden_channels, hidden_channels, lmax, mmax, rngs=rngs
+                )
+                for _ in range(num_layers)
+            ]
+        )
+        self.skips = nnx.List(
+            [nnx.Linear(hidden_channels, hidden_channels, rngs=rngs) for _ in range(num_layers)]
+        )
 
         # Projection layer
         self.projection = nnx.Linear(hidden_channels, out_channels, rngs=rngs)
 
-    def _basis_for(self, nlat: int, nlon: int) -> SphericalHarmonicBasis:
-        """Return the cached real SHT basis for the given spatial grid.
+    def _basis_for(self, nlat: int, nlon: int) -> RealSphericalHarmonicTransform:
+        """Return the cached real SHT transform for the given spatial grid.
 
         Args:
             nlat: Number of latitude grid points.
             nlon: Number of longitude grid points.
 
         Returns:
-            The :class:`SphericalHarmonicBasis` for ``(nlat, nlon)`` truncated to
+            The :class:`RealSphericalHarmonicTransform` for ``(nlat, nlon)`` truncated to
             this operator's ``(lmax, mmax)``.
         """
         return _get_spherical_basis(nlat, nlon, self.lmax, self.mmax, self.grid)
@@ -191,9 +201,8 @@ class SphericalFourierNeuralOperator(nnx.Module):
     def _spherical_harmonic_transform(self, x: Array) -> Array:
         """Compute the forward real spherical harmonic transform.
 
-        Uses the orthonormalized real SHT (forward/analysis) rather than a
-        2D-FFT approximation: a real FFT over
-        longitude followed by a Gauss-Legendre latitude quadrature against the
+        Uses the orthonormalized real SHT (forward/analysis): a real FFT over
+        longitude followed by the configured latitude quadrature against the
         associated Legendre polynomials.
 
         Args:
@@ -206,19 +215,24 @@ class SphericalFourierNeuralOperator(nnx.Module):
         return self._basis_for(nlat, nlon).forward(x)
 
     def _inverse_spherical_harmonic_transform(
-        self, x_sht: Array, target_shape: Sequence[int]
+        self,
+        x_sht: Array,
+        target_shape: Sequence[int],
+        *,
+        out_dtype: jnp.dtype | None = None,
     ) -> Array:
         """Compute the inverse real spherical harmonic transform (synthesis).
 
         Args:
             x_sht: SHT coefficients ``(batch, channels, lmax, mmax)``.
             target_shape: Target spatial shape ``(nlat, nlon)``.
+            out_dtype: Optional real output dtype to cast synthesized values to.
 
         Returns:
             Real spatial field on sphere ``(batch, channels, nlat, nlon)``.
         """
         nlat, nlon = target_shape
-        return self._basis_for(nlat, nlon).inverse(x_sht)
+        return self._basis_for(nlat, nlon).inverse(x_sht, out_dtype=out_dtype)
 
     @staticmethod
     def _embed_coefficients(coeffs: Array, full_shape: Sequence[int]) -> Array:
@@ -261,10 +275,7 @@ class SphericalFourierNeuralOperator(nnx.Module):
         x = jnp.moveaxis(x, -1, 1)  # Move channels back: (batch, channels, *spatial)
 
         # SFNO layers
-        for i in range(self.num_layers):
-            conv = getattr(self, f"conv_{i}")
-            skip = getattr(self, f"skip_{i}")
-
+        for conv, skip in zip(self.convs, self.skips, strict=True):
             # Spherical harmonic transform (forward / analysis)
             x_sht = self._spherical_harmonic_transform(x)
 
@@ -275,8 +286,10 @@ class SphericalFourierNeuralOperator(nnx.Module):
             # coefficient grid before synthesis.
             x_conv = self._embed_coefficients(x_conv, x_sht.shape)
 
-            # Inverse spherical harmonic transform (synthesis)
-            x_conv = self._inverse_spherical_harmonic_transform(x_conv, spatial_shape)
+            # Inverse spherical harmonic transform (synthesis), preserving x.dtype.
+            x_conv = self._inverse_spherical_harmonic_transform(
+                x_conv, spatial_shape, out_dtype=x.dtype
+            )
 
             # Skip connection and activation - FIXED: Handle channel dimensions properly
             x_skip_input = jnp.moveaxis(x, 1, -1)  # Move channels to last
@@ -309,8 +322,9 @@ class SphericalFourierNeuralOperator(nnx.Module):
         """Compute the spherical harmonic power spectrum per degree ``l``.
 
         The real SHT stores only non-negative orders ``m``; the negative orders of
-        a real field are their conjugates, so the angular power at degree ``l`` is
-        ``|c_l^0|^2 + 2 * sum_{m>0} |c_l^m|^2``.
+        a real field are their conjugates (except ``m = 0`` and, for even ``nlon``,
+        the real-valued Nyquist order ``m = nlon // 2``), so the angular power at
+        degree ``l`` weights unpaired modes by ``1`` and paired ``m > 0`` modes by ``2``.
 
         Args:
             x: Input tensor on sphere ``(batch, channels, nlat, nlon)``.
@@ -318,11 +332,15 @@ class SphericalFourierNeuralOperator(nnx.Module):
         Returns:
             Power spectrum ``(batch, channels, lmax)`` as a function of degree.
         """
+        nlon = x.shape[-1]
         x_sht = self.get_spherical_modes(x)
         squared = jnp.abs(x_sht) ** 2  # (batch, channels, lmax, mmax)
+        mmax = squared.shape[-1]
 
-        # Double the m > 0 contributions to account for the folded negative orders.
-        order_weights = jnp.full((squared.shape[-1],), 2.0).at[0].set(1.0)
+        # Weight m = 0 (and Nyquist m = nlon // 2 for even nlon) by 1.0, others by 2.0.
+        order_weights = jnp.full((mmax,), 2.0, dtype=squared.dtype).at[0].set(1.0)
+        if nlon % 2 == 0 and mmax > nlon // 2:
+            order_weights = order_weights.at[nlon // 2].set(1.0)
         return jnp.sum(squared * order_weights, axis=-1)
 
 
@@ -331,7 +349,7 @@ def create_climate_sfno(
     in_channels: int = 5,  # T, P, humidity, u_wind, v_wind
     out_channels: int = 5,  # Next state
     lmax: int = 32,
-    **kwargs,
+    **kwargs: Any,
 ) -> SphericalFourierNeuralOperator:
     """Create SFNO optimized for global climate modeling."""
     return SphericalFourierNeuralOperator(
@@ -349,7 +367,7 @@ def create_weather_sfno(
     in_channels: int = 7,  # Extended meteorological variables
     out_channels: int = 7,
     lmax: int = 64,  # Higher resolution for weather
-    **kwargs,
+    **kwargs: Any,
 ) -> SphericalFourierNeuralOperator:
     """Create SFNO for high-resolution weather prediction."""
     return SphericalFourierNeuralOperator(
@@ -367,7 +385,7 @@ def create_ocean_sfno(
     in_channels: int = 4,  # Temperature, salinity, u_current, v_current
     out_channels: int = 4,
     lmax: int = 48,
-    **kwargs,
+    **kwargs: Any,
 ) -> SphericalFourierNeuralOperator:
     """Create SFNO for global ocean circulation modeling."""
     return SphericalFourierNeuralOperator(
@@ -385,7 +403,7 @@ def create_planetary_sfno(
     in_channels: int = 3,  # Generic planetary variables
     out_channels: int = 3,
     lmax: int = 16,  # Lower resolution for planetary scale
-    **kwargs,
+    **kwargs: Any,
 ) -> SphericalFourierNeuralOperator:
     """Create SFNO for planetary-scale phenomena."""
     return SphericalFourierNeuralOperator(
@@ -400,10 +418,12 @@ def create_planetary_sfno(
 
 
 __all__ = [
+    "RealSphericalHarmonicTransform",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
     "create_climate_sfno",
     "create_ocean_sfno",
     "create_planetary_sfno",
     "create_weather_sfno",
+    "quadrature_nodes_and_weights",
 ]

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `opifex.neural.operators.fno._sht_quadrature` (re-exported via `opifex.neural.operators.fno.spherical`
+  and `opifex.neural.operators.fno`): renamed from `_spherical_harmonics` to distinguish spherical
+  grid quadrature SHTs from equivariant 3D spherical harmonics (`opifex.neural.equivariant.spherical_harmonics`),
+  added multi-grid latitude quadrature support (`"equiangular"` Fejér Type-1, `"clenshaw-curtis"` /
+  `"equiangular-poles"`, `"driscoll-healy"`, and `"healpix"` isolatitude rings) alongside
+  `"legendre-gauss"`, exposed `quadrature_nodes_and_weights`, and preserved `float64` precomputed
+  Legendre tables for full precision under `jax.enable_x64(True)`.
+- `opifex.optimization.control.mpc`: added PyTree-state differentiable MPC
+  (`PyTreeMPCConfig`, `PyTreeMPCResult`, `rollout_pytree_dynamics`, `solve_pytree_mpc`)
+  composing `opifex.core.solver.integrate`, `BFGSSolver`, and `ProximalGradient` with
+  implicit differentiation (`ImplicitAdjoint`), and switched custom-dynamics rollouts in
+  `DifferentiableMPC._predict_trajectory` to `opifex.core.solver.integrate`.
+- `opifex.uncertainty.statespace` (and re-exported from `opifex.uncertainty.assimilation`):
+  added pure-JAX ensemble and unscented data-assimilation primitives (`enkf_update`,
+  `etkf_update` using symmetric `eigh` in ensemble space with optional `observation_weights`
+  symmetric R-localization / missing-observation masking and Daleckii-Krein JVP, `ukf_predict`,
+  and `ukf_update`).
 - `opifex.core.physics.continuity_residual_loss`, `conservation_residual_loss`, and
   `spatial_divergence`: shared 1D/2D/3D cell-centered uniform-Cartesian
   central-difference divergence stencil, ghost-boundary padding (`"interior"`,
@@ -19,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calibrax.core.validate_scalar_numeric`.
 
 ### Changed
+
+- `opifex.neural.operators.fno.spherical.SphericalFourierNeuralOperator`: replaced dynamic
+  `conv_{i}` / `skip_{i}` attribute registration with `nnx.List` (`convs`, `skips`).
 
 - **Breaking:** Pinned Avitai sibling dependencies to `avitai-artifex>=0.1.19,<0.1.20`,
   `calibrax[publication]>=0.1.30,<0.1.31`, `datarax>=0.1.18,<0.1.19`, and

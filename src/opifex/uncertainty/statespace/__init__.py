@@ -1,7 +1,7 @@
 """State-space math primitives for opifex Kalman filtering and smoothing.
 
-Provides the math layer for ``opifex.uncertainty.assimilation`` (Task 6.7
-applied data-assimilation layer). Pure JAX; no NNX imports.
+Provides the math layer for :mod:`opifex.uncertainty.assimilation`. Pure JAX;
+no NNX imports.
 
 Algorithms here are JAX-native and cite the published papers listed
 below.
@@ -29,6 +29,7 @@ from opifex.uncertainty.statespace.cakf import (
     LowRankDowndatedMatrix,
 )
 from opifex.uncertainty.statespace.diagonal_ek1 import diagonal_ek1_step
+from opifex.uncertainty.statespace.ensemble import enkf_update, etkf_update
 from opifex.uncertainty.statespace.kalman import (
     kalman_filter,
     kalman_log_likelihood,
@@ -59,6 +60,7 @@ from opifex.uncertainty.statespace.sqrt_kalman import (
     sqrt_kalman_predict,
     sqrt_kalman_update,
 )
+from opifex.uncertainty.statespace.unscented import ukf_predict, ukf_update
 
 
 __all__ = [
@@ -74,6 +76,8 @@ __all__ = [
     "cosine_kernel",
     "diagonal_ek1_step",
     "discretize_lti_sde",
+    "enkf_update",
+    "etkf_update",
     "kalman_filter",
     "kalman_filter_parallel",
     "kalman_log_likelihood",
@@ -91,4 +95,6 @@ __all__ = [
     "sqrt_kalman_predict",
     "sqrt_kalman_update",
     "state_transition_matrix",
+    "ukf_predict",
+    "ukf_update",
 ]

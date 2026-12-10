@@ -1,12 +1,4 @@
-# FILE PLACEMENT: opifex/neural/operators/fno/__init__.py
-#
-# Updated FNO Package Init File
-# Exports all FNO variants including new implementations
-#
-# This file should REPLACE the existing: opifex/neural/operators/fno/__init__.py
-
-"""
-Fourier Neural Operator (FNO) Package
+"""Fourier Neural Operator (FNO) Package.
 
 This package contains all variants of Fourier Neural Operators:
 - Standard FNO with spectral convolutions
@@ -18,8 +10,6 @@ This package contains all variants of Fourier Neural Operators:
 - Multi-scale FNO (MS-FNO) for hierarchical problems
 """
 
-# Core FNO implementation
-# NEW: Amortized FNO with neural kernels
 from opifex.neural.operators.fno.amortized import (
     AmortizedFourierNeuralOperator,
     AmortizedSpectralConvolution,
@@ -33,15 +23,11 @@ from opifex.neural.operators.fno.base import (
     FourierNeuralOperator,
     FourierSpectralConvolution,
 )
-
-# NEW: Bayesian / CAKF spectral conv (Phase 10 Task 10.4)
 from opifex.neural.operators.fno.bayesian import (
     BayesianSpectralConvolution,
     ComputationAwareSpectralConvolution,
 )
 from opifex.neural.operators.fno.factorized import FactorizedFourierLayer
-
-# NEW: Local FNO with global + local operations
 from opifex.neural.operators.fno.local import (
     create_multiphysics_local_fno,
     create_turbulence_local_fno,
@@ -71,6 +57,8 @@ from opifex.neural.operators.fno.spherical import (
     create_ocean_sfno,
     create_planetary_sfno,
     create_weather_sfno,
+    quadrature_nodes_and_weights,
+    RealSphericalHarmonicTransform,
     SphericalFourierNeuralOperator,
     SphericalHarmonicConvolution,
 )
@@ -117,6 +105,7 @@ __all__ = [
     "LocalFourierNeuralOperator",
     "MultiScaleFourierNeuralOperator",
     "ProbabilisticFourierNeuralOperator",
+    "RealSphericalHarmonicTransform",
     "SpectralNeuralOperator",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
@@ -143,4 +132,5 @@ __all__ = [
     "create_wave_local_fno",
     "create_weather_sfno",
     "probabilistic_fno_negative_log_likelihood",
+    "quadrature_nodes_and_weights",
 ]
