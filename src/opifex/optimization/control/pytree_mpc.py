@@ -7,11 +7,10 @@ and :class:`opifex.solvers.ProximalGradient` with implicit differentiation
 (:class:`opifex.core.solver.ImplicitAdjoint`; Blondel et al. 2022).
 """
 
-from __future__ import annotations
-
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, NamedTuple, TYPE_CHECKING
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -24,10 +23,6 @@ from opifex.core.solver.integrate import integrate, Snapshots
 from opifex.core.solver.problem import solve
 from opifex.optimization.second_order.wrappers import BFGSSolver, OptimizationProblem
 from opifex.solvers.proximal_gradient import CompositeOptimizationProblem, ProximalGradient
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

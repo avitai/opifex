@@ -214,52 +214,18 @@ class TestRealSphericalHarmonicTransform:
                 what=f"{grid} float64 SHT round-trip",
             )
 
-    def test_healpix_ring_quadrature_and_round_trip(self) -> None:
-        """HEALPix ring quadrature sums to 2, recovers Y_0^0, and converges O(1/Nside^2)."""
-        from substrax.testing.accuracy import assert_forward_error
-
-        from opifex.neural.operators.fno.spherical import quadrature_nodes_and_weights
-
-        errors: list[float] = []
-        for nside in (4, 8):
-            nlat = 4 * nside - 1
-            nlon = 4 * nside
-            cost, weights = quadrature_nodes_and_weights(nlat, "healpix")
-            assert cost.shape == (nlat,)
-            basis = RealSphericalHarmonicTransform(nlat=nlat, nlon=nlon, lmax=4, grid="healpix")
-            theta = np.arccos(cost)
-            phi = np.linspace(0.0, 2.0 * math.pi, nlon, endpoint=False)
-            with jax.enable_x64(True):
-                weight_kappa = max(
-                    float(np.sum(np.abs(weights)) / abs(float(np.sum(weights)))), 1.0
-                )
-                assert_forward_error(
-                    jnp.asarray(np.sum(weights), dtype=jnp.float64),
-                    jnp.asarray(2.0, dtype=jnp.float64),
-                    condition=weight_kappa,
-                    what=f"healpix nside={nside} ring weight sum",
-                )
-                field = jnp.asarray(_real_part_sh(0, 0, theta, phi), dtype=jnp.float64)
-                coeffs = basis.forward(field)
-                # Equal-area ring weights integrate Y_0^0 identically to (1.0, 0.0).
-                c00_ri = jnp.array([coeffs[0, 0].real, coeffs[0, 0].imag], dtype=jnp.float64)
-                y00_kappa = max(
-                    float(np.sum(np.abs(basis._forward_weights[0, 0, :])) * 2.0 * math.pi), 1.0
-                )
-                assert_forward_error(
-                    c00_ri,
-                    jnp.array([1.0, 0.0], dtype=jnp.float64),
-                    condition=y00_kappa,
-                    what=f"healpix nside={nside} Y_0^0 coefficient",
-                )
-                reconstructed = basis.inverse(coeffs)
-                errors.append(float(jnp.max(jnp.abs(reconstructed - field))))
-
-        # Doubling Nside reduces equal-area quadrature discretization error by ~4x (O(Nside^-2)).
-        assert errors[1] < errors[0] / 3.0, f"expected O(1/Nside^2) convergence, got {errors}"
-
-        with pytest.raises(ValueError, match="4 \\* nside - 1"):
-            RealSphericalHarmonicTransform(nlat=16, nlon=32, lmax=4, grid="healpix")
+    def test_rejects_non_exact_lmax_and_unsupported_grid(self) -> None:
+        """Transform refuses ``lmax`` above the grid's exact degree limit and unsupported grids."""
+        with pytest.raises(ValueError, match="exact quadrature degree limit"):
+            RealSphericalHarmonicTransform(nlat=16, nlon=32, lmax=9, grid="equiangular")
+        with pytest.raises(ValueError, match="exact quadrature degree limit"):
+            RealSphericalHarmonicTransform(nlat=16, nlon=32, lmax=9, grid="clenshaw-curtis")
+        with pytest.raises(ValueError, match="exact quadrature degree limit"):
+            RealSphericalHarmonicTransform(nlat=16, nlon=32, lmax=9, grid="driscoll-healy")
+        with pytest.raises(ValueError, match="exact quadrature degree limit"):
+            RealSphericalHarmonicTransform(nlat=16, nlon=32, lmax=17, grid="legendre-gauss")
+        with pytest.raises(ValueError, match="Unsupported SHT grid"):
+            RealSphericalHarmonicTransform(nlat=15, nlon=16, lmax=4, grid="healpix")
 
     def test_nyquist_clamp_rectangular_truncation_and_bfloat16(self) -> None:
         """Basis clamps mmax to nlon//2 + 1, preserves mmax < lmax, and handles bfloat16."""

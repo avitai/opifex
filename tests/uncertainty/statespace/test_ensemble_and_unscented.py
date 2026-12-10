@@ -343,6 +343,60 @@ class TestEnsembleFilters:
                 observation_weights=jnp.full((obs_dim,), -0.1),
             )
 
+    def test_enkf_k_le_m_avoids_quadratic_member_matrix_allocation(self) -> None:
+        """For k <= M, EnKF matches explicit Kalman gain without allocating an (M, M) matrix."""
+        with jax.enable_x64(True):
+            num_members, state_dim, obs_dim = 24, 5, 3
+            k1, k2, k3 = jax.random.split(jax.random.key(77), 3)
+            ens = jax.random.normal(k1, (num_members, state_dim), dtype=jnp.float64)
+            h_mat = jax.random.normal(k2, (obs_dim, state_dim), dtype=jnp.float64) * 0.4
+            obs_cov = jnp.array([0.3, 0.5, 0.2], dtype=jnp.float64)
+            obs = jnp.array([0.4, -0.2, 0.7], dtype=jnp.float64)
+            noise_key = k3
+
+            actual = enkf_update(
+                ensemble=ens,
+                observation=obs,
+                observation_matrix=h_mat,
+                observation_cov=obs_cov,
+                key=noise_key,
+            )
+
+            # Explicit direct Kalman gain reference K = P H^T (H P H^T + R)^{-1}.
+            _, prior_cov = _sample_moments(ens)
+            s_mat = h_mat @ prior_cov @ h_mat.T + jnp.diag(obs_cov)
+            gain = jnp.linalg.solve(s_mat, h_mat @ prior_cov).T  # (n, k)
+            eps = jax.random.normal(noise_key, (num_members, obs_dim), dtype=jnp.float64)
+            eps = (eps - jnp.mean(eps, axis=0)) * jnp.sqrt(obs_cov)[None, :]
+            expected = ens + (obs[None, :] + eps - ens @ h_mat.T) @ gain.T
+            kappa = _kalman_problem_kappa(
+                np.asarray(prior_cov), np.asarray(h_mat), np.asarray(jnp.diag(obs_cov))
+            )
+            assert_forward_error(actual, expected, condition=kappa, what="EnKF k <= M direct gain")
+
+        # Compiled XLA memory check at large M=2000, k=3: an (M, M) float32 matrix is 16 MiB.
+        m_large, n_large, k_large = 2000, 8, 3
+        ens_large = jnp.zeros((m_large, n_large), dtype=jnp.float32)
+        h_large = jnp.zeros((k_large, n_large), dtype=jnp.float32)
+        r_large = jnp.ones((k_large,), dtype=jnp.float32)
+        y_large = jnp.zeros((k_large,), dtype=jnp.float32)
+        key_large = jax.random.key(0)
+        compiled = (
+            jax.jit(
+                lambda e, y, h, r, k: enkf_update(
+                    ensemble=e, observation=y, observation_matrix=h, observation_cov=r, key=k
+                )
+            )
+            .lower(ens_large, y_large, h_large, r_large, key_large)
+            .compile()
+        )
+        mem = compiled.memory_analysis()
+        assert mem is not None
+        assert mem.temp_size_in_bytes < 2 * 1024 * 1024, (
+            f"Expected < 2 MiB temp memory for M={m_large}, k={k_large}, "
+            f"got {mem.temp_size_in_bytes} bytes"
+        )
+
 
 class TestUnscentedKalmanFilter:
     """Verify UKF linear-Gaussian exactness, float32 PSD Joseph stability, and moments."""
@@ -405,8 +459,8 @@ class TestUnscentedKalmanFilter:
             assert_forward_error(ukf_um, ref_um, condition=upd_kappa, what="UKF linear update mean")
             assert_forward_error(ukf_uc, ref_uc, condition=upd_kappa, what="UKF linear update cov")
 
-    def test_ukf_default_alpha1_preserves_gaussian_fourth_moment_and_float32_psd(self) -> None:
-        """Default alpha=1, beta=2, kappa=0 matches E[x^2]=1, Var[x^2]=2 and stays PSD in f32."""
+    def test_ukf_default_alpha1_preserves_1d_gaussian_fourth_moment_and_float32_psd(self) -> None:
+        """Default alpha=1, beta=2, kappa=0 gives exact n=1 E[x^2]=1, Var[x^2]=2 and f32 PSD."""
         # 1D standard normal through f(x) = x^2: exact mean = 1.0, exact variance = 2.0.
         with jax.enable_x64(True):
             pm, pc = ukf_predict(

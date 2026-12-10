@@ -16,12 +16,6 @@ import jax.numpy as jnp
 from flax import nnx
 
 from opifex.core.solver.integrate import integrate, Snapshots
-from opifex.optimization.control.pytree_mpc import (
-    PyTreeMPCConfig,
-    PyTreeMPCResult,
-    rollout_pytree_dynamics,
-    solve_pytree_mpc,
-)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -789,11 +783,7 @@ __all__ = [
     "MPCResult",
     "OptimizationResult",
     "PredictiveModel",
-    "PyTreeMPCConfig",
-    "PyTreeMPCResult",
     "RealTimeOptimizer",
     "RecedingHorizonController",
     "SafetyCriticalMPC",
-    "rollout_pytree_dynamics",
-    "solve_pytree_mpc",
 ]
