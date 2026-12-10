@@ -842,9 +842,12 @@ def test_near_bound_interior_and_degenerate_lp_polish_and_ad() -> None:
             what="primal-degenerate LP gradient d(x2)/du",
         )
 
-        # 3. Weakly-active degenerate LP: min -x1 s.t. x0 + x1 = 1, 0 <= x <= 1 -> x* = [0, 1].
-        # Strict-inequality Robinson normal map keeps weakly-active x1 free -> dx*/db = [0, 1].
-        def weakly_active_of_b(b_in: jax.Array) -> jax.Array:
+        # 3a. LICQ-violating primal-degenerate kink LP: min -x1 s.t. x0 + x1 = b, 0 <= x <= 1
+        # at b = 1 has left derivative [0, 1], right derivative [1, 0], and optimal dual face
+        # y* in [0, 1]. At PDHG's interior dual y* in (0, 1) both bounds are strictly active,
+        # making the unregularized (kkt_reg=0) KKT matrix singular; implicit AD must refuse with
+        # NaN rather than emit a bogus finite derivative.
+        def kink_lp_of_b(b_in: jax.Array) -> jax.Array:
             prob = QuadraticProgram(
                 linear=jnp.array([0.0, -1.0], dtype=jnp.float64),
                 eq_matrix=jnp.array([[1.0, 1.0]], dtype=jnp.float64),
@@ -854,13 +857,43 @@ def test_near_bound_interior_and_degenerate_lp_polish_and_ad() -> None:
             )
             return solve_qp(prob, _pdhg_method(kkt_reg=0.0, tol=1e-10)).fields["primal"]
 
-        b_wa = jnp.array([1.0], dtype=jnp.float64)
-        jac_b = jax.jacfwd(weakly_active_of_b)(b_wa)
+        b_kink = jnp.array([1.0], dtype=jnp.float64)
         accuracy.assert_forward_error(
-            jac_b,
-            jnp.array([[0.0], [1.0]], dtype=jnp.float64),
+            kink_lp_of_b(b_kink),
+            jnp.array([0.0, 1.0], dtype=jnp.float64),
             condition=1.0,
-            what="weakly-active LP jacfwd dx*/db",
+            what="degenerate kink LP primal",
+        )
+        assert bool(jnp.all(jnp.isnan(jax.jacfwd(kink_lp_of_b)(b_kink))))
+
+        # 3b. LICQ-valid weakly-active QP: min 0.5*(x0 - 0.5)^2 + 0.5*(x1 - 1)^2 s.t.
+        # x0 + x1 = b, 0 <= x0 <= 2, 0 <= x1 <= 1 at b = 1.5 -> x* = [0.5, 1.0], unique y* = 0,
+        # so x1 hits its upper bound with g1 = 0 (weakly active). Strict-inequality Robinson
+        # normal map keeps weakly-active x1 free -> dx*/db = [0.5, 0.5] (clamping gives [1, 0]).
+        def weakly_active_of_b(b_in: jax.Array) -> jax.Array:
+            prob = QuadraticProgram(
+                quadratic=jnp.eye(2, dtype=jnp.float64),
+                linear=jnp.array([-0.5, -1.0], dtype=jnp.float64),
+                eq_matrix=jnp.array([[1.0, 1.0]], dtype=jnp.float64),
+                eq_rhs=b_in,
+                lower=jnp.array([0.0, 0.0], dtype=jnp.float64),
+                upper=jnp.array([2.0, 1.0], dtype=jnp.float64),
+            )
+            return solve_qp(prob, _pdhg_method(kkt_reg=0.0, tol=1e-10)).fields["primal"]
+
+        b_wa = jnp.array([1.5], dtype=jnp.float64)
+        expected_wa_jac = jnp.array([[0.5], [0.5]], dtype=jnp.float64)
+        accuracy.assert_forward_error(
+            jax.jacfwd(weakly_active_of_b)(b_wa),
+            expected_wa_jac,
+            condition=1.0,
+            what="weakly-active QP jacfwd dx*/db",
+        )
+        accuracy.assert_forward_error(
+            jax.jacrev(weakly_active_of_b)(b_wa),
+            expected_wa_jac,
+            condition=1.0,
+            what="weakly-active QP jacrev dx*/db",
         )
 
 
