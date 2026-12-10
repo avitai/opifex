@@ -1,12 +1,11 @@
-"""Data-assimilation / digital-twin state utilities (Task 6.7).
+"""Data-assimilation and digital-twin state utilities.
 
 A thin orchestration layer over :mod:`opifex.uncertainty.statespace`:
 this package supplies the digital-twin-aware containers
 (:class:`AssimilationState`), sensor-mask helpers, and a
 ``jax.lax.scan``-driven sequential update loop. The actual Kalman
 math is re-exported from the canonical state-space module so callers
-have a one-stop import surface, but no formula bodies are
-re-implemented here (Phase 9 Task 9.3 enforces this).
+have a one-stop import surface without duplicating filter equations.
 """
 
 from opifex.uncertainty.assimilation._uq_capabilities import ASSIMILATION_CAPABILITIES
@@ -26,8 +25,12 @@ from opifex.uncertainty.assimilation.updates import (
 # whole pipeline through ``opifex.uncertainty.assimilation`` if they
 # don't want to reach into the state-space subpackage directly.
 from opifex.uncertainty.statespace import (
+    enkf_update,
+    etkf_update,
     kalman_predict,
     kalman_update,
+    ukf_predict,
+    ukf_update,
 )
 
 
@@ -36,10 +39,14 @@ __all__ = [
     "AssimilationState",
     "annotate_metadata",
     "build_default_metadata",
+    "enkf_update",
+    "etkf_update",
     "kalman_predict",
     "kalman_update",
     "observation_matrix_from_mask",
     "predict",
     "sequential_update",
+    "ukf_predict",
+    "ukf_update",
     "update",
 ]

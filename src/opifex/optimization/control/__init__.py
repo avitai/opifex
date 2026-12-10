@@ -2,10 +2,6 @@
 
 This module implements differentiable predictive control components including
 system identification networks and model predictive control frameworks.
-
-Version 5.2: Differentiable Predictive Control
-- Task 5.2.1: System Identification Networks (COMPLETE)
-- Task 5.2.2: Model Predictive Control Framework (COMPLETE)
 """
 
 from opifex.optimization.control.mpc import (
@@ -18,9 +14,13 @@ from opifex.optimization.control.mpc import (
     MPCResult,
     OptimizationResult,
     PredictiveModel,
+    PyTreeMPCConfig,
+    PyTreeMPCResult,
     RealTimeOptimizer,
     RecedingHorizonController,
+    rollout_pytree_dynamics,
     SafetyCriticalMPC,
+    solve_pytree_mpc,
 )
 from opifex.optimization.control.system_id import (
     BenchmarkValidationResult,
@@ -34,7 +34,6 @@ from opifex.optimization.control.system_id import (
 
 
 __all__ = [
-    # System Identification (Task 5.2.1)
     "BatchMPCResult",
     "BenchmarkValidationResult",
     "ConstraintProjector",
@@ -49,9 +48,13 @@ __all__ = [
     "PhysicsConstrainedSystemID",
     "PhysicsConstraint",
     "PredictiveModel",
+    "PyTreeMPCConfig",
+    "PyTreeMPCResult",
     "RealTimeOptimizer",
     "RecedingHorizonController",
     "SafetyCriticalMPC",
     "SystemDynamicsModel",
     "SystemIdentifier",
+    "rollout_pytree_dynamics",
+    "solve_pytree_mpc",
 ]

@@ -889,7 +889,6 @@ max-complexity = 10 # Rule 2 (SRP): functions above this must be decomposed
 "src/opifex/neural/operators/fno/factorized.py" = ["ANN001", "ANN202"]
 "src/opifex/neural/operators/fno/local.py" = ["ANN003"]
 "src/opifex/neural/operators/fno/multigrid_tfno.py" = ["ANN202"]
-"src/opifex/neural/operators/fno/spherical.py" = ["ANN003"]
 "src/opifex/neural/operators/fno/tensorly_integration.py" = ["ANN003"]
 "src/opifex/neural/operators/fno/ufno.py" = ["ANN003"]
 "src/opifex/neural/operators/graph/gno.py" = ["ANN001", "ANN202"]

@@ -178,9 +178,6 @@
     "src/opifex/neural/operators/fno/multigrid_tfno.py": {
       "ANN202": 1
     },
-    "src/opifex/neural/operators/fno/spherical.py": {
-      "ANN003": 4
-    },
     "src/opifex/neural/operators/fno/tensorly_integration.py": {
       "ANN003": 1
     },

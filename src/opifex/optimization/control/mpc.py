@@ -15,6 +15,14 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
+from opifex.core.solver.integrate import integrate, Snapshots
+from opifex.optimization.control.pytree_mpc import (
+    PyTreeMPCConfig,
+    PyTreeMPCResult,
+    rollout_pytree_dynamics,
+    solve_pytree_mpc,
+)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MPCConfig:
@@ -479,18 +487,18 @@ class DifferentiableMPC(nnx.Module):
     ) -> jnp.ndarray:
         """Predict trajectory using either neural model or custom dynamics."""
         if self._custom_dynamics is not None:
-            # Use custom dynamics
-            trajectory = [initial_state]
-            current_state = initial_state
+            dynamics_fn = self._custom_dynamics
 
-            for control in control_sequence:
-                next_state = current_state + 0.1 * self._custom_dynamics(
-                    current_state, control
-                )  # Euler integration
-                trajectory.append(next_state)
-                current_state = next_state
+            def euler_step(state: jax.Array, idx: jax.Array) -> jax.Array:
+                return state + 0.1 * dynamics_fn(state, control_sequence[idx])
 
-            return jnp.stack(trajectory)
+            return integrate(
+                euler_step,
+                initial_state,
+                num_steps=control_sequence.shape[0],
+                save=Snapshots(count=control_sequence.shape[0], include_initial=True),
+                checkpoint=True,
+            )
         # Use neural predictive model
         return self.predictive_model.predict_trajectory(initial_state, control_sequence)
 
@@ -769,3 +777,23 @@ class RecedingHorizonController(nnx.Module):
             current_state = current_state + self.sampling_time * control_input
 
         return current_state
+
+
+__all__ = [
+    "BatchMPCResult",
+    "ConstraintProjector",
+    "ControlBarrier",
+    "DifferentiableMPC",
+    "MPCConfig",
+    "MPCObjective",
+    "MPCResult",
+    "OptimizationResult",
+    "PredictiveModel",
+    "PyTreeMPCConfig",
+    "PyTreeMPCResult",
+    "RealTimeOptimizer",
+    "RecedingHorizonController",
+    "SafetyCriticalMPC",
+    "rollout_pytree_dynamics",
+    "solve_pytree_mpc",
+]
