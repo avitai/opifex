@@ -3767,7 +3767,7 @@ wheels = [
 
 [[package]]
 name = "opifex"
-version = "0.2.20"
+version = "0.2.21"
 source = { editable = "." }
 dependencies = [
     { name = "avitai-artifex" },

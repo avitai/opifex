@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-09
+
 ### Added
 
 - `opifex.neural.operators.fno._sht_quadrature` (re-exported via `opifex.neural.operators.fno.spherical`
@@ -47,8 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OperatorModule`, and `DataSourceModule` contracts: moved shuffling from
   `MemorySourceConfig` / `VTKMeshConfig` (`shuffle` removed; `0` external callers across
   sibling repositories) to `Pipeline(..., shuffle=...)` (adding `shuffle: bool = False`
-  to `create_vtk_mesh_loader`), implemented `record_identity` on `VTKMeshSource` (with
-  `IndexedHostRead` `get_batch` and `low_words` in `get_records`) and `QH9PaddedSource`,
+  to `create_vtk_mesh_loader`), implemented `record_identity` on `VTKMeshSource` (replacing
+  `record_indices_at` with `IndexedHostRead` `get_batch` and `low_words` in `get_records`) and `QH9PaddedSource`,
   updated `FockSphericalDecodeOperator.apply` and `FockBlockCutOperator.apply` to the
   `(element, key, stats) -> Element` signature (calling public `OperatorModule.__call__`
   over `batch_ops.from_arrays` in `block_training`), and built SBI joint batches via
