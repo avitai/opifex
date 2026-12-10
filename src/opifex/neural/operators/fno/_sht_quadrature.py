@@ -21,12 +21,6 @@ therefore ``jit`` / ``grad`` / ``vmap`` compatible.
 Normalization is orthonormal (``c_l^m = sqrt((2l + 1)/(4 pi) (l - m)!/(l + m)!)``)
 with the Condon-Shortley phase ``(-1)^m``.
 
-Note on ``"healpix"``:
-    The ``"healpix"`` grid implements the Górski et al. (2005) isolatitude ring
-    colatitudes and equal-area ring weights on a rectangular ``(nlat, nlon)``
-    tensor grid (an isolatitude-ring rectangular approximation rather than a
-    staggered-longitude native HEALPix pixelization).
-
 References:
 ----------
 - Bonev et al. 2023, "Spherical Fourier Neural Operators: Learning Stable
@@ -35,8 +29,6 @@ References:
   2-Sphere" (*Adv. Appl. Math.* 15(2), 202-250).
 - Waldvogel 2006, "Fast Construction of the Fejér and Clenshaw-Curtis
   Quadrature Rules" (*BIT Numer. Math.* 46(1), 195-202).
-- Górski et al. 2005, "HEALPix: A Framework for High-Resolution Discretization
-  and Fast Analysis of Data Distributed on the Sphere" (*ApJ* 622, 759-771).
 """
 
 from __future__ import annotations
@@ -51,20 +43,18 @@ from jaxtyping import Array, Complex, Float  # noqa: TC002 — kept eager per op
 from scipy.special import roots_legendre
 
 
-# Supported latitude quadrature grids.
+# Supported exact rectangular-grid latitude quadrature rules.
 _GRID_LEGENDRE_GAUSS = "legendre-gauss"
 _GRID_EQUIANGULAR = "equiangular"
 _GRID_CLENSHAW_CURTIS = "clenshaw-curtis"
 _GRID_EQUIANGULAR_POLES = "equiangular-poles"
 _GRID_DRISCOLL_HEALY = "driscoll-healy"
-_GRID_HEALPIX = "healpix"
 _SUPPORTED_GRIDS = (
     _GRID_LEGENDRE_GAUSS,
     _GRID_EQUIANGULAR,
     _GRID_CLENSHAW_CURTIS,
     _GRID_EQUIANGULAR_POLES,
     _GRID_DRISCOLL_HEALY,
-    _GRID_HEALPIX,
 )
 
 
@@ -128,43 +118,8 @@ def _driscoll_healy_nodes_and_weights(nlat: int) -> tuple[np.ndarray, np.ndarray
     return np.cos(theta), weights
 
 
-def _healpix_ring_nodes_and_weights(nlat: int) -> tuple[np.ndarray, np.ndarray]:
-    """Compute HEALPix isolatitude ring nodes ``cos(theta)`` and equal-area weights.
-
-    Follows Górski et al. (2005, ApJ 622, 759-771) for ``nlat = 4 * nside - 1`` rings
-    sorted from north pole to south pole, with equal-area ring weights summing to ``2``.
-    Used as a rectangular isolatitude-ring approximation on ``(nlat, nlon)`` grids.
-    """
-    if (nlat + 1) % 4 != 0 or nlat < 3:
-        msg = f"healpix grid requires nlat = 4 * nside - 1 (nside >= 1), got {nlat}"
-        raise ValueError(msg)
-    nside = (nlat + 1) // 4
-    ring_idx = np.arange(1, nlat + 1, dtype=np.int64)
-    north = ring_idx < nside
-    south = ring_idx > 3 * nside
-    equatorial = ~(north | south)
-
-    cost = np.empty(nlat, dtype=np.float64)
-    npix_ring = np.empty(nlat, dtype=np.float64)
-
-    n_i = ring_idx[north].astype(np.float64)
-    cost[north] = 1.0 - (n_i**2) / (3.0 * nside**2)
-    npix_ring[north] = 4.0 * n_i
-
-    e_i = ring_idx[equatorial].astype(np.float64)
-    cost[equatorial] = (4.0 / 3.0) - (2.0 * e_i) / (3.0 * nside)
-    npix_ring[equatorial] = 4.0 * nside
-
-    s_i = (4 * nside - ring_idx[south]).astype(np.float64)
-    cost[south] = -(1.0 - (s_i**2) / (3.0 * nside**2))
-    npix_ring[south] = 4.0 * s_i
-
-    weights = npix_ring / (6.0 * nside**2)
-    return cost, weights
-
-
 def _default_lmax_for_grid(nlat: int, grid: str) -> int:
-    """Return exact-quadrature default ``lmax`` for ``grid``."""
+    """Return exact-quadrature degree limit ``lmax`` (non-inclusive) for ``grid``."""
     if grid == _GRID_LEGENDRE_GAUSS:
         return nlat
     if grid in (_GRID_EQUIANGULAR, _GRID_CLENSHAW_CURTIS, _GRID_EQUIANGULAR_POLES):
@@ -178,8 +133,7 @@ def quadrature_nodes_and_weights(nlat: int, grid: str) -> tuple[np.ndarray, np.n
     Args:
         nlat: Number of latitude grid points.
         grid: Quadrature grid identifier (``"legendre-gauss"``, ``"equiangular"``,
-            ``"clenshaw-curtis"``, ``"equiangular-poles"``, ``"driscoll-healy"``,
-            or ``"healpix"``).
+            ``"clenshaw-curtis"``, ``"equiangular-poles"``, or ``"driscoll-healy"``).
 
     Returns:
         Tuple ``(cost, weights)`` of ``float64`` arrays of shape ``(nlat,)`` whose
@@ -203,8 +157,6 @@ def quadrature_nodes_and_weights(nlat: int, grid: str) -> tuple[np.ndarray, np.n
         return _clenshaw_curtis_nodes_and_weights(nlat)
     if grid == _GRID_DRISCOLL_HEALY:
         return _driscoll_healy_nodes_and_weights(nlat)
-    if grid == _GRID_HEALPIX:
-        return _healpix_ring_nodes_and_weights(nlat)
     msg = f"Unsupported SHT grid {grid!r}; supported grids: {_SUPPORTED_GRIDS}"
     raise ValueError(msg)
 
@@ -287,11 +239,11 @@ class RealSphericalHarmonicTransform:
             ``min(mmax, lmax, nlon // 2 + 1)`` so rectangular truncations
             ``mmax < lmax`` are preserved and Nyquist limits are never exceeded.
         grid: Latitude quadrature grid (``"legendre-gauss"``, ``"equiangular"``,
-            ``"clenshaw-curtis"``, ``"equiangular-poles"``, ``"driscoll-healy"``,
-            or ``"healpix"``).
+            ``"clenshaw-curtis"``, ``"equiangular-poles"``, or ``"driscoll-healy"``).
 
     Raises:
-        ValueError: If ``nlon < 1``, ``lmax``/``mmax`` is non-positive, or
+        ValueError: If ``nlon < 1``, ``lmax``/``mmax`` is non-positive, ``lmax``
+            exceeds the exact-quadrature degree limit of ``grid`` at ``nlat``, or
             ``grid`` is not a supported quadrature grid.
     """
 
@@ -322,16 +274,20 @@ class RealSphericalHarmonicTransform:
         if mmax is not None and mmax < 1:
             raise ValueError(f"mmax must be positive, got {mmax}")
 
-        default_lmax = _default_lmax_for_grid(nlat, grid)
-        resolved_lmax = min(lmax if lmax is not None else default_lmax, nlat)
+        cost, weights = quadrature_nodes_and_weights(nlat, grid)
+        exact_lmax = _default_lmax_for_grid(nlat, grid)
+        if lmax is not None and lmax > exact_lmax:
+            raise ValueError(
+                f"lmax={lmax} exceeds the exact quadrature degree limit {exact_lmax} "
+                f"for grid={grid!r} with nlat={nlat}"
+            )
+        resolved_lmax = lmax if lmax is not None else exact_lmax
         nyquist_mmax = nlon // 2 + 1
         resolved_mmax = min(
             mmax if mmax is not None else resolved_lmax,
             resolved_lmax,
             nyquist_mmax,
         )
-
-        cost, weights = quadrature_nodes_and_weights(nlat, grid)
 
         legendre = _legpoly(resolved_mmax, resolved_lmax, cost)  # (m, l, nlat)
         forward_weights = np.einsum("mlk,k->mlk", legendre, weights)

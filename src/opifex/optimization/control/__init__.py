@@ -14,12 +14,14 @@ from opifex.optimization.control.mpc import (
     MPCResult,
     OptimizationResult,
     PredictiveModel,
-    PyTreeMPCConfig,
-    PyTreeMPCResult,
     RealTimeOptimizer,
     RecedingHorizonController,
-    rollout_pytree_dynamics,
     SafetyCriticalMPC,
+)
+from opifex.optimization.control.pytree_mpc import (
+    PyTreeMPCConfig,
+    PyTreeMPCResult,
+    rollout_pytree_dynamics,
     solve_pytree_mpc,
 )
 from opifex.optimization.control.system_id import (

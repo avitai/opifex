@@ -4,9 +4,10 @@ Implements the scaled unscented transform prediction (:func:`ukf_predict`) and
 measurement update (:func:`ukf_update`) for nonlinear state-space models with
 additive Gaussian process and observation noise.
 
-Defaults to ``alpha=1.0, beta=2.0, kappa=0.0`` (strictly positive covariance
-weights avoiding the ``float32`` catastrophic cancellation of ``alpha=1e-3``
-while preserving exact second and fourth Gaussian moments), uses Cholesky +
+Defaults to ``alpha=1.0, beta=2.0, kappa=0.0`` (non-negative mean/covariance
+weights avoiding the ``float32`` catastrophic cancellation of ``alpha=1e-3``,
+exact first and second Gaussian moments for all ``n``, and exact fourth moment
+at ``n = 1``), uses Cholesky +
 ``solve_triangular`` for innovation solves, and updates the posterior covariance
 via the Joseph-analog positive-semidefinite form
 ``sum_i W_c^{(i)} (dx_i - K dy_i)(dx_i - K dy_i)^T + K R K^T``.
@@ -17,16 +18,10 @@ References:
     * Särkkä, S. (2013). *Bayesian Filtering and Smoothing*, Algorithm 5.14 (Ch. 5.5).
 """
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def _sigma_points_and_weights(

@@ -86,9 +86,11 @@ Neural networks that learn system dynamics from data.
 
 ### Model Predictive Control
 
-Differentiable MPC frameworks with safety guarantees.
+Differentiable MPC frameworks with safety guarantees and PyTree-state implicit differentiation.
 
 ::: opifex.optimization.control.mpc
+
+::: opifex.optimization.control.pytree_mpc
 
 ## Module Overview
 
@@ -116,6 +118,7 @@ The optimization module is organized into several key components:
 
 - **`system_id.py`**: System identification networks
 - **`mpc.py`**: Model predictive control frameworks
+- **`pytree_mpc.py`**: PyTree-state differentiable MPC with implicit differentiation
 
 ## Key Features
 

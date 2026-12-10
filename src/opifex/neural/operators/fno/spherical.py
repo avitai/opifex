@@ -157,7 +157,7 @@ class SphericalFourierNeuralOperator(nnx.Module):
             activation: Activation function.
             grid: Latitude quadrature grid for the real SHT
                 (``"legendre-gauss"``, ``"equiangular"``, ``"clenshaw-curtis"``,
-                ``"equiangular-poles"``, ``"driscoll-healy"``, or ``"healpix"``).
+                ``"equiangular-poles"``, or ``"driscoll-healy"``).
             rngs: Random number generator state.
         """
         self.lmax = lmax

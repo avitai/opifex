@@ -24,18 +24,12 @@ References:
       *Voronezh. Gos. Univ. Trudy Sem. Funkcional. Anal.* 1, 81-105.
 """
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 from jax import core as jax_core
 from substrax.math import safe_root
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 _HIGHEST = jax.lax.Precision.HIGHEST
@@ -324,19 +318,19 @@ def enkf_update(
     inv_sqrt_denom = jax.lax.rsqrt(jnp.asarray(num_members - 1, dtype=dtype))
     c_mat = whitened_y * inv_sqrt_denom  # (k, M)
 
-    # Compute M_mat = C^T (I_k + C C^T)^{-1} D in min(M, k) Cholesky space.
+    # Compute update in min(M, k) Cholesky space without forming (M, M) when k <= M.
     if num_members < obs_dim:
         gram_m = jnp.eye(num_members, dtype=dtype) + _matmul(c_mat.T, c_mat)
         chol_m = jnp.linalg.cholesky(0.5 * (gram_m + gram_m.T))
         solved_m = jax.scipy.linalg.cho_solve((chol_m, True), _matmul(c_mat.T, whitened_innov))
-    else:
-        gram_k = jnp.eye(obs_dim, dtype=dtype) + _matmul(c_mat, c_mat.T)
-        chol_k = jnp.linalg.cholesky(0.5 * (gram_k + gram_k.T))
-        solved_k = jax.scipy.linalg.cho_solve((chol_k, True), whitened_innov)
-        solved_m = _matmul(c_mat.T, solved_k)
+        weights = (solved_m * inv_sqrt_denom).T  # (M, M)
+        return inflated + _matmul(weights, x_anomalies)
 
-    weights = (solved_m * inv_sqrt_denom).T  # (M, M)
-    return inflated + _matmul(weights, x_anomalies)
+    gram_k = jnp.eye(obs_dim, dtype=dtype) + _matmul(c_mat, c_mat.T)
+    chol_k = jnp.linalg.cholesky(0.5 * (gram_k + gram_k.T))
+    solved_k = jax.scipy.linalg.cho_solve((chol_k, True), whitened_innov)  # (k, M)
+    cross_cov_white = _matmul(c_mat * inv_sqrt_denom, x_anomalies)  # (k, n)
+    return inflated + _matmul(solved_k.T, cross_cov_white)
 
 
 def etkf_update(

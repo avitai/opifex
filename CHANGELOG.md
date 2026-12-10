@@ -13,13 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `opifex.neural.operators.fno`): renamed from `_spherical_harmonics` to distinguish spherical
   grid quadrature SHTs from equivariant 3D spherical harmonics (`opifex.neural.equivariant.spherical_harmonics`),
   added multi-grid latitude quadrature support (`"equiangular"` Fejér Type-1, `"clenshaw-curtis"` /
-  `"equiangular-poles"`, `"driscoll-healy"`, and `"healpix"` isolatitude rings) alongside
-  `"legendre-gauss"`, exposed `quadrature_nodes_and_weights`, and preserved `float64` precomputed
-  Legendre tables for full precision under `jax.enable_x64(True)`.
-- `opifex.optimization.control.mpc`: added PyTree-state differentiable MPC
-  (`PyTreeMPCConfig`, `PyTreeMPCResult`, `rollout_pytree_dynamics`, `solve_pytree_mpc`)
-  composing `opifex.core.solver.integrate`, `BFGSSolver`, and `ProximalGradient` with
-  implicit differentiation (`ImplicitAdjoint`), and switched custom-dynamics rollouts in
+  `"equiangular-poles"`, and `"driscoll-healy"`) alongside `"legendre-gauss"`, exposed
+  `quadrature_nodes_and_weights`, preserved rectangular `(lmax, mmax)` truncations with `mmax < lmax`
+  instead of clamping `lmax` to `mmax`, rejected `lmax` exceeding each grid's exact quadrature limit,
+  and preserved `float64` precomputed Legendre tables for full precision under `jax.enable_x64(True)`.
+- `opifex.optimization.control.pytree_mpc` (re-exported via `opifex.optimization.control`): added
+  PyTree-state differentiable MPC (`PyTreeMPCConfig`, `PyTreeMPCResult`, `rollout_pytree_dynamics`,
+  `solve_pytree_mpc`) composing `opifex.core.solver.integrate`, `BFGSSolver`, and `ProximalGradient`
+  with implicit differentiation (`ImplicitAdjoint`), and switched custom-dynamics rollouts in
   `DifferentiableMPC._predict_trajectory` to `opifex.core.solver.integrate`.
 - `opifex.uncertainty.statespace` (and re-exported from `opifex.uncertainty.assimilation`):
   added pure-JAX ensemble and unscented data-assimilation primitives (`enkf_update`,
