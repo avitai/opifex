@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from datarax.core.config import OperatorConfig
+from datarax.core.element_batch import Element  # noqa: TC002
 from datarax.core.operator import OperatorModule
 from flax import nnx  # noqa: TC002
 from jaxtyping import Array, Float, Int  # noqa: TC002
@@ -96,33 +97,30 @@ class FockSphericalDecodeOperator(OperatorModule):
 
     def apply(
         self,
-        data: dict[str, Array],
-        state: Any,
-        metadata: dict[str, Any] | None,
+        element: Element,
         key: Array | None = None,
         stats: dict[str, Any] | None = None,
-    ) -> tuple[dict[str, Array], Any, dict[str, Any] | None]:
+    ) -> Element:
         """Decode one molecule's native Fock into spherical AO ordering.
 
         Args:
-            data: Per-molecule element dict carrying ``native_fock``
+            element: Per-molecule ``Element`` whose ``data`` carries ``native_fock``
                 ``(max_ao, max_ao)``, ``decode_perm`` ``(max_ao,)`` and
                 ``decode_sign`` ``(max_ao,)``.
-            state: Per-element state (passed through unchanged).
-            metadata: Per-element metadata (passed through unchanged).
             key: The record's PRNG key; unused, the operator is deterministic.
             stats: Unused (the operator is deterministic).
 
         Returns:
-            ``(data | {"fock": spherical}, state, metadata)`` where ``spherical``
-            is the ``(max_ao, max_ao)`` spherical-ordered Fock matrix.
+            ``element.replace(data={**element.data, "fock": spherical})`` where
+            ``spherical`` is the ``(max_ao, max_ao)`` spherical-ordered Fock matrix.
         """
         del key, stats
+        data = element.data
         native: Float[Array, "max_ao max_ao"] = data["native_fock"]
         perm: Int[Array, " max_ao"] = data["decode_perm"]
         sign = data["decode_sign"].astype(native.dtype)
         spherical = native[perm][:, perm] * sign[:, None] * sign[None, :]
-        return {**data, "fock": spherical}, state, metadata
+        return element.replace(data={**data, "fock": spherical})
 
 
 @dataclass(frozen=True)
@@ -162,32 +160,30 @@ class FockBlockCutOperator(OperatorModule):
 
     def apply(
         self,
-        data: dict[str, Array],
-        state: Any,
-        metadata: dict[str, Any] | None,
+        element: Element,
         key: Array | None = None,
         stats: dict[str, Any] | None = None,
-    ) -> tuple[dict[str, Array], Any, dict[str, Any] | None]:
+    ) -> Element:
         """Cut one molecule's spherical Fock into masked per-atom/per-edge blocks.
 
         Args:
-            data: Per-molecule element dict carrying ``fock`` ``(max_ao,
-                max_ao)`` (from :class:`FockSphericalDecodeOperator`),
+            element: Per-molecule ``Element`` whose ``data`` carries ``fock``
+                ``(max_ao, max_ao)`` (from :class:`FockSphericalDecodeOperator`),
                 ``atom_ao_start`` ``(max_atoms,)``, ``atom_slot_indices``
                 ``(max_atoms, 14)``, ``atomic_numbers`` ``(max_atoms,)`` and
                 ``edge_index`` ``(2, max_edges)`` ``(receiver, sender)``.
-            state: Per-element state (passed through unchanged).
-            metadata: Per-element metadata (passed through unchanged).
             key: The record's PRNG key; unused, the operator is deterministic.
             stats: Unused (the operator is deterministic).
 
         Returns:
-            ``(data | {"diagonal_blocks", "diagonal_mask", "off_diagonal_blocks",
-            "off_diagonal_mask"}, state, metadata)`` with block shapes
-            ``(max_atoms, 14, 14)`` (diagonal) and ``(max_edges, 14, 14)``
-            (off-diagonal); masked blocks carry zero outside the valid AO slots.
+            ``element.replace(data=...)`` adding ``diagonal_blocks``,
+            ``diagonal_mask``, ``off_diagonal_blocks``, and ``off_diagonal_mask``
+            with block shapes ``(max_atoms, 14, 14)`` (diagonal) and
+            ``(max_edges, 14, 14)`` (off-diagonal); masked blocks carry zero
+            outside the valid AO slots.
         """
         del key, stats
+        data = element.data
         fock = data["fock"]
         starts = data["atom_ao_start"]
         slots = data["atom_slot_indices"]
@@ -205,16 +201,14 @@ class FockBlockCutOperator(OperatorModule):
             atomic_numbers[receivers], atomic_numbers[senders]
         ).astype(fock.dtype)
 
-        return (
-            {
+        return element.replace(
+            data={
                 **data,
                 "diagonal_blocks": diagonal,
                 "diagonal_mask": diagonal_mask,
                 "off_diagonal_blocks": off_diagonal * off_diagonal_mask,
                 "off_diagonal_mask": off_diagonal_mask,
-            },
-            state,
-            metadata,
+            }
         )
 
 

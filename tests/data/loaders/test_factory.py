@@ -8,6 +8,7 @@ contract: batch shapes/keys, the train/val split, and shuffle determinism.
 
 import numpy as np
 import pytest
+from datarax.core.element_batch import Batch
 
 from opifex.data.loaders.factory import (
     create_burgers_loader,
@@ -30,7 +31,7 @@ _PDE_CASES = [
 _FACTORIES = [case[0] for case in _PDE_CASES]
 
 
-def _first_batch(pipeline) -> dict[str, np.ndarray]:
+def _first_batch(pipeline) -> Batch:
     """Return the first batch yielded by a datarax pipeline."""
     for batch in pipeline:
         return batch
@@ -55,7 +56,7 @@ def test_batches_have_channel_first_input_output(factory, channels, spatial_ndim
     loaders = factory(n_samples=10, resolution=16, batch_size=4, seed=0)
 
     batch = _first_batch(loaders.train)
-    assert set(batch) == {"input", "output"}
+    assert set(batch.data) == {"input", "output"}
     spatial = (16,) * spatial_ndim
     assert batch["input"].shape == (4, channels, *spatial)
     assert batch["output"].shape == (4, channels, *spatial)

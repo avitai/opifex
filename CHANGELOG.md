@@ -20,6 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** Pinned Avitai sibling dependencies to `avitai-artifex>=0.1.19,<0.1.20`,
+  `calibrax[publication]>=0.1.30,<0.1.31`, `datarax>=0.1.18,<0.1.19`, and
+  `substrax>=0.1.45,<0.1.46`, and migrated to the `datarax 0.1.18` pipeline, `Batch`,
+  `OperatorModule`, and `DataSourceModule` contracts: moved shuffling from
+  `MemorySourceConfig` / `VTKMeshConfig` (`shuffle` removed; `0` external callers across
+  sibling repositories) to `Pipeline(..., shuffle=...)` (adding `shuffle: bool = False`
+  to `create_vtk_mesh_loader`), implemented `record_identity` on `VTKMeshSource` (with
+  `IndexedHostRead` `get_batch` and `low_words` in `get_records`) and `QH9PaddedSource`,
+  updated `FockSphericalDecodeOperator.apply` and `FockBlockCutOperator.apply` to the
+  `(element, key, stats) -> Element` signature (calling public `OperatorModule.__call__`
+  over `batch_ops.from_arrays` in `block_training`), and built SBI joint batches via
+  `batch_ops.from_arrays` with direct `batch.data` access.
 - **Breaking:** `opifex.neural.operators.fno.MultiScaleFourierNeuralOperator` now
   replaces its previously disconnected `cross_scale_attention` submodule (and removes
   the unused `attention_heads` constructor argument; downstream consumer `DiffAV`

@@ -262,12 +262,12 @@ def test_the_host_reader_is_not_datarax_indexed_access(synthetic_qh9_db: Path) -
     indexed access and drives it inside a compiled step, which this host reader
     cannot serve.
     """
-    from datarax.core.data_source import DataSourceModule
+    from datarax.core.data_source import DataSourceModule, has_indexed_host_read
 
     source = _source(synthetic_qh9_db)
 
     assert type(source).get_records is DataSourceModule.get_records
-    assert source.supports_indexed_access() is False
+    assert has_indexed_host_read(source) is False
 
 
 def test_iterate_padded_batches_marks_the_wrapped_molecules(synthetic_qh9_db: Path) -> None:

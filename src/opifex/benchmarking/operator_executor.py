@@ -19,6 +19,7 @@ from calibrax.metrics.functional import (
     mse as calc_mse,
     relative_error as calc_relative_error,
 )
+from datarax.core.element_batch import Batch
 from datarax.pipeline import Pipeline
 from flax import nnx
 
@@ -81,7 +82,7 @@ class OperatorExecutor:
         operator_class: type,
         operator_config: dict[str, Any],
         train_loader: Pipeline,
-        test_loader: Iterable[dict[str, jax.Array]],
+        test_loader: Iterable[Batch | dict[str, jax.Array]],
         benchmark_name: str,
     ) -> BenchmarkResult:
         """Execute a training benchmark with actual operator.
@@ -218,7 +219,7 @@ class OperatorExecutor:
     def _evaluate(
         self,
         model: nnx.Module,
-        test_loader: Iterable[dict[str, jax.Array]],
+        test_loader: Iterable[Batch | dict[str, jax.Array]],
     ) -> dict[str, float]:
         """Evaluate model and return metrics.
 

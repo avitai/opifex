@@ -56,17 +56,14 @@ def _build_pipeline(
     data: dict[str, np.ndarray], *, batch_size: int, shuffle: bool, seed: int, drop_last: bool
 ) -> Pipeline:
     """Wrap a split's ``{"input", "output"}`` arrays in a datarax source + pipeline."""
-    source = MemorySource(
-        MemorySourceConfig(shuffle=shuffle),
-        data=data,
-        rngs=rngs_from_seed(seed, ("shuffle",)),
-    )
+    source = MemorySource(MemorySourceConfig(), data=data)
     return Pipeline(
         source=source,
         stages=[],
         batch_size=batch_size,
         rngs=rngs_from_seed(seed),
         drop_last=drop_last,
+        shuffle=shuffle,
     )
 
 

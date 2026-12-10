@@ -68,7 +68,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from datarax.core.config import StructuralConfig
-from datarax.core.data_source import DataSourceModule
+from datarax.core.data_source import DataSourceModule, RecordIdentity
 from flax import nnx
 from jaxtyping import Array  # noqa: TC002
 from numpy.typing import NDArray  # noqa: TC002
@@ -368,6 +368,11 @@ class QH9PaddedSource(DataSourceModule):
         self.split_name = split_name
         self.epoch = nnx.Variable(0)
         self._is_random_order = config.shuffle
+
+    @property
+    def record_identity(self) -> RecordIdentity:
+        """Each molecule is identified by its stable position within this split."""
+        return RecordIdentity.INDEXED
 
     def __len__(self) -> int:
         """Number of molecules in this split."""

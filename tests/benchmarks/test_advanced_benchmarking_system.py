@@ -463,12 +463,11 @@ class TestBenchmarkRunner:
             # list of dicts does not honour.
             def tiny_pipeline() -> Pipeline:
                 source = MemorySource(
-                    MemorySourceConfig(shuffle=False),
+                    MemorySourceConfig(),
                     data={
                         "input": np.zeros((2, 1, 4, 4), np.float32),
                         "output": np.ones((2, 1, 4, 4), np.float32),
                     },
-                    rngs=nnx.Rngs(0),
                 )
                 return Pipeline(source=source, stages=[], batch_size=2, rngs=nnx.Rngs(0))
 

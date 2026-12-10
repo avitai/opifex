@@ -162,7 +162,7 @@ def main() -> dict[str, float | int]:
     )
     batch = loader.step()
     print("\nPipeline.step() batch shapes:")
-    for key, value in batch.items():
+    for key, value in batch.data.items():
         print(f"    {key:<15} {tuple(value.shape)}")
 
     # The masked node count summed over the batch equals the true total node count.

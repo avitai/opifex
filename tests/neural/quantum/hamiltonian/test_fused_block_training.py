@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from datarax.core import batch_ops
 from flax import nnx
 
 from opifex.core.quantum.molecular_system import MolecularSystem
@@ -127,8 +128,7 @@ def test_fused_loss_matches_eager_cut_loss() -> None:
     with jax.enable_x64(True):
         batch, predictor, config, examples = _batch_and_predictor()
         decode_op, cut_op = _operators()
-        decoded, _ = decode_op._apply_on_raw(batch, {}, {})
-        cut_batch, _ = cut_op._apply_on_raw(decoded, {}, {})
+        cut_batch = cut_op(decode_op(batch_ops.from_arrays(batch))).data
         predictions = predict_blocks_vmapped(predictor, cut_batch)
 
         fused_loss, _ = per_molecule_block_loss(predictions, cut_batch)
@@ -173,8 +173,7 @@ def test_fused_step_is_grad_clean() -> None:
         decode_op, cut_op = _operators()
 
         def loss_fn(module: BlockHamiltonianPredictor) -> jax.Array:
-            decoded, _ = decode_op._apply_on_raw(batch, {}, {})
-            cut_batch, _ = cut_op._apply_on_raw(decoded, {}, {})
+            cut_batch = cut_op(decode_op(batch_ops.from_arrays(batch))).data
             predictions = predict_blocks_vmapped(module, cut_batch)
             loss, _ = per_molecule_block_loss(predictions, cut_batch)
             return loss
@@ -191,8 +190,7 @@ def test_predict_blocks_vmapped_shapes(swap_edges: bool) -> None:
     with jax.enable_x64(True):
         batch, predictor, config, _ = _batch_and_predictor()
         decode_op, cut_op = _operators()
-        decoded, _ = decode_op._apply_on_raw(batch, {}, {})
-        cut_batch, _ = cut_op._apply_on_raw(decoded, {}, {})
+        cut_batch = cut_op(decode_op(batch_ops.from_arrays(batch))).data
         predictions = predict_blocks_vmapped(predictor, cut_batch, swap_edges=swap_edges)
         assert predictions["diagonal_blocks"].shape == (
             len(_COMPOSITIONS),

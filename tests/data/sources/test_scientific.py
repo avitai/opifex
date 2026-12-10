@@ -15,6 +15,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from datarax.core.data_source import known_length
+from datarax.core.index_words import from_words, to_words
 from datarax.pipeline import Pipeline
 from flax import nnx
 
@@ -28,12 +30,13 @@ def _assert_epoch_matches_step(make_loader: Callable[[], Pipeline]) -> None:
     """
     batches = list(make_loader())
     reference = make_loader()
-    records = len(reference.source)
+    records = known_length(reference.source)
+    assert records is not None
     steps = [reference.step() for _ in range(len(batches))]
 
     assert len(batches) == math.ceil(records / reference.batch_size)
-    assert sum(len(batch[next(iter(batch))]) for batch in batches) == records
-    for name in batches[0]:
+    assert sum(batch.batch_size for batch in batches) == records
+    for name in batches[0].data:
         epoch = np.concatenate([np.asarray(batch[name]) for batch in batches])
         stepped = np.concatenate([np.asarray(batch[name]) for batch in steps])[:records]
         np.testing.assert_array_equal(epoch, stepped)
@@ -47,14 +50,16 @@ def _assert_shuffle_is_a_keyed_bijection(source: Any) -> None:
     """
     records = len(source)
     key = jax.random.key(1)
-    order = np.asarray(source.record_indices_at(0, records, key))
+    order = from_words(np.asarray(source.record_indices_at(0, records, key)))
 
     assert sorted(order.tolist()) == list(range(records))
     assert order.tolist() != list(range(records))
-    np.testing.assert_array_equal(order, np.asarray(source.record_indices_at(0, records, key)))
+    np.testing.assert_array_equal(
+        order, from_words(np.asarray(source.record_indices_at(0, records, key)))
+    )
     assert (
         order.tolist()
-        != np.asarray(source.record_indices_at(0, records, jax.random.key(2))).tolist()
+        != from_words(np.asarray(source.record_indices_at(0, records, jax.random.key(2)))).tolist()
     )
 
     def primitives(fn: Callable[..., Any], *args: Any) -> set[str]:
@@ -283,7 +288,7 @@ class TestVTKMeshSource:
         source = VTKMeshSource(config, rngs=nnx.Rngs(0))
         spec = source.element_spec()
         assert spec["node_positions"].shape == (50, 3)
-        batch = source.get_records(jnp.array([2, 0], dtype=jnp.int32))
+        batch = source.get_records(jnp.asarray(to_words(np.array([2, 0], dtype=np.uint64))))
         assert batch["node_positions"].shape == (2, 50, 3)
         assert batch["edge_index"].shape[1] == 2  # (batch, 2, max_edges)
         np.testing.assert_array_equal(
@@ -293,7 +298,7 @@ class TestVTKMeshSource:
     def test_shuffle_is_a_keyed_bijection(self, vtu_directory: Path) -> None:
         from opifex.data.sources.scientific import VTKMeshConfig, VTKMeshSource
 
-        config = VTKMeshConfig(directory=vtu_directory, node_features=("velocity",), shuffle=True)
+        config = VTKMeshConfig(directory=vtu_directory, node_features=("velocity",))
         _assert_shuffle_is_a_keyed_bijection(VTKMeshSource(config, rngs=nnx.Rngs(0)))
 
     def test_varying_size_meshes_are_padded_with_masks(self, tmp_path: Path) -> None:
