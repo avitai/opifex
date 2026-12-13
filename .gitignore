@@ -477,6 +477,7 @@ documents/
 example_data/
 
 # Internal development and memory bank files
+/memory-bank
 memory-bank/
 COMPREHENSIVE_REPOSITORY_AUDIT_*.md
 DOCUMENTATION_*.md
