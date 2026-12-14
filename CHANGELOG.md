@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.23] - 2026-12-14
+
 ### Added
 
 - `opifex.geometry.algebra.SO2Group` and `opifex.geometry.algebra.SE2Group` (re-exported
