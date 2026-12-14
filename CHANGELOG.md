@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.geometry.algebra.SO2Group` and `opifex.geometry.algebra.SE2Group` (re-exported
+  from `opifex.geometry.algebra` and `opifex.geometry`), plus `SE3Group.exp_map` and
+  `SE3Group.log_map`: pure-JAX, PyTree-registered planar and spatial Lie groups with
+  exact closed-form left Jacobians, smooth Taylor continuation near zero rotation,
+  nonsingular half-angle `log_map` up to `|theta| = pi`, and full `jit`/`vmap`/dual-mode AD
+  compatibility.
+- `opifex.uncertainty.conformal.crc_threshold_kernel` and `select_threshold_crc`
+  (re-exported from `opifex.uncertainty.conformal`): Angelopoulos et al. (ICLR 2024)
+  Conformal Risk Control with exact finite-sample expectation bound
+  `(sum(L_i(lambda)) + B) / (n + 1) <= alpha` for bounded losses in `[0, B]`, plus a
+  `feasible` boolean leaf on `RiskControllerState`.
+
+### Fixed
+
+- **Breaking**: Fix `opifex.uncertainty.conformal.rcps_threshold_kernel` and
+  `select_threshold_rcps` to implement the Bates et al. (2021, Eq. 5) smallest
+  suffix-safe threshold `inf{lambda_k : UCB(lambda_j) <= alpha for all j >= k}` for
+  monotonically non-increasing losses (instead of picking the largest threshold), fail
+  closed with `NaN` and `feasible=False` on infeasible, underfilled, or non-finite inputs
+  (instead of returning `thresholds[0]`), and index empirical/UCB diagnostics directly by
+  the selected column index to avoid duplicate-threshold mismatches.
+
 ## [0.2.22] - 2026-12-14
 
 ### Added

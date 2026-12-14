@@ -1,8 +1,10 @@
-"""Tests for Lie group implementations (SO3, SE3)."""
+"""Tests for Lie group implementations (SO2, SE2, SO3, SE3)."""
 
 import jax
 import jax.numpy as jnp
+import pytest
 
+from opifex.geometry import SE2Group, SO2Group
 from opifex.geometry.algebra.groups import SE3Group, SO3Group
 
 
@@ -113,3 +115,143 @@ class TestSE3Group:
         p = jnp.array([0.0, 0.0, 0.0])
         result = se3.act_on_point(T, p)
         assert jnp.allclose(result, jnp.array([1.0, 2.0, 3.0]))
+
+    @pytest.mark.parametrize(
+        "tangent",
+        [
+            [1.0, -2.0, 3.0, 0.0, 0.0, 0.0],
+            [1.0, -2.0, 3.0, 1e-6, -2e-6, 1e-6],
+            [1.0, -2.0, 3.0, 0.5, -0.7, 0.3],
+            [1.0, -2.0, 3.0, 2.1, -0.8, 0.4],
+        ],
+    )
+    def test_exp_log_matches_expm_and_roundtrips(self, tangent: list[float]):
+        """SE(3) exp_map/log_map match matrix exponential and preserve finite AD at identity."""
+        se3 = SE3Group()
+        with jax.enable_x64(True):
+            xi = jnp.asarray(tangent, dtype=jnp.float64)
+            K = se3.so3._skew_symmetric(xi[3:])
+            hat = jnp.zeros((4, 4), dtype=jnp.float64).at[:3, :3].set(K).at[:3, 3].set(xi[:3])
+            T_expm = jax.scipy.linalg.expm(hat)
+            T = se3.exp_map(xi)
+            assert jnp.allclose(T, T_expm, rtol=1e-12, atol=1e-12)
+            xi_rec = se3.log_map(T)
+            assert jnp.allclose(xi_rec, xi, rtol=1e-11, atol=1e-11)
+
+            grad_exp = jax.grad(lambda x: jnp.sum(se3.exp_map(x)))(xi)
+            grad_log = jax.grad(lambda x: jnp.sum(se3.log_map(se3.exp_map(x))))(xi)
+            _, jvp_log = jax.jvp(lambda x: se3.log_map(se3.exp_map(x)), (xi,), (jnp.ones_like(xi),))
+            assert bool(jnp.all(jnp.isfinite(grad_exp)))
+            assert bool(jnp.all(jnp.isfinite(grad_log)))
+            assert bool(jnp.all(jnp.isfinite(jvp_log)))
+
+
+class TestSO2Group:
+    """Tests for SO(2) planar rotation group."""
+
+    def test_identity_random_compose_inverse_and_action(self):
+        """SO(2) group axioms hold for unbatched and batched inputs."""
+        so2 = SO2Group()
+        assert jnp.allclose(so2.identity(), jnp.eye(2))
+        R1 = so2.random_element(jax.random.key(0))
+        R2 = so2.random_element(jax.random.key(1))
+        assert R1.shape == (2, 2)
+        assert jnp.allclose(jnp.linalg.det(R1), 1.0, atol=1e-5)
+        assert jnp.allclose(so2.compose(R1, so2.inverse(R1)), jnp.eye(2), atol=1e-5)
+        assert jnp.allclose(so2.compose(R1, R2), R1 @ R2, atol=1e-5)
+
+        v = jnp.array([3.0, -4.0])
+        Rv = so2.act_on_vector(R1, v)
+        assert jnp.allclose(jnp.linalg.norm(Rv), jnp.linalg.norm(v), atol=1e-5)
+
+        # Batched action and PyTree roundtrip.
+        angles = jnp.array([0.0, 0.5, -1.2])
+        R_batch = so2.from_angle(angles)
+        assert jnp.allclose(so2.to_angle(R_batch), angles, atol=1e-5)
+        v_batch = jnp.ones((3, 2))
+        assert so2.act_on_vector(R_batch, v_batch).shape == (3, 2)
+        assert jax.jit(lambda g, a: g.to_angle(g.from_angle(a)))(so2, angles).shape == (3,)
+
+    @pytest.mark.parametrize("angle", [0.0, 1e-6, 0.7, -2.1, 3.14])
+    def test_exp_log_roundtrip_and_dual_ad(self, angle: float):
+        """SO(2) exp_map/log_map roundtrip with finite grad and jvp at theta=0."""
+        so2 = SO2Group()
+        with jax.enable_x64(True):
+            xi = jnp.array([angle], dtype=jnp.float64)
+            R = so2.exp_map(xi)
+            rec = so2.log_map(R)
+            assert jnp.allclose(rec, xi, rtol=1e-12, atol=1e-12)
+            grad_val = jax.grad(lambda x: jnp.sum(so2.log_map(so2.exp_map(x))))(xi)
+            _, jvp_val = jax.jvp(lambda x: so2.log_map(so2.exp_map(x)), (xi,), (jnp.ones_like(xi),))
+            assert jnp.allclose(grad_val, jnp.ones_like(xi), atol=1e-10)
+            assert jnp.allclose(jvp_val, jnp.ones_like(xi), atol=1e-10)
+
+
+class TestSE2Group:
+    """Tests for SE(2) planar rigid transformation group."""
+
+    def test_group_axioms_actions_and_adjoint(self):
+        """SE(2) composition, inverse, actions, and Adjoint identity hold."""
+        se2 = SE2Group()
+        assert jnp.allclose(se2.identity(), jnp.eye(3))
+        with jax.enable_x64(True):
+            T1 = se2.from_angle_translation(
+                jnp.asarray(0.8, dtype=jnp.float64), jnp.array([2.0, -3.0], dtype=jnp.float64)
+            )
+            T2 = se2.from_angle_translation(
+                jnp.asarray(-0.4, dtype=jnp.float64), jnp.array([-1.0, 4.0], dtype=jnp.float64)
+            )
+            assert jnp.allclose(se2.compose(T1, se2.inverse(T1)), jnp.eye(3), atol=1e-12)
+            assert jnp.allclose(se2.compose(T1, T2), T1 @ T2, atol=1e-12)
+            angle_out, t_out = se2.to_angle_translation(T1)
+            assert jnp.allclose(angle_out, 0.8, atol=1e-12)
+            assert jnp.allclose(t_out, jnp.array([2.0, -3.0]), atol=1e-12)
+
+            p = jnp.array([1.0, 2.0], dtype=jnp.float64)
+            assert jnp.allclose(se2.act_on_point(T1, p), T1[:2, :2] @ p + T1[:2, 2], atol=1e-12)
+            assert jnp.allclose(se2.act_on_vector(T1, p), T1[:2, :2] @ p, atol=1e-12)
+
+            # Adjoint identity: T @ hat(xi) @ T^-1 == hat(Ad_T @ xi).
+            xi = jnp.array([0.5, -1.1, 0.4], dtype=jnp.float64)
+            hat_xi = jnp.array(
+                [[0.0, -xi[2], xi[0]], [xi[2], 0.0, xi[1]], [0.0, 0.0, 0.0]], dtype=jnp.float64
+            )
+            adj = se2.adjoint_action(T1, xi)
+            hat_adj = jnp.array(
+                [[0.0, -adj[2], adj[0]], [adj[2], 0.0, adj[1]], [0.0, 0.0, 0.0]], dtype=jnp.float64
+            )
+            assert jnp.allclose(T1 @ hat_xi @ se2.inverse(T1), hat_adj, atol=1e-12)
+
+    @pytest.mark.parametrize(
+        "tangent",
+        [
+            [1.2, -0.7, 0.0],
+            [1.2, -0.7, 1e-6],
+            [1.2, -0.7, 1.3],
+            [1.2, -0.7, 3.14159],
+        ],
+    )
+    def test_exp_log_matches_expm_and_dual_ad(self, tangent: list[float]):
+        """SE(2) exp_map/log_map match matrix exponential and have finite AD at identity."""
+        se2 = SE2Group()
+        with jax.enable_x64(True):
+            xi = jnp.asarray(tangent, dtype=jnp.float64)
+            hat = jnp.array(
+                [[0.0, -xi[2], xi[0]], [xi[2], 0.0, xi[1]], [0.0, 0.0, 0.0]], dtype=jnp.float64
+            )
+            T_expm = jax.scipy.linalg.expm(hat)
+            T = se2.exp_map(xi)
+            assert jnp.allclose(T, T_expm, rtol=1e-12, atol=1e-12)
+            xi_rec = se2.log_map(T)
+            assert jnp.allclose(xi_rec, xi, rtol=1e-11, atol=1e-11)
+
+            grad_log = jax.grad(lambda x: jnp.sum(se2.log_map(se2.exp_map(x))))(xi)
+            _, jvp_log = jax.jvp(lambda x: se2.log_map(se2.exp_map(x)), (xi,), (jnp.ones_like(xi),))
+            assert jnp.allclose(grad_log, jnp.ones_like(xi), atol=1e-9)
+            assert jnp.allclose(jvp_log, jnp.ones_like(xi), atol=1e-9)
+
+        # Verify jit + vmap + PyTree compatibility.
+        batch_xi = jnp.asarray([tangent, [0.0, 0.0, 0.0]], dtype=jnp.float32)
+        T_batch = jax.jit(jax.vmap(se2.exp_map))(batch_xi)
+        assert T_batch.shape == (2, 3, 3)
+        assert jax.jit(lambda g, x: g.log_map(g.exp_map(x)))(se2, batch_xi).shape == (2, 3)
