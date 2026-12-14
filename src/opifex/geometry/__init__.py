@@ -12,7 +12,13 @@ This module provides full geometric tools including:
 # Import algebra structures
 # Import pytree utilities to register geometric objects
 from opifex.geometry import pytree_utils as _pytree_utils  # Register pytrees on import
-from opifex.geometry.algebra import principal_axis_rotations, SE3Group, SO3Group
+from opifex.geometry.algebra import (
+    principal_axis_rotations,
+    SE2Group,
+    SE3Group,
+    SO2Group,
+    SO3Group,
+)
 
 # Import CSG structures explicitly
 from opifex.geometry.csg import (
@@ -59,7 +65,9 @@ __all__ = [
     "PeriodicCell",
     "Polygon",
     "Rectangle",
+    "SE2Group",
     "SE3Group",
+    "SO2Group",
     "SO3Group",
     "Shape2D",
     "SimplicialComplex",

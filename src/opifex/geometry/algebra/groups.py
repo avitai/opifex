@@ -1,7 +1,8 @@
 """Group theory for Lie groups in geometry.
 
-This module implements common Lie groups used in geometric deep learning,
-including SO(3) and SE(3) for rotations and rigid transformations, along with
+This module implements common Lie groups used in geometric deep learning and
+robotics state estimation, including SO(2), SE(2), SO(3), and SE(3) for 2D/3D
+rotations and rigid transformations (Solà, Deray & Atchuthan 2018), along with
 proper principal-axis frame rotations for multi-start rigid alignment.
 """
 
@@ -462,8 +463,436 @@ class SE3Group:
         adj_rho = R_rho + jnp.cross(t, R_phi)
         return jnp.concatenate([adj_rho, R_phi], axis=-1)
 
+    def exp_map(self, tangent: jax.Array) -> jax.Array:
+        """Exponential map from se(3) to SE(3) via the exact left Jacobian.
+
+        Tangent vectors use ``[rho, phi]`` ordering (3D translation velocity
+        followed by 3D rotation vector), matching :meth:`adjoint_action`.
+        Uses 4-term Taylor expansions for ``||phi||^2 < 1e-4`` so first- and
+        second-order autodiff remain exact and finite at the identity.
+
+        Args:
+            tangent: Element(s) of se(3) with shape ``(..., 6)`` as ``[rho, phi]``.
+
+        Returns:
+            Homogeneous transformation matrix(es) of shape ``(..., 4, 4)``.
+        """
+        xi = jnp.asarray(tangent)
+        rho = xi[..., :3]
+        phi = xi[..., 3:]
+        theta_sq = jnp.sum(phi * phi, axis=-1)
+        small = theta_sq < 1e-4
+        theta_sq_safe = jnp.where(small, jnp.ones_like(theta_sq), theta_sq)
+        theta_safe = jnp.sqrt(theta_sq_safe)
+
+        a_taylor = 1.0 - theta_sq / 6.0 + (theta_sq * theta_sq) / 120.0 - (theta_sq**3) / 5040.0
+        b_taylor = 0.5 - theta_sq / 24.0 + (theta_sq * theta_sq) / 720.0 - (theta_sq**3) / 40320.0
+        c_taylor = (
+            1.0 / 6.0 - theta_sq / 120.0 + (theta_sq * theta_sq) / 5040.0 - (theta_sq**3) / 362880.0
+        )
+
+        a_exact = jnp.sin(theta_safe) / theta_safe
+        b_exact = (1.0 - jnp.cos(theta_safe)) / theta_sq_safe
+        c_exact = (theta_safe - jnp.sin(theta_safe)) / (theta_sq_safe * theta_safe)
+
+        a = jnp.where(small, a_taylor, a_exact)[..., None, None]
+        b = jnp.where(small, b_taylor, b_exact)[..., None, None]
+        c = jnp.where(small, c_taylor, c_exact)[..., None, None]
+
+        K = _skew_symmetric(phi)
+        K2 = K @ K
+        eye = jnp.broadcast_to(jnp.eye(3, dtype=xi.dtype), (*xi.shape[:-1], 3, 3))
+        R = eye + a * K + b * K2
+        V = eye + b * K + c * K2
+        t = jnp.einsum("...ij,...j->...i", V, rho)
+        return self.from_rotation_translation(R, t)
+
+    def log_map(self, T: jax.Array) -> jax.Array:
+        """Logarithmic map from SE(3) to se(3) via the exact inverse left Jacobian.
+
+        Returns ``[rho, phi]`` tangent coordinates matching :meth:`exp_map` and
+        :meth:`adjoint_action`, with smooth Taylor-series continuation near
+        ``phi = 0`` and nonsingular half-angle evaluation near ``||phi|| = pi``.
+
+        Args:
+            T: Homogeneous transformation matrix(es) of shape ``(..., 4, 4)``.
+
+        Returns:
+            Element(s) of se(3) with shape ``(..., 6)`` as ``[rho, phi]``.
+        """
+        R, t = self.to_rotation_translation(T)
+        phi = self.so3.log_map(R)
+        theta_sq = jnp.sum(phi * phi, axis=-1)
+        small = theta_sq < 1e-4
+        theta_sq_safe = jnp.where(small, jnp.ones_like(theta_sq), theta_sq)
+        theta_safe = jnp.sqrt(theta_sq_safe)
+        half_theta = 0.5 * theta_safe
+
+        d_taylor = 1.0 / 12.0 + theta_sq / 720.0 + (theta_sq * theta_sq) / 30240.0
+        d_exact = (1.0 - half_theta * jnp.cos(half_theta) / jnp.sin(half_theta)) / theta_sq_safe
+        d = jnp.where(small, d_taylor, d_exact)[..., None, None]
+
+        K = _skew_symmetric(phi)
+        eye = jnp.broadcast_to(jnp.eye(3, dtype=phi.dtype), (*phi.shape[:-1], 3, 3))
+        V_inv = eye - 0.5 * K + d * (K @ K)
+        rho = jnp.einsum("...ij,...j->...i", V_inv, t)
+        return jnp.concatenate([rho, phi], axis=-1)
+
+
+class SO2Group:
+    """Special Orthogonal Group SO(2) - 2D planar rotations.
+
+    Represents proper 2x2 rotation matrices with determinant +1.
+    """
+
+    def __init__(self) -> None:
+        """Initialize SO(2) group."""
+        self.dimension = 1  # Manifold dimension
+        self.matrix_size = 2  # 2x2 rotation matrices
+
+    def identity(self) -> jax.Array:
+        """Identity element of SO(2)."""
+        return jnp.eye(2)
+
+    def random_element(self, key: jax.Array) -> jax.Array:
+        """Generate a Haar-uniform random rotation matrix on SO(2).
+
+        Args:
+            key: JAX random key.
+
+        Returns:
+            Random 2x2 proper rotation matrix with ``det == +1``.
+        """
+        theta = jax.random.uniform(key, shape=(), minval=-jnp.pi, maxval=jnp.pi)
+        return self.from_angle(theta)
+
+    def from_angle(self, theta: jax.Array) -> jax.Array:
+        """Construct SO(2) rotation matrix(es) from angle(s) in radians.
+
+        Args:
+            theta: Rotation angle(s) of shape ``(...)``.
+
+        Returns:
+            Rotation matrix(es) of shape ``(..., 2, 2)``.
+        """
+        angle = jnp.asarray(theta)
+        c = jnp.cos(angle)
+        s = jnp.sin(angle)
+        row0 = jnp.stack([c, -s], axis=-1)
+        row1 = jnp.stack([s, c], axis=-1)
+        return jnp.stack([row0, row1], axis=-2)
+
+    def to_angle(self, R: jax.Array) -> jax.Array:
+        """Extract rotation angle(s) in ``[-pi, pi]`` from SO(2) matrix(es).
+
+        Args:
+            R: Rotation matrix(es) of shape ``(..., 2, 2)``.
+
+        Returns:
+            Rotation angle(s) in radians of shape ``(...)``.
+        """
+        R_arr = jnp.asarray(R)
+        return safe_atan2(R_arr[..., 1, 0], R_arr[..., 0, 0])
+
+    def compose(self, g1: jax.Array, g2: jax.Array) -> jax.Array:
+        """Group composition (matrix multiplication).
+
+        Args:
+            g1: First rotation matrix ``(..., 2, 2)``.
+            g2: Second rotation matrix ``(..., 2, 2)``.
+
+        Returns:
+            Composed rotation ``g1 @ g2``.
+        """
+        return g1 @ g2
+
+    def inverse(self, g: jax.Array) -> jax.Array:
+        """Group inverse (transpose for orthogonal matrices).
+
+        Args:
+            g: Rotation matrix ``(..., 2, 2)``.
+
+        Returns:
+            Inverse rotation (matrix transpose over the last two axes).
+        """
+        return jnp.swapaxes(g, -2, -1)
+
+    def act_on_vector(self, g: jax.Array, v: jax.Array) -> jax.Array:
+        """Group action on 2D vectors.
+
+        Args:
+            g: Rotation matrix ``(2, 2)`` or ``(..., 2, 2)``.
+            v: 2D vector(s) ``(2,)`` or ``(..., 2)``.
+
+        Returns:
+            Rotated vector(s) ``g @ v``.
+        """
+        g_arr = jnp.asarray(g)
+        v_arr = jnp.asarray(v)
+        if g_arr.ndim == 2:
+            return jnp.einsum("ij,...j->...i", g_arr, v_arr)
+        if v_arr.ndim == g_arr.ndim - 1:
+            return jnp.einsum("...ij,...j->...i", g_arr, v_arr)
+        return jnp.einsum("...ij,...nj->...ni", g_arr, v_arr)
+
+    def exp_map(self, tangent: jax.Array) -> jax.Array:
+        """Exponential map from so(2) to SO(2).
+
+        Args:
+            tangent: Element(s) of so(2) with shape ``(..., 1)`` or ``(...)``.
+
+        Returns:
+            Rotation matrix(es) with shape ``(..., 2, 2)``.
+        """
+        xi = jnp.asarray(tangent)
+        theta = xi[..., 0] if xi.ndim > 0 and xi.shape[-1] == 1 else xi
+        return self.from_angle(theta)
+
+    def log_map(self, R: jax.Array) -> jax.Array:
+        """Logarithmic map from SO(2) to so(2).
+
+        Args:
+            R: Rotation matrix(es) of shape ``(..., 2, 2)``.
+
+        Returns:
+            Element(s) of so(2) of shape ``(..., 1)``.
+        """
+        return self.to_angle(R)[..., None]
+
+
+class SE2Group:
+    """Special Euclidean Group SE(2) - 2D planar rotations and translations.
+
+    Represents planar rigid body transformations as 3x3 homogeneous matrices
+    with se(2) tangent ordering ``[vx, vy, theta]`` matching :class:`SE3Group`.
+    """
+
+    def __init__(self) -> None:
+        """Initialize SE(2) group."""
+        self.so2 = SO2Group()
+        self.dimension = 3  # 2 for translation + 1 for rotation
+        self.matrix_size = 3  # 3x3 homogeneous matrices
+
+    def identity(self) -> jax.Array:
+        """Identity element of SE(2)."""
+        return jnp.eye(3)
+
+    def from_rotation_translation(self, R: jax.Array, t: jax.Array) -> jax.Array:
+        """Construct SE(2) element(s) from rotation(s) and translation(s).
+
+        Args:
+            R: Rotation matrix(es) of shape ``(..., 2, 2)``.
+            t: Translation vector(s) of shape ``(..., 2)``.
+
+        Returns:
+            Homogeneous transformation matrix(es) of shape ``(..., 3, 3)``.
+        """
+        R_arr = jnp.asarray(R)
+        t_arr = jnp.asarray(t, dtype=R_arr.dtype)
+        batch_shape = R_arr.shape[:-2]
+        transform = jnp.zeros((*batch_shape, 3, 3), dtype=R_arr.dtype)
+        transform = transform.at[..., :2, :2].set(R_arr)
+        transform = transform.at[..., :2, 2].set(t_arr)
+        return transform.at[..., 2, 2].set(1.0)
+
+    def from_angle_translation(self, theta: jax.Array, t: jax.Array) -> jax.Array:
+        """Construct SE(2) element(s) from planar angle(s) and translation(s).
+
+        Args:
+            theta: Heading angle(s) in radians ``(...)``.
+            t: Translation vector(s) ``(..., 2)``.
+
+        Returns:
+            Homogeneous transformation matrix(es) of shape ``(..., 3, 3)``.
+        """
+        return self.from_rotation_translation(self.so2.from_angle(theta), t)
+
+    def to_rotation_translation(self, T: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Extract rotation(s) and translation(s) from SE(2) element(s).
+
+        Args:
+            T: Transformation matrix(es) of shape ``(..., 3, 3)``.
+
+        Returns:
+            Tuple of ``(R, t)`` with shapes ``(..., 2, 2)`` and ``(..., 2)``.
+        """
+        T_arr = jnp.asarray(T)
+        return T_arr[..., :2, :2], T_arr[..., :2, 2]
+
+    def to_angle_translation(self, T: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Extract heading angle(s) and translation(s) from SE(2) element(s).
+
+        Args:
+            T: Transformation matrix(es) of shape ``(..., 3, 3)``.
+
+        Returns:
+            Tuple of ``(theta, t)`` with shapes ``(...)`` and ``(..., 2)``.
+        """
+        R, t = self.to_rotation_translation(T)
+        return self.so2.to_angle(R), t
+
+    def compose(self, g1: jax.Array, g2: jax.Array) -> jax.Array:
+        """Group composition for SE(2).
+
+        Args:
+            g1: First transformation matrix ``(..., 3, 3)``.
+            g2: Second transformation matrix ``(..., 3, 3)``.
+
+        Returns:
+            Composed transformation ``g1 @ g2``.
+        """
+        return g1 @ g2
+
+    def inverse(self, g: jax.Array) -> jax.Array:
+        """Group inverse for SE(2).
+
+        Args:
+            g: Transformation matrix ``(..., 3, 3)``.
+
+        Returns:
+            Inverse transformation ``(..., 3, 3)``.
+        """
+        R, t = self.to_rotation_translation(g)
+        R_inv = jnp.swapaxes(R, -2, -1)
+        t_inv = -jnp.einsum("...ij,...j->...i", R_inv, t)
+        return self.from_rotation_translation(R_inv, t_inv)
+
+    def act_on_point(self, g: jax.Array, p: jax.Array) -> jax.Array:
+        """Apply planar rigid transformation ``g`` to single or batched 2D points.
+
+        Args:
+            g: SE(2) transformation matrix(es) ``(..., 3, 3)``.
+            p: 2D point(s) ``(..., 2)``.
+
+        Returns:
+            Transformed point(s) with the same shape as ``p``.
+        """
+        R, t = self.to_rotation_translation(g)
+        p_arr = jnp.asarray(p)
+        if R.ndim == 2:
+            return jnp.einsum("ij,...j->...i", R, p_arr) + t
+        if p_arr.ndim == R.ndim - 1:
+            return jnp.einsum("...ij,...j->...i", R, p_arr) + t
+        return jnp.einsum("...ij,...nj->...ni", R, p_arr) + t[..., None, :]
+
+    def act_on_vector(self, g: jax.Array, v: jax.Array) -> jax.Array:
+        """Apply only the rotational part of ``g`` to 2D vector(s) (no translation).
+
+        Args:
+            g: SE(2) transformation matrix(es) ``(..., 3, 3)``.
+            v: 2D vector(s) ``(..., 2)``.
+
+        Returns:
+            Rotated vector(s) with the same shape as ``v``.
+        """
+        R, _ = self.to_rotation_translation(g)
+        return self.so2.act_on_vector(R, v)
+
+    def adjoint_action(self, g: jax.Array, xi: jax.Array) -> jax.Array:
+        """Adjoint action of SE(2) on its Lie algebra se(2).
+
+        Satisfies ``T @ hat(xi) @ T^{-1} = hat(Ad_T xi)`` for ``xi = [vx, vy, theta]``.
+
+        Args:
+            g: SE(2) group element ``(..., 3, 3)``.
+            xi: se(2) algebra element ``(..., 3)`` ordered as ``[vx, vy, theta]``.
+
+        Returns:
+            Transformed algebra element of shape ``(..., 3)``.
+        """
+        R, t = self.to_rotation_translation(g)
+        rho = xi[..., :2]
+        omega = xi[..., 2:3]
+        R_rho = jnp.einsum("...ij,...j->...i", R, rho)
+        t_perp = jnp.stack([t[..., 1], -t[..., 0]], axis=-1)
+        adj_rho = R_rho + t_perp * omega
+        return jnp.concatenate([adj_rho, omega], axis=-1)
+
+    def exp_map(self, tangent: jax.Array) -> jax.Array:
+        """Exponential map from se(2) to SE(2) via the closed-form left Jacobian.
+
+        Uses 4-term Taylor expansions for ``theta^2 < 1e-4`` so first- and
+        second-order autodiff remain exact and finite at ``theta = 0``.
+
+        Args:
+            tangent: Element(s) of se(2) with shape ``(..., 3)`` as ``[vx, vy, theta]``.
+
+        Returns:
+            Homogeneous transformation matrix(es) of shape ``(..., 3, 3)``.
+        """
+        xi = jnp.asarray(tangent)
+        vx = xi[..., 0]
+        vy = xi[..., 1]
+        theta = xi[..., 2]
+        theta_sq = theta * theta
+        small = theta_sq < 1e-4
+        theta_safe = jnp.where(small, jnp.ones_like(theta), theta)
+
+        a_taylor = 1.0 - theta_sq / 6.0 + (theta_sq * theta_sq) / 120.0 - (theta_sq**3) / 5040.0
+        b_taylor = theta * (
+            0.5 - theta_sq / 24.0 + (theta_sq * theta_sq) / 720.0 - (theta_sq**3) / 40320.0
+        )
+        a = jnp.where(small, a_taylor, jnp.sin(theta_safe) / theta_safe)
+        b = jnp.where(small, b_taylor, (1.0 - jnp.cos(theta_safe)) / theta_safe)
+
+        tx = a * vx - b * vy
+        ty = b * vx + a * vy
+        t = jnp.stack([tx, ty], axis=-1)
+        return self.from_angle_translation(theta, t)
+
+    def log_map(self, T: jax.Array) -> jax.Array:
+        """Logarithmic map from SE(2) to se(2) via the inverse left Jacobian.
+
+        Uses a smooth Taylor expansion near ``theta = 0`` and nonsingular
+        half-angle ``(theta/2) * cos(theta/2) / sin(theta/2)`` away from zero
+        (exact up to ``|theta| = pi``).
+
+        Args:
+            T: Homogeneous transformation matrix(es) of shape ``(..., 3, 3)``.
+
+        Returns:
+            Element(s) of se(2) with shape ``(..., 3)`` as ``[vx, vy, theta]``.
+        """
+        theta, t = self.to_angle_translation(T)
+        theta_sq = theta * theta
+        small = theta_sq < 1e-4
+        half_theta = 0.5 * theta
+        sin_half_safe = jnp.where(small, jnp.ones_like(theta), jnp.sin(half_theta))
+
+        alpha_taylor = (
+            1.0 - theta_sq / 12.0 - (theta_sq * theta_sq) / 720.0 - (theta_sq**3) / 30240.0
+        )
+        alpha_exact = half_theta * jnp.cos(half_theta) / sin_half_safe
+        alpha = jnp.where(small, alpha_taylor, alpha_exact)
+
+        tx = t[..., 0]
+        ty = t[..., 1]
+        vx = alpha * tx + half_theta * ty
+        vy = -half_theta * tx + alpha * ty
+        return jnp.stack([vx, vy, theta], axis=-1)
+
 
 # JAX pytree registration
+def _so2_tree_flatten(_group: SO2Group) -> tuple[tuple[()], None]:
+    """Flatten an SO(2) group into empty pytree leaves (stateless)."""
+    return (), None
+
+
+def _so2_tree_unflatten(_aux_data: None, _children: tuple[()]) -> SO2Group:
+    """Reconstruct an SO(2) group from its empty pytree representation."""
+    return SO2Group()
+
+
+def _se2_tree_flatten(_group: SE2Group) -> tuple[tuple[()], None]:
+    """Flatten an SE(2) group into empty pytree leaves (stateless)."""
+    return (), None
+
+
+def _se2_tree_unflatten(_aux_data: None, _children: tuple[()]) -> SE2Group:
+    """Reconstruct an SE(2) group from its empty pytree representation."""
+    return SE2Group()
+
+
 def _so3_tree_flatten(_group):
     """Flatten an SO(3) group into empty pytree leaves (stateless)."""
     return (), None
@@ -485,5 +914,7 @@ def _se3_tree_unflatten(_aux_data, _children):
 
 
 # Register groups as JAX pytrees
+jax.tree_util.register_pytree_node(SO2Group, _so2_tree_flatten, _so2_tree_unflatten)
+jax.tree_util.register_pytree_node(SE2Group, _se2_tree_flatten, _se2_tree_unflatten)
 jax.tree_util.register_pytree_node(SO3Group, _so3_tree_flatten, _so3_tree_unflatten)
 jax.tree_util.register_pytree_node(SE3Group, _se3_tree_flatten, _se3_tree_unflatten)
