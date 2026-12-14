@@ -96,7 +96,7 @@ Opifex provides extensive support for modern scientific machine learning paradig
 
 ### MLOps Integration
 
-- **Multi-Backend Experiment Tracking**: MLflow, Weights & Biases, Neptune, and custom Opifex backend
+- **Experiment Tracking**: MLflow experiment tracking via `substrax.tracking` (`MLFlowLogger`) with pluggable `RunLogger` backends
 - **Physics-Informed Metadata**: Domain-specific tracking for scientific computing applications
   - **Neural Operator Metrics**: Spectral accuracy, physics compliance, and conservation error tracking
   - **L2O Metrics**: Meta-learning performance, adaptation loss, and generalization metrics

@@ -6,7 +6,7 @@
 
 *From Latin "opifex" - worker, skilled maker*
 
-[Documentation](https://opifex.readthedocs.io/en/latest/) • [Getting Started](docs/getting-started/installation.md) • [Examples](examples/) • [Contributing](docs/development/contributing.md)
+[Documentation](https://opifex.readthedocs.io/en/latest/) • [Getting Started](https://github.com/avitai/opifex/blob/main/docs/getting-started/installation.md) • [Examples](https://github.com/avitai/opifex/tree/main/examples) • [Contributing](https://github.com/avitai/opifex/blob/main/docs/development/contributing.md)
 
 </div>
 
@@ -31,7 +31,7 @@
 
 <!-- Project Info Badges -->
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.12 | 3.13](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)](https://www.python.org/downloads/)
 [![JAX](https://img.shields.io/badge/JAX-native-orange.svg)](https://jax.readthedocs.io/)
 [![FLAX NNX](https://img.shields.io/badge/FLAX-NNX-green.svg)](https://flax.readthedocs.io/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
@@ -44,8 +44,8 @@
 > | Area | Status | Impact |
 > |------|--------|--------|
 > | **API** | 🔄 Unstable | Breaking changes are expected. Public interfaces may change without deprecation warnings. Pin to a specific release or commit if stability is required. |
-> | **Tests** | 🔄 In Flux | Test suite is being expanded. Some tests may fail or be skipped. Coverage metrics are improving but not yet full. |
-> | **Documentation** | 🔄 Evolving | Docs may not reflect current implementation. Code examples might be outdated. Refer to source code and tests for accurate usage. |
+> | **Tests** | Blocking CI | Blocking CI runs unit, integration, and contract test suites across Python 3.12 and 3.13 with an 80% coverage floor. |
+> | **Documentation** | Maintained | Operator catalogue (`scripts/derive_status.py --check`), probabilistic doc imports, and 59 runnable example scripts and notebooks are verified against the codebase while broader guides continue to expand. |
 >
 > Pin a version if you need stability, and do not put it in production yet. For research and
 > experimentation it is ready to use today, with the understanding that APIs will evolve.
@@ -68,37 +68,39 @@ A **JAX-native platform** for scientific machine learning, built for unified exc
 ## ✨ Key Features
 
 - **Neural Operators**: FNO, DeepONet, PINO, TFNO, UFNO, SFNO, LocalFNO, AM-FNO, MS-FNO, UNO, FourierDeepONet, AdaptiveDeepONet, MultiPhysicsDeepONet, GINO, MGNO, UQNO, LNO, WNO, GNO, OperatorNet (20 registered architectures; `opifex.neural.operators.OPERATOR_REGISTRY`)
-  - **Spectral, Multi-Scale & Clifford Families**: Resolution-invariant Fourier (`FNO`, `TFNO`, `UFNO`, `UNO`, `MS-FNO`, `AM-FNO`, `LocalFNO`), spherical (`SFNO`), wavelet (`WNO`), latent attention (`LNO`), and multivector Clifford (`CliffordFNO`) operators
+  - **Spectral, Multi-Scale & Clifford Families**: Resolution-invariant Fourier (`FNO`, `TFNO`, `UFNO`, `UNO`, `MS-FNO`, `AM-FNO`, `LocalFNO`), spherical (`SFNO` with multi-grid `"legendre-gauss"`, `"equiangular"`, `"clenshaw-curtis"`, and `"driscoll-healy"` quadrature via `quadrature_nodes_and_weights`), wavelet (`WNO`), latent attention (`LNO`), and multivector Clifford (`CliffordFNO`) operators
   - **Branch-Trunk, Geometry & Physics-Informed Families**: `DeepONet` variants (`FourierDeepONet`, `AdaptiveDeepONet`, `MultiPhysicsDeepONet`), irregular-mesh graph and geometry-informed operators (`GNO`, `GINO`, `MGNO`), physics-informed `PINO`, and uncertainty-aware `UQNO`
-- **Physics-Informed Neural Networks & KANs**: Standard PINNs, variational/fractional/spacetime/GP variants (`VPINN`, `fPINN`, `GST-PINN`, `GP-PINN`, multi-scale PINNs), domain decomposition (`FBPINN`, `XPINN`, `CPINN`), and physics-informed Kolmogorov-Arnold networks (`PIKAN`)
-- **Differentiable PDE, Stiff ODE & Nonlinear Solvers**: Typed `Problem` / `Method` / `Solution` protocol (`opifex.core.solver`) spanning staggered-grid Navier-Stokes, lid-driven cavity, Burgers, Darcy, shallow-water, and spectral `ETDRK4` PDE solvers, pure-JAX stiff Rosenbrock/ESDIRK ODE integrators (`Rodas4`, `Ros34PW2`, `Kvaerno3`), `LevenbergMarquardt` nonlinear least squares with implicit differentiation, `UDE`, and `additive_hybrid` classical-neural solvers
+- **Physics-Informed Neural Networks & KANs**: Standard PINNs, variational/fractional/spacetime/GP variants (`VPINN`, `fPINN`, `GST-PINN`, `GP-PINN`, multi-scale PINNs), domain decomposition (`FBPINN`, `XPINN`, `CPINN`), cell-centered Cartesian continuity and conservation residuals (`continuity_residual_loss`, `conservation_residual_loss`, `spatial_divergence`), and physics-informed Kolmogorov-Arnold networks (`PIKAN`)
+- **Differentiable PDE, Stiff ODE & Nonlinear Solvers**: Typed `Problem` / `Method` / `Solution` protocol (`opifex.core.solver`) spanning staggered-grid Navier-Stokes, lid-driven cavity, Burgers, Darcy, shallow-water, and spectral `ETDRK4` PDE solvers, pure-JAX stiff Rosenbrock/ESDIRK ODE integrators (`Rodas4`, `Ros34PW2`, `Kvaerno3`), `LevenbergMarquardt` nonlinear least squares (`NonlinearLeastSquaresProblem`) with optional Coleman-Li box constraints (`lower_bounds`/`upper_bounds`) and projected-gradient implicit differentiation, `UDE`, and `additive_hybrid` classical-neural solvers
 - **Atomistic Potentials**: E(3)-equivariant `SchNet`, `PaiNN`, and `NequIP` backbones (with MACE-style higher body-order symmetric contraction), energy/forces/stress heads, and an ASE calculator
 - **Quantum Chemistry**: Differentiable Kohn-Sham DFT (`SCFSolver` with Anderson/DIIS mixing and implicit fixed-point differentiation), neural exchange-correlation functionals, variational Monte Carlo, and equivariant Fock/Hamiltonian prediction (`QH9`)
 - **Equivariant Algebra, Geometry & Fields**: Native E(3) irreps, Clebsch-Gordan, Wigner-D, and spherical harmonics; spherical and Poincaré hyperbolic manifolds, constructive solid geometry (`CSG`), point-cloud radius graphs, and staggered-grid MAC differential operators with exact DFT/DCT-II pressure projection
-- **Uncertainty Quantification & Probabilistic Numerics**: Split, grouped, time-series, risk-controlling, and right-censored IPCW/doubly-robust conformal prediction (`CensoredSplitConformalRegressor`); censored Gaussian/Tobit likelihoods and correlated contrasts; Gaussian processes, state-space & computation-aware Kalman filters (`cakf_filter`), Bayesian quadrature, data assimilation, simulation-based inference (NPE/NLE/NRE), PAC-Bayes, Sobol/Morris sensitivity, FORM/SORM reliability, BlackJAX MCMC, and UQ adapters (`opifex.capabilities.UQ_CAPABILITIES`)
+- **Uncertainty Quantification & Probabilistic Numerics**: Split, grouped, time-series, risk-controlling, and right-censored IPCW/doubly-robust conformal prediction (`CensoredSplitConformalRegressor`); censored Gaussian/Tobit likelihoods and correlated contrasts; Gaussian processes, state-space & computation-aware Kalman filters (`cakf_filter`), pure-JAX ensemble and unscented data assimilation (`enkf_update`, `etkf_update`, `ukf_predict`, `ukf_update`), Bayesian quadrature, simulation-based inference (NPE/NLE/NRE), PAC-Bayes, Sobol/Morris sensitivity, FORM/SORM reliability, BlackJAX MCMC, and UQ adapters (`opifex.capabilities.UQ_CAPABILITIES`)
 - **Active Learning, Bayesian Optimization & Multi-Fidelity**: Traced joint mutual-information batch acquisition (`batch_bald`), constrained multi-objective `qEHVI`, Thompson sampling, REMBO, trust-region & asynchronous BO, experimental design, and linear/`NARGP`/`MUMBO` multi-fidelity surrogates
 - **Equation Discovery**: Sparse Identification of Nonlinear Dynamics (`SINDy`, `EnsembleSINDy`, `WeakSINDy`, `BayesianSINDy`) and symbolic regression
-- **Training, Meta-Optimization & Control**: NNX-native `Trainer` with `GradNorm` physics/boundary loss balancing, NTK spectral diagnostics, adaptive residual sampling (`RAR-D`), learn-to-optimize (`L2O`) & meta-learning (`MAML`/`Reptile`), second-order hybrid optimizers, and model predictive control (`MPC`)
-- **Scientific Data, Benchmarking & MLOps**: `datarax` `Source`/`Pipeline` loaders (`PDEBench`, `VTK` unstructured meshes, `QH9`, spectral PDE generators), `calibrax`-backed operator benchmarking & roofline profiling (`opifex-benchmark` CLI), MLflow/W&B/Neptune experiment tracking, and 59 runnable example scripts and notebooks
+- **Training, Meta-Optimization & Control**: NNX-native `Trainer` with `GradNorm` physics/boundary loss balancing, NTK spectral diagnostics, adaptive residual sampling (`RAR-D`), learn-to-optimize (`L2O`) & meta-learning (`MAML`/`Reptile`), second-order hybrid optimizers, and differentiable model predictive control (`MPC`, PyTree-state `solve_pytree_mpc` / `PyTreeMPCConfig`)
+- **Scientific Data, Benchmarking & MLOps**: `datarax` `Source`/`Pipeline` loaders (`PDEBench`, `VTK` unstructured meshes, `QH9`, spectral PDE generators), `calibrax`-backed operator benchmarking & roofline profiling (`opifex-benchmark` CLI), MLflow experiment tracking (via `substrax.tracking`), and 59 runnable example scripts and notebooks
 
-For detailed feature documentation, see [Features](docs/features.md).
+For detailed feature documentation, see [Features](https://github.com/avitai/opifex/blob/main/docs/features.md).
 
 ## 🚀 Quick Start
 
 ### Prerequisites
 
-- Python 3.12+
+- Python 3.12 or 3.13
 - CUDA-compatible GPU (optional but recommended)
 
 ### Installation
 
-opifex is on PyPI:
+opifex is on PyPI and builds on the Avitai sibling stack (`substrax`, `calibrax`, `datarax`, and `avitai-artifex`):
 
 ```bash
 uv add opifex            # or: pip install opifex
 uv add "opifex[cuda12]"  # Linux NVIDIA GPU wheels (CUDA 12)
-uv add "opifex[mlflow]"  # with the MLflow experiment backend
+uv add "opifex[mlflow]"  # MLflow experiment tracking via substrax[mlflow]
 ```
+
+Optional extras cover specialized subsystems: `cuda12` (Linux NVIDIA GPU), `metal` (Apple Silicon), `mlflow` (MLflow tracking), `scientific-data` (PDEBench HDF5, VTK meshes, Grain), `neural-dft` (ASE/PySCF), `quantum-chemistry` (QCEngine/Basis Set Exchange), `probabilistic` (Distrax/TFP variational backends), `platform` (FastAPI/SQLAlchemy serving & registry), `profiling` (TensorBoard JAX profiler), and `pdebench` (PyTorch reference comparison). Benchmark reference tooling (`exponax`) is provided in the `benchmark` dependency group (`uv sync --group benchmark`).
 
 To work on opifex itself, clone the repository and use the managed environment:
 
@@ -117,7 +119,7 @@ source ./activate.sh
 uv run pytest
 ```
 
-For detailed installation instructions, see [Installation Guide](docs/getting-started/installation.md).
+For detailed installation instructions, see [Installation Guide](https://github.com/avitai/opifex/blob/main/docs/getting-started/installation.md).
 
 ## 📚 Basic Usage
 
@@ -228,7 +230,7 @@ interval = calibrator.with_state(state).predict(predictions=jnp.sin(2.0 * jnp.pi
 print(f"90% interval shape: {interval.lower.shape} -> {interval.upper.shape}")  # (3,) -> (3,)
 ```
 
-For full examples and tutorials, see the [Examples](examples/) directory and [Documentation](docs/).
+For full examples and tutorials, see the [Examples](https://github.com/avitai/opifex/tree/main/examples) directory and [Documentation](https://github.com/avitai/opifex/tree/main/docs).
 
 ## 🔧 Development
 
@@ -240,25 +242,25 @@ uv run pytest
 uv run pre-commit run --all-files
 ```
 
-For detailed development guidelines, see [Development Guide](docs/development/).
+For detailed development guidelines, see [Development Guide](https://github.com/avitai/opifex/tree/main/docs/development).
 
 ## 📖 Documentation
 
-- **[Getting Started](docs/getting-started/)**: Installation and basic usage
-- **[Features](docs/features.md)**: Complete feature overview
-- **[Architecture](docs/architecture.md)**: Framework design and structure
-- **[API Reference](docs/api/)**: Complete API documentation
-- **[Examples](examples/)**: Working examples and tutorials
-- **[Development](docs/development/)**: Contributing and development setup
+- **[Getting Started](https://github.com/avitai/opifex/tree/main/docs/getting-started)**: Installation and basic usage
+- **[Features](https://github.com/avitai/opifex/blob/main/docs/features.md)**: Complete feature overview
+- **[Architecture](https://github.com/avitai/opifex/blob/main/docs/architecture.md)**: Framework design and structure
+- **[API Reference](https://github.com/avitai/opifex/tree/main/docs/api)**: Complete API documentation
+- **[Examples](https://github.com/avitai/opifex/tree/main/examples)**: Working examples and tutorials
+- **[Development](https://github.com/avitai/opifex/tree/main/docs/development)**: Contributing and development setup
 
 ## 🤝 Contributing
 
-We welcome contributions! Please see our [Contributing Guide](docs/development/contributing.md) for details.
+We welcome contributions! Please see our [Contributing Guide](https://github.com/avitai/opifex/blob/main/docs/development/contributing.md) for details.
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](https://github.com/avitai/opifex/blob/main/LICENSE) file for details.
 
 ---
 
-**Ready to get started?** Check out our [Quick Start Guide](docs/getting-started/quickstart.md) or explore the [Examples](examples/) directory!
+**Ready to get started?** Check out our [Quick Start Guide](https://github.com/avitai/opifex/blob/main/docs/getting-started/quickstart.md) or explore the [Examples](https://github.com/avitai/opifex/tree/main/examples) directory!
