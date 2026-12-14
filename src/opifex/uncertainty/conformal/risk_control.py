@@ -1,20 +1,27 @@
-"""Distribution-free risk control: RCPS / Learn-then-Test.
+"""Distribution-free risk control: RCPS, Conformal Risk Control, and Learn-then-Test.
 
 References (canonical formulations):
 * Bates, Angelopoulos, Lei, Malik, Jordan 2021 — "Distribution-Free,
   Risk-Controlling Prediction Sets" (RCPS, arXiv:2101.02703). For a
-  monotonically non-increasing loss in a threshold ``λ``, the largest
-  ``λ`` whose Hoeffding upper confidence bound on empirical loss is at
-  most ``α`` controls the population risk at level ``α`` with confidence
-  ``1 - δ``.
+  monotonically non-increasing loss in a threshold ``λ``, the smallest
+  ``λ`` such that every ``λ' >= λ`` has Hoeffding upper confidence bound
+  at most ``α`` controls the population risk at level ``α`` with
+  probability ``1 - δ``.
 * Angelopoulos et al. 2022 — "Learn then Test" (LTT, arXiv:2110.01052).
   The general framework: RCPS is the monotonic special case.
+* Angelopoulos, Bates, Fisch, Lei, Schuster 2024 — "Conformal Risk
+  Control" (CRC, ICLR 2024, arXiv:2208.02814). Replaces the Hoeffding
+  concentration slack with the exact finite-sample expectation bound
+  ``(sum(L_i(λ)) + B) / (n + 1) <= α`` for bounded losses in ``[0, B]``.
 
-The risk-controller threshold-selection kernel is a pure jax.Array →
-jax.Array transformation; the package-level helper
-:func:`select_threshold_rcps` wraps it with `RiskControlConfig`-aware
-metadata recording and returns a Pattern-B `RiskControllerState`
-pytree.
+The threshold-selection kernels (:func:`rcps_threshold_kernel` and
+:func:`crc_threshold_kernel`) are pure ``jax.Array`` → scalar JAX
+transformations; :func:`select_threshold_rcps` and
+:func:`select_threshold_crc` wrap them with :class:`RiskControlConfig`
+metadata recording and return a Pattern-B :class:`RiskControllerState`
+pytree. When no threshold satisfies the bound (or inputs contain
+non-finite values), all kernels fail closed by returning ``NaN`` and
+``feasible=False``.
 
 For confidence-interval reporting on calibration statistics,
 :func:`bootstrap_threshold_ci` is the percentile bootstrap interval of the mean from
@@ -24,6 +31,7 @@ For confidence-interval reporting on calibration statistics,
 from __future__ import annotations
 
 import dataclasses as dc
+import math
 
 import jax
 import jax.numpy as jnp
@@ -54,7 +62,7 @@ class RiskControlConfig:
             ``1 - delta``.
         loss_name: Human-readable identifier for the loss being controlled.
         monotonic: ``True`` when the loss is known to be monotonically
-            non-increasing in the threshold; required for the RCPS
+            non-increasing in the threshold; required for the RCPS/CRC
             finite-sample coverage guarantee.
 
     """
@@ -81,17 +89,18 @@ class RiskControlConfig:
 
 @struct.dataclass(slots=True, kw_only=True)
 class RiskControllerState:
-    """Fitted RCPS / LTT controller state."""
+    """Fitted RCPS / CRC / LTT controller state."""
 
     threshold: jax.Array
     empirical_loss_at_threshold: jax.Array
     upper_confidence_bound: jax.Array
     config: RiskControlConfig = struct.field(pytree_node=False)
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
+    feasible: jax.Array = struct.field(default_factory=lambda: jnp.asarray(True))
 
 
 # ---------------------------------------------------------------------------
-# Hoeffding upper confidence bound
+# Hoeffding upper confidence bound and shared tail-safe selector
 # ---------------------------------------------------------------------------
 
 
@@ -105,8 +114,34 @@ def hoeffding_upper_bound(*, empirical_mean: jax.Array, n: int, delta: float) ->
     return empirical_mean + jnp.sqrt(jnp.log(1.0 / delta) / (2.0 * n))
 
 
+def _select_tail_safe_index(
+    *,
+    thresholds: jax.Array,
+    losses: jax.Array,
+    risk_bounds: jax.Array,
+    alpha: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(chosen_idx, feasible)`` for the smallest suffix-safe threshold.
+
+    Implements ``inf{lambda_k : risk_bounds[j] <= alpha for all j >= k}``
+    (Bates et al. 2021, Eq. 5; Angelopoulos et al. 2024, Theorem 1) while
+    failing closed (``feasible=False``) when inputs are empty or non-finite.
+    """
+    all_finite = (
+        jnp.all(jnp.isfinite(losses))
+        & jnp.all(jnp.isfinite(thresholds))
+        & jnp.all(jnp.isfinite(risk_bounds))
+    )
+    non_empty = jnp.asarray((losses.shape[0] > 0) and (thresholds.shape[0] > 0))
+    safe = (risk_bounds <= alpha) & all_finite & non_empty
+    tail_safe = jnp.cumprod(safe[::-1].astype(jnp.int32))[::-1].astype(bool)
+    feasible = jnp.any(tail_safe)
+    chosen_idx = jnp.argmax(tail_safe.astype(jnp.int32))
+    return chosen_idx, feasible
+
+
 # ---------------------------------------------------------------------------
-# RCPS threshold-selection kernel
+# RCPS threshold-selection kernel and wrapper
 # ---------------------------------------------------------------------------
 
 
@@ -117,9 +152,13 @@ def rcps_threshold_kernel(
     alpha: float,
     delta: float,
 ) -> jax.Array:
-    """Largest threshold whose Hoeffding UCB on per-threshold mean loss is ``<= alpha``.
+    """Smallest suffix-safe threshold whose Hoeffding UCB on mean loss is ``<= alpha``.
 
-    Pure jax.Array → scalar kernel; jit / vmap compatible.
+    Pure ``jax.Array`` → scalar kernel; ``jit`` / ``vmap`` compatible.
+    For monotonically non-increasing losses ``L(lambda)``, returns the
+    smallest threshold ``lambda_k`` such that ``UCB(lambda_j) <= alpha`` for
+    every ``j >= k`` (Bates et al. 2021, Eq. 5). Fails closed by returning
+    ``NaN`` if no threshold satisfies the bound or inputs are non-finite.
 
     Args:
         thresholds: 1-D array of candidate thresholds, sorted ascending.
@@ -130,26 +169,20 @@ def rcps_threshold_kernel(
         delta: Confidence-bound failure rate in ``(0, 1)``.
 
     Returns:
-        Scalar threshold value — the largest threshold whose UCB ≤ alpha.
-        If no threshold is safe, returns ``thresholds[0]`` (conservative
-        fallback) — the metadata-aware wrapper :func:`select_threshold_rcps`
-        records this case.
+        Scalar threshold value, or ``NaN`` when no threshold is feasible.
 
     """
     n_samples = losses.shape[0]
-    empirical = jnp.mean(losses, axis=0)  # (n_thresholds,)
+    empirical = jnp.mean(losses, axis=0)
     ucb = hoeffding_upper_bound(empirical_mean=empirical, n=n_samples, delta=delta)
-    safe = ucb <= alpha
-    # If any threshold is safe, return the largest; else return the smallest.
-    any_safe = jnp.any(safe)
-    # Largest safe index: last True in the mask.
-    largest_safe_idx = jnp.where(
-        any_safe,
-        jnp.argmax(safe[::-1].astype(jnp.int32)),
-        0,
+    chosen_idx, feasible = _select_tail_safe_index(
+        thresholds=thresholds,
+        losses=losses,
+        risk_bounds=ucb,
+        alpha=alpha,
     )
-    chosen_idx = jnp.where(any_safe, thresholds.shape[0] - 1 - largest_safe_idx, 0)
-    return thresholds[chosen_idx]
+    nan_scalar = jnp.asarray(jnp.nan, dtype=thresholds.dtype)
+    return jnp.where(feasible, thresholds[chosen_idx], nan_scalar)
 
 
 def select_threshold_rcps(
@@ -166,34 +199,32 @@ def select_threshold_rcps(
         config: Risk-control configuration (alpha, delta, loss_name, monotonic).
 
     Returns:
-        :class:`RiskControllerState` carrying the chosen threshold, the
-        empirical loss at it, and the Hoeffding UCB. ``metadata`` records
-        the canonical ``method``, ``loss_name``, ``alpha``, ``delta``,
-        ``calibration_size``, ``num_thresholds``, ``monotonic``, and
-        ``coverage_guarantee`` (``"finite_sample"`` when the loss is
-        declared monotonic, ``"conservative"`` otherwise).
+        :class:`RiskControllerState` carrying the chosen threshold, empirical
+        loss, Hoeffding UCB, ``feasible`` flag, and calibration metadata.
 
     """
-    threshold = rcps_threshold_kernel(
+    n_samples = losses.shape[0]
+    empirical = jnp.mean(losses, axis=0)
+    ucb = hoeffding_upper_bound(empirical_mean=empirical, n=n_samples, delta=config.delta)
+    chosen_idx, feasible = _select_tail_safe_index(
         thresholds=thresholds,
         losses=losses,
+        risk_bounds=ucb,
         alpha=config.alpha,
-        delta=config.delta,
     )
-    threshold_idx = jnp.argmin(jnp.abs(thresholds - threshold))
-    empirical_at_threshold = jnp.mean(losses[:, threshold_idx])
-    ucb_at_threshold = hoeffding_upper_bound(
-        empirical_mean=empirical_at_threshold,
-        n=losses.shape[0],
-        delta=config.delta,
-    )
+    nan_t = jnp.asarray(jnp.nan, dtype=thresholds.dtype)
+    nan_l = jnp.asarray(jnp.nan, dtype=empirical.dtype)
+    threshold = jnp.where(feasible, thresholds[chosen_idx], nan_t)
+    empirical_at_threshold = jnp.where(feasible, empirical[chosen_idx], nan_l)
+    ucb_at_threshold = jnp.where(feasible, ucb[chosen_idx], nan_l)
+
     coverage_guarantee = "finite_sample" if config.monotonic else "conservative"
     metadata: MetadataItems = (
         ("method", "rcps"),
         ("loss_name", config.loss_name),
         ("alpha", float(config.alpha)),
         ("delta", float(config.delta)),
-        ("calibration_size", int(losses.shape[0])),
+        ("calibration_size", int(n_samples)),
         ("num_thresholds", int(thresholds.shape[0])),
         ("monotonic", bool(config.monotonic)),
         ("coverage_guarantee", coverage_guarantee),
@@ -204,6 +235,116 @@ def select_threshold_rcps(
         upper_confidence_bound=ucb_at_threshold,
         config=config,
         metadata=metadata,
+        feasible=feasible,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Conformal Risk Control (Angelopoulos et al. ICLR 2024)
+# ---------------------------------------------------------------------------
+
+
+def crc_threshold_kernel(
+    *,
+    thresholds: jax.Array,
+    losses: jax.Array,
+    alpha: float,
+    loss_upper_bound: float = 1.0,
+) -> jax.Array:
+    """Smallest suffix-safe Conformal Risk Control threshold.
+
+    Implements Angelopoulos, Bates, Fisch, Lei & Schuster (ICLR 2024,
+    Theorem 1): for bounded, monotonically non-increasing losses
+    ``L_i(lambda) in [0, B]``, selects the smallest ``lambda_k`` such that
+    ``(sum_i L_i(lambda_j) + B) / (n + 1) <= alpha`` for all ``j >= k``.
+    Pure ``jax.Array`` → scalar kernel; ``jit`` / ``vmap`` compatible.
+    Fails closed by returning ``NaN`` if no threshold is feasible or inputs
+    contain non-finite values.
+
+    Args:
+        thresholds: 1-D array of candidate thresholds, sorted ascending.
+        losses: ``(n_samples, n_thresholds)`` bounded per-sample losses in ``[0, B]``.
+        alpha: Target expected risk level in ``(0, 1)``.
+        loss_upper_bound: Known upper bound ``B > 0`` on per-sample loss (default ``1.0``).
+
+    Returns:
+        Scalar threshold value, or ``NaN`` when no threshold is feasible.
+
+    """
+    n_samples = losses.shape[0]
+    crc_risk = (jnp.sum(losses, axis=0) + loss_upper_bound) / (n_samples + 1.0)
+    chosen_idx, feasible = _select_tail_safe_index(
+        thresholds=thresholds,
+        losses=losses,
+        risk_bounds=crc_risk,
+        alpha=alpha,
+    )
+    nan_scalar = jnp.asarray(jnp.nan, dtype=thresholds.dtype)
+    return jnp.where(feasible, thresholds[chosen_idx], nan_scalar)
+
+
+def select_threshold_crc(
+    *,
+    thresholds: jax.Array,
+    losses: jax.Array,
+    config: RiskControlConfig,
+    loss_upper_bound: float = 1.0,
+) -> RiskControllerState:
+    """Select a Conformal Risk Control threshold and package result + metadata.
+
+    Args:
+        thresholds: 1-D array of candidate thresholds, sorted ascending.
+        losses: ``(n_samples, n_thresholds)`` bounded per-sample losses in
+            ``[0, loss_upper_bound]``.
+        config: Risk-control configuration (``alpha``, ``delta``, ``loss_name``,
+            ``monotonic``).
+        loss_upper_bound: Known finite upper bound ``B > 0`` on per-sample loss.
+
+    Returns:
+        :class:`RiskControllerState` where ``upper_confidence_bound`` holds the
+        exact finite-sample CRC risk ``(sum(L) + B) / (n + 1)`` at the selected
+        threshold and ``feasible`` indicates whether a valid threshold existed.
+
+    Raises:
+        ValueError: If ``loss_upper_bound`` is not finite and strictly positive.
+
+    """
+    if not (math.isfinite(loss_upper_bound) and loss_upper_bound > 0.0):
+        raise ValueError(f"loss_upper_bound must be finite and positive; got {loss_upper_bound!r}")
+
+    n_samples = losses.shape[0]
+    empirical = jnp.mean(losses, axis=0)
+    crc_risk = (jnp.sum(losses, axis=0) + loss_upper_bound) / (n_samples + 1.0)
+    chosen_idx, feasible = _select_tail_safe_index(
+        thresholds=thresholds,
+        losses=losses,
+        risk_bounds=crc_risk,
+        alpha=config.alpha,
+    )
+    nan_t = jnp.asarray(jnp.nan, dtype=thresholds.dtype)
+    nan_l = jnp.asarray(jnp.nan, dtype=empirical.dtype)
+    threshold = jnp.where(feasible, thresholds[chosen_idx], nan_t)
+    empirical_at_threshold = jnp.where(feasible, empirical[chosen_idx], nan_l)
+    crc_at_threshold = jnp.where(feasible, crc_risk[chosen_idx], nan_l)
+
+    coverage_guarantee = "finite_sample_expectation" if config.monotonic else "conservative"
+    metadata: MetadataItems = (
+        ("method", "crc"),
+        ("loss_name", config.loss_name),
+        ("alpha", float(config.alpha)),
+        ("loss_upper_bound", float(loss_upper_bound)),
+        ("calibration_size", int(n_samples)),
+        ("num_thresholds", int(thresholds.shape[0])),
+        ("monotonic", bool(config.monotonic)),
+        ("coverage_guarantee", coverage_guarantee),
+    )
+    return RiskControllerState(
+        threshold=threshold,
+        empirical_loss_at_threshold=empirical_at_threshold,
+        upper_confidence_bound=crc_at_threshold,
+        config=config,
+        metadata=metadata,
+        feasible=feasible,
     )
 
 

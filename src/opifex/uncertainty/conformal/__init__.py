@@ -86,10 +86,12 @@ from opifex.uncertainty.conformal.regression import (
 )
 from opifex.uncertainty.conformal.risk_control import (
     bootstrap_threshold_ci,
+    crc_threshold_kernel,
     hoeffding_upper_bound,
     rcps_threshold_kernel,
     RiskControlConfig,
     RiskControllerState,
+    select_threshold_crc,
     select_threshold_rcps,
 )
 from opifex.uncertainty.conformal.scores import (
@@ -146,6 +148,7 @@ __all__ = [
     "check_exchangeability",
     "conformal_quantile",
     "cqr_score",
+    "crc_threshold_kernel",
     "cv_plus_cqr_intervals",
     "cv_plus_intervals",
     "effective_sample_size",
@@ -164,6 +167,7 @@ __all__ = [
     "minimum_calibration_size",
     "raps_score",
     "rcps_threshold_kernel",
+    "select_threshold_crc",
     "select_threshold_rcps",
     "signed_lower_residual_score",
     "weighted_conformal_quantile",

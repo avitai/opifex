@@ -136,21 +136,127 @@ def _monotonic_per_sample_losses(
     return jnp.maximum(0.0, jnp.asarray(difficulty) - thresholds[None, :])
 
 
-def test_select_threshold_rcps_returns_largest_safe_threshold() -> None:
-    """Given a monotonic decreasing loss curve, the controller should pick
-    the largest threshold whose Hoeffding UCB on empirical loss is < alpha.
+def test_select_threshold_rcps_returns_smallest_safe_threshold() -> None:
+    """Given a monotonic decreasing loss curve, RCPS picks the smallest safe threshold.
+
+    Per Bates et al. (2021, Eq. 5), for monotonically non-increasing loss L(lambda),
+    lambda_hat = inf{lambda : UCB(lambda') <= alpha for all lambda' >= lambda}.
     """
     rc = _import_risk_control()
     thresholds = jnp.linspace(0.0, 1.0, 21)  # 0.00, 0.05, ..., 1.00
     losses = _monotonic_per_sample_losses(thresholds=thresholds, n_samples=2048, seed=1)
     config = rc.RiskControlConfig(alpha=0.1, delta=0.05, loss_name="abs_excess")
     state = rc.select_threshold_rcps(thresholds=thresholds, losses=losses, config=config)
+    assert bool(state.feasible)
     assert float(state.upper_confidence_bound) <= 0.1
-    # The largest unsafe threshold should produce UCB > alpha.
-    smaller_idx = max(0, int(jnp.argmax(thresholds == state.threshold)) - 1)
-    if smaller_idx < len(thresholds) - 1:
-        # The next-smaller threshold should still be safe (or selected one is the smallest).
-        assert state.threshold >= thresholds[smaller_idx]
+    chosen_idx = int(jnp.argmax(thresholds == state.threshold))
+    assert 0 < chosen_idx < len(thresholds) - 1
+    # The immediately preceding threshold must violate the UCB bound.
+    prev_ucb = float(
+        rc.hoeffding_upper_bound(
+            empirical_mean=jnp.mean(losses[:, chosen_idx - 1]),
+            n=losses.shape[0],
+            delta=config.delta,
+        )
+    )
+    assert prev_ucb > 0.1
+
+
+def test_rcps_fails_closed_on_nan_underfilled_and_infeasible_losses() -> None:
+    """RCPS must return NaN and feasible=False instead of silently returning thresholds[0]."""
+    rc = _import_risk_control()
+    thresholds = jnp.linspace(0.0, 1.0, 11)
+    config = rc.RiskControlConfig(alpha=0.1, delta=0.1, loss_name="abs_excess")
+
+    # Underfilled Hoeffding: n=50 < ceil(ln(10) / 0.02) = 116 -> UCB > 0.1 even for zero loss.
+    underfilled = rc.select_threshold_rcps(
+        thresholds=thresholds,
+        losses=jnp.zeros((50, 11)),
+        config=config,
+    )
+    assert not bool(underfilled.feasible)
+    assert bool(jnp.isnan(underfilled.threshold))
+    assert bool(jnp.isnan(underfilled.upper_confidence_bound))
+
+    # NaN losses must fail closed even when sample count exceeds the Hoeffding floor.
+    nan_losses = jnp.zeros((200, 11)).at[0, 5].set(jnp.nan)
+    nan_state = rc.select_threshold_rcps(thresholds=thresholds, losses=nan_losses, config=config)
+    assert not bool(nan_state.feasible)
+    assert bool(jnp.isnan(nan_state.threshold))
+
+    # Irreducible loss = 1.0 everywhere cannot meet alpha = 0.1.
+    infeasible = rc.select_threshold_rcps(
+        thresholds=thresholds,
+        losses=jnp.ones((200, 11)),
+        config=config,
+    )
+    assert not bool(infeasible.feasible)
+    assert bool(jnp.isnan(infeasible.threshold))
+
+
+def test_select_threshold_rcps_handles_duplicate_thresholds_accurately() -> None:
+    """Duplicate threshold values must report empirical/UCB from the chosen column index."""
+    rc = _import_risk_control()
+    thresholds = jnp.array([0.5, 0.5, 1.0])
+    # Column 0 has loss 1.0 (unsafe), columns 1 and 2 have loss 0.0 (safe).
+    losses = jnp.concatenate([jnp.ones((200, 1)), jnp.zeros((200, 2))], axis=1)
+    config = rc.RiskControlConfig(alpha=0.1, delta=0.1, loss_name="dup_check")
+    state = rc.select_threshold_rcps(thresholds=thresholds, losses=losses, config=config)
+    assert bool(state.feasible)
+    assert float(state.threshold) == pytest.approx(0.5)
+    assert float(state.empirical_loss_at_threshold) == pytest.approx(0.0, abs=1e-7)
+    assert float(state.upper_confidence_bound) <= 0.1
+
+
+def test_select_threshold_crc_controls_finite_sample_risk_and_vmaps() -> None:
+    """Conformal Risk Control (Angelopoulos et al. ICLR 2024) selects exact (sum + B)/(n + 1) <= alpha."""
+    rc = _import_risk_control()
+    thresholds = jnp.linspace(0.0, 1.0, 21)
+    # n=50 is too small for Hoeffding RCPS at alpha=0.1, delta=0.1, but valid for CRC (B/(n+1)=1/51<0.1).
+    losses = _monotonic_per_sample_losses(thresholds=thresholds, n_samples=50, seed=4)
+    config = rc.RiskControlConfig(alpha=0.1, delta=0.1, loss_name="crc_loss")
+    state = rc.select_threshold_crc(thresholds=thresholds, losses=losses, config=config)
+    assert bool(state.feasible)
+    assert float(state.upper_confidence_bound) <= 0.1
+    assert dict(state.metadata)["method"] == "crc"
+
+    # Closed-form check with non-unit loss_upper_bound = 2.0.
+    chosen_idx = int(jnp.argmax(thresholds == state.threshold))
+    expected_crc = float((jnp.sum(losses[:, chosen_idx]) + 1.0) / 51.0)
+    assert float(state.upper_confidence_bound) == pytest.approx(expected_crc, rel=1e-6, abs=1e-7)
+
+    # Invalid loss_upper_bound must raise ValueError.
+    with pytest.raises(ValueError, match="loss_upper_bound"):
+        rc.select_threshold_crc(
+            thresholds=thresholds,
+            losses=losses,
+            config=config,
+            loss_upper_bound=0.0,
+        )
+
+    # Infeasible when B/(n+1) > alpha (e.g., n=5, B=1.0 -> min CRC risk = 1/6 > 0.1).
+    small_state = rc.select_threshold_crc(
+        thresholds=thresholds,
+        losses=jnp.zeros((5, 21)),
+        config=config,
+    )
+    assert not bool(small_state.feasible)
+    assert bool(jnp.isnan(small_state.threshold))
+
+    # vmap compatibility over trials.
+    batched_losses = jnp.stack(
+        [
+            _monotonic_per_sample_losses(thresholds=thresholds, n_samples=50, seed=s)
+            for s in range(3)
+        ]
+    )
+    batched = jax.vmap(
+        lambda loss_mat: rc.crc_threshold_kernel(
+            thresholds=thresholds, losses=loss_mat, alpha=0.1, loss_upper_bound=1.0
+        )
+    )(batched_losses)
+    assert batched.shape == (3,)
+    assert bool(jnp.all(jnp.isfinite(batched)))
 
 
 def test_select_threshold_rcps_records_calibration_stats_in_metadata() -> None:
@@ -366,6 +472,8 @@ def test_public_conformal_surface_includes_risk_control_components() -> None:
         "hoeffding_upper_bound",
         "select_threshold_rcps",
         "rcps_threshold_kernel",
+        "select_threshold_crc",
+        "crc_threshold_kernel",
         "bootstrap_threshold_ci",
     }
     missing = expected - set(dir(conformal))
