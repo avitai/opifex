@@ -52,7 +52,22 @@ Algorithm
   iterations (Christianson 1994) in reverse mode, without claiming derivative convergence to
   :math:`\mathrm{d}\theta^\star / \mathrm{d}d` when the primal stopping rule halts early.
 
+* **Optional box constraints** (``lower_bounds`` / ``upper_bounds`` on
+  :class:`NonlinearLeastSquaresProblem`) use Coleman-Li affine-scaling trust-region steps
+  (Branch, Coleman & Li 1999; Bellavia, Macconi & Morini 2006) with projected-Cauchy
+  safeguard so every iterate stays feasible without Jacobian collapse at active bounds.
+  Implicit differentiation uses the curvature-scaled projected-gradient fixed-point
+  residual :math:`F(\theta) = \theta - \Pi_{[l, u]}(\theta - \eta_0 \nabla_\theta
+  \Phi(\theta)) = 0` (Blondel et al. 2022, Theorem 1), giving exact sensitivities at both
+  interior and active-bound optima.
+
 References:
+    * Branch, M. A., Coleman, T. F., & Li, Y. (1999). "A Subspace, Interior, and
+      Conjugate Gradient Method for Large-Scale Bound-Constrained Minimization Problems."
+      *SIAM J. Sci. Comput.* 21(1), 1-23.
+    * Bellavia, S., Macconi, M., & Morini, B. (2006). "An affine scaling trust-region
+      approach to bound-constrained nonlinear systems." *IMA J. Numer. Anal.* 26(3),
+      501-522.
     * Marquardt, D. W. (1963). "An Algorithm for Least-Squares Estimation of Nonlinear
       Parameters." *J. Soc. Indust. Appl. Math.* 11(2), 431-441.
     * Moré, J. J. (1978). "The Levenberg-Marquardt algorithm: Implementation and theory."
@@ -89,6 +104,17 @@ from opifex.core.solver.implicit import (
 from opifex.core.solver.lsmr import lsmr
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
+from opifex.solvers._box_bounds import (
+    BoxBounds,
+    coleman_li_scaling,
+    prepare_box_bounds,
+    projected_cauchy_step,
+    projected_gradient_norm,
+    safe_box_project,
+    select_best_feasible_step,
+    solve_scaled_cholesky_step,
+    solve_scaled_qr_step,
+)
 
 
 LinearSolverKind = Literal["qr", "cholesky", "lsmr"]
@@ -117,6 +143,10 @@ class NonlinearLeastSquaresProblem(Problem):
             ``data[g]``, every block of a group the same shape, so the solver builds the
             Jacobian one block at a time, each group batched on its own (jaxls's cost groups).
             The residual vector is the groups' blocks concatenated in order.
+        lower_bounds: Optional elementwise lower bounds (``None``, scalar, or pytree matching
+            ``initial_params``; use ``-inf`` for unbounded coordinates).
+        upper_bounds: Optional elementwise upper bounds (``None``, scalar, or pytree matching
+            ``initial_params``; use ``+inf`` for unbounded coordinates).
     """
 
     residual_fn: Callable[..., jax.Array] | tuple[Callable[..., jax.Array], ...] = struct.field(
@@ -126,6 +156,8 @@ class NonlinearLeastSquaresProblem(Problem):
     data: Any = None
     weights: jax.Array | None = None
     blockwise: bool = struct.field(pytree_node=False, default=False)
+    lower_bounds: Any = None
+    upper_bounds: Any = None
 
 
 class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
@@ -228,7 +260,15 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
         _validate_blockwise_problem(problem, self.jacobian_mode)
         dtype = infer_inexact_dtype(problem.initial_params, problem.data, problem.weights)
         init_typed = cast_inexact_pytree(problem.initial_params, dtype)
-        theta0, unravel_typed = ravel_pytree(init_typed)
+        theta0_raw, unravel_typed = ravel_pytree(init_typed)
+        bounds = prepare_box_bounds(problem.lower_bounds, problem.upper_bounds, init_typed, dtype)
+        theta0 = (
+            theta0_raw
+            if bounds is None
+            else jnp.where(
+                bounds.valid, safe_box_project(theta0_raw, bounds.lower, bounds.upper), theta0_raw
+            )
+        )
         residual = (
             _blockwise_residual(problem, unravel_typed, theta0, self)
             if problem.blockwise
@@ -241,28 +281,42 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
             rw = weighted_eval(theta_vec)
             return 0.5 * jnp.sum(rw * rw)
 
+        grad_loss = jax.grad(loss_fn)
+
+        def optimality_fn(theta_vec: jax.Array) -> jax.Array:
+            """Stationarity map vanishing at the constrained or unconstrained optimum."""
+            grad = grad_loss(theta_vec)
+            if bounds is None:
+                return grad
+            eta0 = _estimate_projected_step_scale(theta_vec, residual, self.linear_solver)
+            step = theta_vec - eta0 * grad
+            pg_res = theta_vec - safe_box_project(step, bounds.lower, bounds.upper)
+            return jnp.where(bounds.valid, pg_res, grad)
+
         if isinstance(self.adjoint, ImplicitAdjoint):
 
             def _forward_lm(
                 init_vec: jax.Array,
             ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
                 """Run the primal Levenberg-Marquardt loop for ``solve_custom_root_with_aux``."""
-                sol_vec, (st_i32, n_i32, damp) = _run_lm_loop(init_vec, residual, self)
+                sol_vec, (st_i32, n_i32, damp) = _run_lm_loop(init_vec, residual, self, bounds)
                 return sol_vec, st_i32, n_i32, damp
 
             theta_star, status, steps, final_damping = solve_custom_root_with_aux(
-                jax.grad(loss_fn),
+                optimality_fn,
                 theta0,
                 _forward_lm,
                 self.adjoint.linear_solver,
             )
         else:
-            theta_star, (status, steps, final_damping) = _run_lm_loop(theta0, residual, self)
+            theta_star, (status, steps, final_damping) = _run_lm_loop(
+                theta0, residual, self, bounds
+            )
 
         final_raw_res = raw_eval(theta_star)
         final_res_w = sqrt_w * final_raw_res
         final_cost = 0.5 * jnp.sum(final_res_w * final_res_w)
-        final_grad = jax.grad(loss_fn)(theta_star)
+        final_grad = grad_loss(theta_star)
 
         return Solution(
             fields={
@@ -271,7 +325,7 @@ class LevenbergMarquardt(Method[NonlinearLeastSquaresProblem]):
             },
             metrics={
                 "cost": final_cost,
-                "grad_inf_norm": jnp.max(jnp.abs(final_grad)),
+                "grad_inf_norm": projected_gradient_norm(theta_star, final_grad, bounds),
                 "final_damping": final_damping,
             },
             status=status,
@@ -513,12 +567,119 @@ def _solve_lsmr_step(
     return delta, jvp_fn(delta)
 
 
+def _estimate_projected_step_scale(
+    theta_vec: jax.Array,
+    residual: _WeightedResidual,
+    linear_solver: LinearSolverKind,
+) -> jax.Array:
+    """Estimate stop-gradient inverse curvature scale ``eta0`` for bounded implicit AD.
+
+    Normalizing the projected-gradient residual ``theta - proj(theta - eta0 * grad)`` by
+    the local Gauss-Newton curvature keeps the free-variable Hessian block and active-variable
+    identity block on comparable scales inside ``dense_tangent_solve``.
+    """
+    theta_sg = jax.lax.stop_gradient(theta_vec)
+    dtype = theta_vec.dtype
+    one = jnp.asarray(1.0, dtype=dtype)
+    eps = jnp.asarray(jnp.finfo(dtype).eps, dtype=dtype)
+    if linear_solver == "lsmr":
+        norm_factor = jnp.sqrt(jnp.maximum(jnp.asarray(theta_sg.size, dtype=dtype), one))
+        u = jnp.ones_like(theta_sg) / norm_factor
+        _, jvp_fn = jax.linearize(residual.value, theta_sg)
+        ju = jvp_fn(u)
+        curv = jnp.sum(ju * ju)
+    else:
+        _, jac_w = residual.derivatives(theta_sg)
+        curv = jnp.max(jnp.sum(jac_w * jac_w, axis=0))
+    safe_curv = jnp.where(jnp.isfinite(curv) & (curv > eps), jnp.clip(curv, eps, one / eps), one)
+    return jax.lax.stop_gradient(one / safe_curv)
+
+
+def _solve_bounded_lsmr_step(
+    carry: _LMCarry,
+    weighted_eval: Callable[[jax.Array], jax.Array],
+    method: LevenbergMarquardt,
+    bounds: BoxBounds,
+    d_scale: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Solve matrix-free Coleman-Li scaled step with projected Cauchy safeguard."""
+    _, jvp_fn = jax.linearize(weighted_eval, carry.theta)
+    vjp_fn = jax.linear_transpose(jvp_fn, carry.theta)
+    delta_hat = lsmr(
+        matvec=lambda u: jvp_fn(d_scale * u),
+        matvec_transpose=lambda v: d_scale * vjp_fn(v)[0],
+        rhs=-carry.res_w,
+        dim_cols=carry.theta.shape[0],
+        num_matvecs=method.lsmr_iterations,
+        damping=cast("Any", jnp.sqrt(carry.damping)),
+    )
+    delta_cl = (
+        safe_box_project(carry.theta + d_scale * delta_hat, bounds.lower, bounds.upper)
+        - carry.theta
+    )
+    j_delta_cl = jvp_fn(delta_cl)
+    direction = (d_scale * d_scale) * carry.grad
+    j_dir = jvp_fn(direction)
+    delta_c = projected_cauchy_step(
+        carry.theta, carry.grad, j_dir, carry.col_scale, carry.damping, bounds, direction
+    )
+    j_delta_c = jvp_fn(delta_c)
+    return select_best_feasible_step(carry.grad, ((delta_cl, j_delta_cl), (delta_c, j_delta_c)))
+
+
+def _compute_bounded_trial_step(
+    carry: _LMCarry,
+    residual: _WeightedResidual,
+    method: LevenbergMarquardt,
+    bounds: BoxBounds,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute feasible Coleman-Li / projected-LM / Cauchy trial step inside ``[lower, upper]``."""
+    d_scale, curvature = coleman_li_scaling(carry.theta, carry.grad, bounds)
+    if method.linear_solver == "lsmr":
+        return _solve_bounded_lsmr_step(carry, residual.value, method, bounds, d_scale)
+
+    if method.linear_solver == "qr":
+        raw_cl = solve_scaled_qr_step(
+            carry.jac_w, carry.res_w, carry.col_scale, carry.damping, d_scale, curvature
+        )
+        raw_pgn, _ = _solve_qr_step(carry.jac_w, carry.res_w, carry.col_scale, carry.damping)
+    else:
+        raw_cl = solve_scaled_cholesky_step(
+            carry.jac_w, carry.grad, carry.col_scale, carry.damping, d_scale, curvature
+        )
+        raw_pgn, _ = _solve_cholesky_step(carry.jac_w, carry.grad, carry.col_scale, carry.damping)
+
+    delta_cl = safe_box_project(carry.theta + raw_cl, bounds.lower, bounds.upper) - carry.theta
+    delta_pgn = safe_box_project(carry.theta + raw_pgn, bounds.lower, bounds.upper) - carry.theta
+    direction = (d_scale * d_scale) * carry.grad
+    delta_c = projected_cauchy_step(
+        carry.theta,
+        carry.grad,
+        carry.jac_w @ direction,
+        carry.col_scale,
+        carry.damping,
+        bounds,
+        direction,
+    )
+    return select_best_feasible_step(
+        carry.grad,
+        (
+            (delta_cl, carry.jac_w @ delta_cl),
+            (delta_pgn, carry.jac_w @ delta_pgn),
+            (delta_c, carry.jac_w @ delta_c),
+        ),
+    )
+
+
 def _compute_trial_step(
     carry: _LMCarry,
     residual: _WeightedResidual,
     method: LevenbergMarquardt,
+    bounds: BoxBounds | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute trial parameter increment ``delta`` and linearized residual step ``J_w @ delta``."""
+    if bounds is not None:
+        return _compute_bounded_trial_step(carry, residual, method, bounds)
     if method.linear_solver == "qr":
         return _solve_qr_step(carry.jac_w, carry.res_w, carry.col_scale, carry.damping)
     if method.linear_solver == "cholesky":
@@ -584,6 +745,7 @@ def _lm_active_step(
     carry: _LMCarry,
     residual: _WeightedResidual,
     method: LevenbergMarquardt,
+    bounds: BoxBounds | None = None,
 ) -> _LMCarry:
     """Execute one Madsen-Nielsen (2010, Algorithm 6.18) trust-ratio step on an active problem."""
     dtype = carry.theta.dtype
@@ -594,16 +756,20 @@ def _lm_active_step(
         & jnp.isfinite(carry.cost)
         & jnp.all(jnp.isfinite(carry.grad))
     )
-    grad_inf = jnp.max(jnp.abs(carry.grad))
+    grad_inf = projected_gradient_norm(carry.theta, carry.grad, bounds)
     pre_grad_ok = grad_inf <= method.gtol
 
-    delta, j_delta = _compute_trial_step(carry, residual, method)
+    delta, j_delta = _compute_trial_step(carry, residual, method, bounds)
     step_norm = optax.safe_norm(delta, 0.0)
     step_tol = method.xtol * (method.xtol + optax.safe_norm(carry.theta, 0.0))
     # Madsen & Nielsen (2010, Algorithm 6.18): parameter-step convergence check.
     xtol_converged = step_norm <= step_tol
 
-    theta_cand = carry.theta + delta
+    theta_cand = (
+        carry.theta + delta
+        if bounds is None
+        else safe_box_project(carry.theta + delta, bounds.lower, bounds.upper)
+    )
     res_cand = residual.value(theta_cand)
     cost_cand = 0.5 * jnp.sum(res_cand * res_cand)
 
@@ -669,7 +835,7 @@ def _lm_active_step(
     cand_status = _classify_step_status(
         finite_state=finite_state,
         pre_grad_ok=pre_grad_ok,
-        grad_upd_inf=jnp.max(jnp.abs(grad_upd)),
+        grad_upd_inf=projected_gradient_norm(theta_upd, grad_upd, bounds),
         cauchy_converged=xtol_converged | ftol_converged,
         overdamped_away_from_min=overdamped_away_from_min,
         damping_overflow=damping_overflow,
@@ -714,6 +880,7 @@ def _run_lm_loop(
     theta0: jax.Array,
     residual: _WeightedResidual,
     method: LevenbergMarquardt,
+    bounds: BoxBounds | None = None,
 ) -> tuple[jax.Array, tuple[jax.Array, jax.Array, jax.Array]]:
     """Run up to ``method.max_iterations`` trust-ratio steps with early termination."""
     dtype = theta0.dtype
@@ -721,6 +888,15 @@ def _run_lm_loop(
     cost0 = 0.5 * jnp.sum(res0 * res0)
     col_scale0, damping0 = _initial_scale_and_damping(jac0, theta0, method)
 
+    init_status = (
+        jnp.asarray(Status.DEFAULT, dtype=jnp.int32)
+        if bounds is None
+        else jnp.where(
+            bounds.valid,
+            jnp.asarray(Status.DEFAULT, dtype=jnp.int32),
+            jnp.asarray(Status.INITIAL_FAILURE, dtype=jnp.int32),
+        )
+    )
     init_carry = _LMCarry(
         theta=theta0,
         res_w=res0,
@@ -730,7 +906,7 @@ def _run_lm_loop(
         col_scale=col_scale0,
         damping=damping0,
         nu=jnp.asarray(method.damping_up, dtype=dtype),
-        status=jnp.asarray(Status.DEFAULT, dtype=jnp.int32),
+        status=init_status,
         steps=jnp.asarray(0, dtype=jnp.int32),
     )
 
@@ -742,13 +918,15 @@ def _run_lm_loop(
 
     final_carry = method.adjoint.while_loop(
         cond_fn,
-        lambda c: _lm_active_step(c, residual, method),
+        lambda c: _lm_active_step(c, residual, method, bounds),
         init_carry,
         max_steps=method.max_iterations,
     )
 
     unset = final_carry.status == jnp.asarray(Status.DEFAULT, dtype=jnp.int32)
-    final_grad_ok = jnp.max(jnp.abs(final_carry.grad)) <= method.gtol
+    final_grad_ok = (
+        projected_gradient_norm(final_carry.theta, final_carry.grad, bounds) <= method.gtol
+    )
     fallback_status = jnp.where(
         final_grad_ok,
         jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
@@ -865,6 +1043,8 @@ def levenberg_marquardt(
     data: Any = None,
     weights: jax.Array | None = None,
     blockwise: bool = False,
+    lower_bounds: Any = None,
+    upper_bounds: Any = None,
     method: LevenbergMarquardt = LevenbergMarquardt(),
 ) -> Solution:
     r"""Functional convenience wrapper solving a nonlinear least-squares problem.
@@ -877,6 +1057,10 @@ def levenberg_marquardt(
         weights: Optional non-negative observation weights.
         blockwise: Whether ``residual_fn`` and ``data`` are tuples of residual groups, one
             block function and its blocks' data each (see :class:`NonlinearLeastSquaresProblem`).
+        lower_bounds: Optional elementwise lower bounds (``None``, scalar, or pytree matching
+            ``initial_params``; use ``-inf`` for unbounded coordinates).
+        upper_bounds: Optional elementwise upper bounds (``None``, scalar, or pytree matching
+            ``initial_params``; use ``+inf`` for unbounded coordinates).
         method: Configured :class:`LevenbergMarquardt` method instance.
 
     Returns:
@@ -889,6 +1073,8 @@ def levenberg_marquardt(
             data=data,
             weights=weights,
             blockwise=blockwise,
+            lower_bounds=lower_bounds,
+            upper_bounds=upper_bounds,
         ),
         method,
     )

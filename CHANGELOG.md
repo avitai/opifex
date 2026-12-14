@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional elementwise box constraints (`lower_bounds`, `upper_bounds`) on
+  `opifex.solvers.NonlinearLeastSquaresProblem` and `opifex.solvers.levenberg_marquardt`:
+  implements Coleman-Li affine-scaling trust-region Levenberg-Marquardt (Branch, Coleman &
+  Li 1999; Bellavia, Macconi & Morini 2006) with projected-Cauchy safeguard across `qr`,
+  `cholesky`, and matrix-free `lsmr` subproblem solvers, curvature-scaled projected-gradient
+  fixed-point implicit differentiation (Blondel et al. 2022) supporting exact sensitivities
+  at both interior and active-bound optima, pytree and scalar-broadcast bounds, and
+  `Status.INITIAL_FAILURE` refusal with `NaN` implicit tangents on invalid bounds.
+
 ## [0.2.21] - 2026-12-09
 
 ### Added
