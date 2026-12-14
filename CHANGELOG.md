@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.22] - 2026-12-14
+
 ### Added
 
 - Optional elementwise box constraints (`lower_bounds`, `upper_bounds`) on
@@ -17,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixed-point implicit differentiation (Blondel et al. 2022) supporting exact sensitivities
   at both interior and active-bound optima, pytree and scalar-broadcast bounds, and
   `Status.INITIAL_FAILURE` refusal with `NaN` implicit tangents on invalid bounds.
+
+### Changed
+
+- Updated sibling dependency pins to `avitai-artifex>=0.1.20,<0.1.21`,
+  `calibrax[publication]>=0.1.31,<0.1.32`, and `datarax>=0.1.19,<0.1.20`.
 
 ## [0.2.21] - 2026-12-09
 
