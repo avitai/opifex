@@ -54,11 +54,11 @@ dependencies = [
   # loads triton's 441 MB native library in every CPU test process, which segfaults
   # the pytest workers during collection. The floor states that requirement so a
   # conservative re-lock cannot silently drop back to 0.1.0.
-  "avitai-artifex>=0.1.19,<0.1.20",
-  "calibrax[publication]>=0.1.30,<0.1.31",
+  "avitai-artifex>=0.1.20,<0.1.21",
+  "calibrax[publication]>=0.1.31,<0.1.32",
   # 0.1.18 moves shuffling to Pipeline(..., shuffle=True), makes DataSourceModule.record_identity
   # abstract, and yields typed Batch instances from Pipeline iteration.
-  "datarax>=0.1.18,<0.1.19",
+  "datarax>=0.1.19,<0.1.20",
   # 0.1.6 adds substrax.runtime, substrax.artifacts and substrax.testing; 0.1.8 substrax.rng
   # and substrax.optim; 0.1.41 substrax.control_flow, the loops the adaptive solvers run on;
   # 0.1.42 the forward-mode gradient in substrax.testing.gradients; 0.1.43 substrax.jacobians,
@@ -76,7 +76,7 @@ license = {file = "LICENSE"}
 name = "opifex"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
-version = "0.2.21"
+version = "0.2.22"
 
 [project.optional-dependencies]
 all = ["opifex[cuda12,dev,docs,mlflow,platform,probabilistic,profiling,scientific-data,test]"]
