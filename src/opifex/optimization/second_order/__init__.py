@@ -23,6 +23,11 @@ from opifex.optimization.second_order.hybrid_optimizer import (
     HybridOptimizer,
     HybridOptimizerState,
 )
+from opifex.optimization.second_order.lbfgs import (
+    create_lbfgs_solver,
+    LBFGSAdjoint,
+    LBFGSSolver,
+)
 from opifex.optimization.second_order.nnx_integration import (
     create_nnx_lbfgs_optimizer,
     NNXHybridOptimizer,
@@ -44,7 +49,9 @@ __all__ = [
     "HybridOptimizer",
     "HybridOptimizerConfig",
     "HybridOptimizerState",
+    "LBFGSAdjoint",
     "LBFGSConfig",
+    "LBFGSSolver",
     "LinesearchType",
     "NNXHybridOptimizer",
     "NNXSecondOrderOptimizer",
@@ -55,6 +62,7 @@ __all__ = [
     "create_bfgs_solver",
     "create_gauss_newton_solver",
     "create_lbfgs_optimizer",
+    "create_lbfgs_solver",
     "create_levenberg_marquardt_solver",
     "create_nnx_lbfgs_optimizer",
 ]

@@ -253,6 +253,23 @@ Curvature-based optimization methods including L-BFGS and hybrid optimizers.
             - create_gauss_newton_solver
             - create_levenberg_marquardt_solver
 
+::: opifex.optimization.second_order.lbfgs
+    options:
+        show_root_heading: true
+        show_source: false
+        members:
+            - LBFGSSolver
+            - create_lbfgs_solver
+
+## Variational Data Assimilation {: #variational }
+
+Domain-agnostic square-root preconditioned 3D-Var, strong- and weak-constraint 4D-Var,
+and Variational Bias Correction (VarBC).
+
+::: opifex.optimization.variational.covariance
+
+::: opifex.optimization.variational.assimilation
+
 ### Hybrid Adam → L-BFGS Optimizer
 
 ::: opifex.optimization.second_order.hybrid_optimizer
