@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- `opifex.neural.bayesian.probabilistic_pinns`: a `boundary_conditions` mapping passed to
+  `ProbabilisticPINN.physics_loss`, `ProbabilisticPINN.loss_components`,
+  `ProbabilisticPINN.negative_elbo` or `RobustPINNOptimizer.compute_loss_components` must carry
+  `boundary_x`, the coordinates the condition is enforced at. A mapping without it raises
+  `ValueError`.
+
+### Fixed
+
+- `opifex.neural.bayesian.probabilistic_pinns`: the boundary term is no longer scored on the
+  interior collocation points when `boundary_x` is absent. That path penalised the field over the
+  whole domain instead of on the boundary (Yang, Meng and Karniadakis 2021, arXiv:2003.06097).
+
 ## [0.2.26] - 2026-12-14
 
 ### Changed

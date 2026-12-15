@@ -124,7 +124,11 @@ class TestProbabilisticPINN:
         def pde_residual_fn(_x_input, predictions):
             return jnp.sum(predictions**2, axis=-1)
 
-        boundary_conditions = {"dirichlet": {"value": 0.0, "location": "boundary"}}
+        boundary_conditions = {
+            "type": "dirichlet",
+            "value": 0.0,
+            "boundary_x": jnp.array([[0.0, 0.0], [1.0, 1.0]]),
+        }
 
         loss = pinn.physics_loss(x, pde_residual_fn, boundary_conditions)
 
@@ -408,7 +412,11 @@ def _make_robust_batch(
     if with_residual:
         batch["pde_residual_fn"] = lambda _x_in, y_p: jnp.sum(y_p**2, axis=-1)
     if with_bc:
-        batch["boundary_conditions"] = {"type": "dirichlet", "value": 0.0}
+        batch["boundary_conditions"] = {
+            "type": "dirichlet",
+            "value": 0.0,
+            "boundary_x": jnp.array([[0.0, 0.0], [1.0, 1.0]]),
+        }
     return batch
 
 
@@ -651,12 +659,11 @@ class TestIntegration:
         def simple_residual(_x_input, predictions):
             return jnp.sum(predictions**2, axis=-1)
 
-        # Test with different boundary condition formats
+        boundary_x = jnp.array([[0.0, 0.0], [1.0, 1.0]])
         bc_types = [
             None,
-            {"type": "dirichlet"},
-            {"type": "neumann", "value": 1.0},
-            {"mixed": True, "values": [0.0, 1.0]},
+            {"type": "dirichlet", "boundary_x": boundary_x},
+            {"type": "neumann", "value": 1.0, "boundary_x": boundary_x},
         ]
 
         for bc in bc_types:
