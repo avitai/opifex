@@ -174,3 +174,41 @@ def test_morris_screening_is_finite_for_a_model_defined_only_on_the_box() -> Non
     assert bool(jnp.all(jnp.isfinite(result.sigma)))
     assert bool(jnp.all(result.mu > 0.0))
     assert bool(jnp.allclose(result.mu_star, result.mu))
+
+
+def test_morris_sigma_uses_unbiased_sample_std_ddof_1() -> None:
+    """Morris (1991) eq. (2) defines sigma as the unbiased sample std (ddof=1) for r >= 2."""
+    with jax.enable_x64(True):
+        # f(x) = x^2 on [0, 1] with p=4 (delta=2/3) has elementary effects in {2/3, 4/3}.
+        # With r=2 trajectories hitting different base points, ddof=1 differs from ddof=0 by sqrt(2).
+        for seed in range(20):
+            key = jax.random.key(seed)
+            keys = jax.random.split(key, 2)
+            pts, _ = jax.vmap(lambda k: _build_trajectory(k, 1, 4, dtype=jnp.float64))(keys)
+            # Check if the 2 trajectories sample distinct elementary effects.
+            ee = np.asarray((pts[:, 1, 0] ** 2 - pts[:, 0, 0] ** 2) / (pts[:, 1, 0] - pts[:, 0, 0]))
+            if abs(ee[0] - ee[1]) > 0.1:
+                res = morris_screening(
+                    lambda x: x[..., 0] ** 2,
+                    num_trajectories=2,
+                    num_levels=4,
+                    lower=jnp.zeros(1, dtype=jnp.float64),
+                    upper=jnp.ones(1, dtype=jnp.float64),
+                    rng_key=key,
+                )
+                expected_sigma = float(np.std(ee, ddof=1))
+                assert float(res.sigma[0]) == pytest.approx(expected_sigma, rel=1e-12, abs=1e-12)
+                break
+        else:  # pragma: no cover
+            pytest.fail("No seed produced distinct elementary effects.")
+
+        # r=1 trajectory must return finite 0.0 rather than NaN.
+        res1 = morris_screening(
+            lambda x: x[..., 0] ** 2,
+            num_trajectories=1,
+            num_levels=4,
+            lower=jnp.zeros(1, dtype=jnp.float64),
+            upper=jnp.ones(1, dtype=jnp.float64),
+            rng_key=jax.random.key(0),
+        )
+        assert float(res1.sigma[0]) == 0.0

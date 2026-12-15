@@ -143,10 +143,12 @@ class KLEConfig:
 
 
 def _legendre_basis(degree: int, x: jax.Array) -> jax.Array:
-    """Orthonormal Legendre polynomial of given degree at ``x in [-1, 1]``.
+    """Orthonormal Legendre polynomial of given degree for ``x ~ Uniform[-1, 1]``.
 
     Recurrence from Abramowitz & Stegun 22.7.10:
         (n+1) P_{n+1}(x) = (2n+1) x P_n(x) - n P_{n-1}(x).
+    Orthonormalisation under the ``Uniform[-1, 1]`` probability density ``1/2``:
+        ``||P_n||^2_{U[-1, 1]} = 1 / (2n + 1)``, so the orthonormal factor is ``sqrt(2n + 1)``.
     """
     if degree < 0:
         raise ValueError(f"degree must be >= 0; got {degree}.")
@@ -167,7 +169,7 @@ def _legendre_basis(degree: int, x: jax.Array) -> jax.Array:
         # the whole module its gradient even though nothing about the bound was data
         # dependent.
         _, raw = jax.lax.fori_loop(2, degree + 1, body, (jnp.ones_like(x), x))
-    norm = jnp.sqrt((2.0 * degree + 1.0) / 2.0)
+    norm = jnp.sqrt(jnp.asarray(2.0 * degree + 1.0, dtype=x.dtype))
     return norm * raw
 
 
@@ -195,7 +197,7 @@ def _hermite_basis(degree: int, x: jax.Array) -> jax.Array:
     else:
         # Static trip count, so `fori_loop`; see `_legendre_basis` for why not `while_loop`.
         _, raw = jax.lax.fori_loop(2, degree + 1, body, (jnp.ones_like(x), x))
-    log_factorial = jsp_special.gammaln(jnp.asarray(degree + 1, dtype=jnp.float32))
+    log_factorial = jsp_special.gammaln(jnp.asarray(degree + 1, dtype=x.dtype))
     norm = jnp.exp(-0.5 * log_factorial)
     return norm * raw
 
@@ -211,15 +213,13 @@ def _hermite_basis(degree: int, x: jax.Array) -> jax.Array:
 def _measure_mass(family: str) -> float:
     """Total mass of the orthogonality measure used by ``family``.
 
-    Every family except Legendre orthonormalises against a *probability*
-    measure (mass 1). Legendre keeps its historical Lebesgue weight on
-    ``[-1, 1]`` (mass 2; orthonormalisation factor ``sqrt((2n + 1) / 2)``),
-    so its matching Gauss quadrature must integrate ``int_{-1}^{1} . dx``
-    rather than the uniform density. Centralising the mass here keeps the
-    basis (:func:`_legendre_basis`) and quadrature (:func:`gauss_quadrature`)
-    consistent for every family.
+    Every Wiener-Askey family orthonormalises against its canonical
+    probability measure (mass 1), so degree-0 polynomials equal ``1``,
+    Gauss quadrature weights sum to ``1``, and :func:`pce_summary` /
+    :func:`pce_mean_variance` hold identically across all four families.
     """
-    return 2.0 if family == "legendre" else 1.0
+    _ = family
+    return 1.0
 
 
 def _monic_recurrence_coefficients(
@@ -237,8 +237,7 @@ def _monic_recurrence_coefficients(
         pi_{n+1}(x) = (x - a_n) pi_n(x) - b_n pi_{n-1}(x),  pi_{-1} = 0, pi_0 = 1.
 
     ``b_0`` is the total mass of the weight (:func:`_measure_mass`): 1 for
-    the probability-normalised families and 2 for Legendre (Lebesgue
-    weight on ``[-1, 1]``, matching :func:`_legendre_basis`).
+    every probability-normalised Wiener-Askey family.
 
     The coefficients per family (probability-weighted, A&S §22.7):
 
@@ -368,8 +367,8 @@ def gauss_quadrature(
     so a single recurrence definition drives both the orthonormal basis
     and its matching quadrature. The ``order``-point rule integrates
     polynomials of degree up to ``2 * order - 1`` exactly. Weights sum to
-    the measure mass (:func:`_measure_mass`): 1 for the probability-
-    normalised families, 2 for Legendre (Lebesgue weight on ``[-1, 1]``).
+    the measure mass (:func:`_measure_mass`), equal to 1 for every
+    probability-normalised Wiener-Askey family.
 
     Args:
         family: ``"legendre"`` (uniform on ``[-1, 1]``), ``"hermite"``
@@ -615,7 +614,7 @@ class PolynomialChaosBasis:
         # cannot be traced).
         basis_columns = [_scalar_basis_one(self.family, d, xi) for d in range(self.order + 1)]
         phi = jnp.stack(basis_columns, axis=1)
-        return phi @ self.coefficients
+        return jnp.matmul(phi, self.coefficients, precision=jax.lax.Precision.HIGHEST)
 
 
 def pce_mean_variance(
@@ -1084,7 +1083,7 @@ class StochasticGalerkinSurrogate:
             )
         basis_columns = [_scalar_basis_one(self.family, d, xi) for d in range(self.order + 1)]
         phi = jnp.stack(basis_columns, axis=1)
-        return phi @ self.coefficients
+        return jnp.matmul(phi, self.coefficients, precision=jax.lax.Precision.HIGHEST)
 
 
 @struct.dataclass(slots=True, kw_only=True)

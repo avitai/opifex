@@ -43,7 +43,7 @@ from opifex.uncertainty.sensitivity import sobol_indices
 #   P_1(x) = x
 #   P_2(x) = (3 x^2 - 1) / 2
 #   P_3(x) = (5 x^3 - 3 x) / 2
-# Orthonormalisation factor: sqrt((2n + 1) / 2).
+# Orthonormalisation factor under Uniform[-1, 1] probability measure (dx / 2): sqrt(2n + 1).
 def _orthonormal_legendre_reference(degree: int, x: jnp.ndarray) -> jnp.ndarray:
     raw_polynomials = [
         jnp.ones_like(x),
@@ -51,7 +51,7 @@ def _orthonormal_legendre_reference(degree: int, x: jnp.ndarray) -> jnp.ndarray:
         (3.0 * x**2 - 1.0) / 2.0,
         (5.0 * x**3 - 3.0 * x) / 2.0,
     ]
-    norm = jnp.sqrt((2.0 * degree + 1.0) / 2.0)
+    norm = jnp.sqrt(2.0 * degree + 1.0)
     return norm * raw_polynomials[degree]
 
 
@@ -183,25 +183,31 @@ def test_polynomial_chaos_basis_metadata_dict_accessor() -> None:
 
 
 def test_fit_pce_coefficients_recovers_linear_model() -> None:
-    """Least-squares regression on a known linear model returns the analytic coefficients.
+    """Least-squares regression on a known linear model returns exact Uniform[-1, 1] moments.
 
-    f(x) = 2.0 + 3.0 * x  on  x ~ U(-1, 1).  In the orthonormal Legendre
-    basis with norm sqrt((2n+1)/2), the analytic projection is:
-        c_0 = 2.0 * sqrt(2)         (mean coefficient on phi_0 = 1 / sqrt(2))
-        c_1 = 3.0 * sqrt(2/3)       (linear coefficient on phi_1 = sqrt(3/2) * x)
-
-    We give the regressor plenty of samples so the empirical projection
-    converges to the analytic one within 5%.
+    f(x) = 2.0 + 3.0 * x  on  x ~ U(-1, 1).  In the probability-orthonormal Legendre
+    basis with norm sqrt(2n + 1), the analytic projection is:
+        c_0 = 2.0                (mean coefficient on phi_0 = 1)
+        c_1 = 3.0 / sqrt(3)      (linear coefficient on phi_1 = sqrt(3) * x; Var = 3)
     """
     rng = jax.random.PRNGKey(0)
     samples = jax.random.uniform(rng, (4096,), minval=-1.0, maxval=1.0)
     targets = 2.0 + 3.0 * samples
     coefficients = fit_pce_coefficients(x=samples[:, None], y=targets, family="legendre", order=3)
-    # ``evaluate_basis`` on a 1-D ``x`` returns shape ``(N, P)``.
     basis_vals = evaluate_basis(family="legendre", degrees=jnp.arange(4), x=samples)
     reconstructed = basis_vals @ coefficients
     rel_l2 = jnp.linalg.norm(reconstructed - targets) / jnp.linalg.norm(targets)
     assert float(rel_l2) < 0.02
+
+    # Exact float64 moment extraction for f(x) = 3 + 2x on Uniform[-1, 1]: E=3, Var=4/3.
+    with jax.enable_x64(True):
+        x_grid = jnp.linspace(-1.0, 1.0, 16, dtype=jnp.float64)
+        y_grid = 3.0 + 2.0 * x_grid
+        coeffs64 = fit_pce_coefficients(x=x_grid[:, None], y=y_grid, family="legendre", order=3)
+        basis64 = PolynomialChaosBasis(family="legendre", order=3, coefficients=coeffs64)
+        mean64, var64 = pce_mean_variance(coefficients=coeffs64, basis=basis64)
+        assert float(mean64) == pytest.approx(3.0, rel=1e-13, abs=1e-13)
+        assert float(var64) == pytest.approx(4.0 / 3.0, rel=1e-13, abs=1e-13)
 
 
 def test_pce_ishigami_sobol_indices_match_analytic() -> None:
@@ -260,9 +266,7 @@ class TestTheRecurrencesDifferentiate:
         coefficients = np.zeros(degree + 1)
         coefficients[degree] = 1.0
 
-        expected = legendre.legval(np.asarray(nodes), coefficients) * math.sqrt(
-            (2 * degree + 1) / 2
-        )
+        expected = legendre.legval(np.asarray(nodes), coefficients) * math.sqrt(2 * degree + 1)
 
         np.testing.assert_allclose(_legendre_basis(degree, nodes), expected, atol=1e-6)
 
@@ -277,3 +281,23 @@ class TestTheRecurrencesDifferentiate:
         )
 
         np.testing.assert_allclose(_hermite_basis(degree, nodes), expected, atol=1e-6)
+
+    @pytest.mark.parametrize("degree", [0, 1, 2, 3, 4, 5, 6])
+    def test_hermite_and_legendre_preserve_float64_precision(self, degree: int) -> None:
+        with jax.enable_x64(True):
+            nodes = jnp.linspace(-1.5, 1.5, 11, dtype=jnp.float64)
+            coeffs = np.zeros(degree + 1, dtype=np.float64)
+            coeffs[degree] = 1.0
+
+            expected_h = hermite_e.hermeval(np.asarray(nodes), coeffs) / math.sqrt(
+                math.factorial(degree)
+            )
+            got_h = _hermite_basis(degree, nodes)
+            assert got_h.dtype == jnp.float64
+            np.testing.assert_allclose(np.asarray(got_h), expected_h, rtol=1e-13, atol=1e-13)
+
+            nodes_u = jnp.linspace(-0.95, 0.95, 11, dtype=jnp.float64)
+            expected_l = legendre.legval(np.asarray(nodes_u), coeffs) * math.sqrt(2 * degree + 1)
+            got_l = _legendre_basis(degree, nodes_u)
+            assert got_l.dtype == jnp.float64
+            np.testing.assert_allclose(np.asarray(got_l), expected_l, rtol=1e-13, atol=1e-13)
