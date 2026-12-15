@@ -76,6 +76,8 @@ def test_basis_is_orthonormal_under_gauss_quadrature(family: str, params: dict[s
 @pytest.mark.parametrize(
     ("family", "params"),
     [
+        ("legendre", {}),
+        ("hermite", {}),
         ("laguerre", {"alpha": 0.0}),
         ("laguerre", {"alpha": 2.5}),
         ("jacobi", {"alpha": 0.0, "beta": 0.0}),
@@ -120,18 +122,12 @@ def test_laguerre_alpha_zero_degree_one_matches_closed_form() -> None:
 
 
 def test_jacobi_zero_parameters_reduce_to_legendre() -> None:
-    """Jacobi(alpha=0, beta=0) is the *uniform-probability* Legendre family.
-
-    Jacobi(0, 0) orthonormalises against the uniform density (mass 1),
-    whereas the historical :func:`_legendre_basis` uses the Lebesgue
-    weight (mass 2). The two share the same polynomials up to the measure
-    normalisation ``sqrt(2)``: ``jacobi = sqrt(2) * legendre``.
-    """
+    """Jacobi(alpha=0, beta=0) matches the uniform-probability Legendre family identically."""
     x = jnp.linspace(-1.0, 1.0, 9)
     degrees = jnp.array([0, 1, 2, 3])
     jacobi = evaluate_basis(family="jacobi", degrees=degrees, x=x, alpha=0.0, beta=0.0)
     legendre = evaluate_basis(family="legendre", degrees=degrees, x=x)
-    assert jnp.allclose(jacobi, jnp.sqrt(2.0) * legendre, atol=1e-5)
+    assert jnp.allclose(jacobi, legendre, atol=1e-5)
 
 
 def test_jacobi_degree_one_matches_recurrence_closed_form() -> None:
@@ -198,11 +194,11 @@ def test_basis_evaluation_jit_grad_vmap(family: str, params: dict[str, float]) -
 
 
 def test_jacobi_default_parameters_are_uniform_probability_basis() -> None:
-    """Jacobi defaults (alpha=beta=0) are accepted and give the uniform basis."""
+    """Jacobi defaults (alpha=beta=0) are accepted and match Legendre identically."""
     x = jnp.linspace(-1.0, 1.0, 5)
     basis = evaluate_basis(family="jacobi", degrees=jnp.array([0, 1]), x=x)
     legendre = evaluate_basis(family="legendre", degrees=jnp.array([0, 1]), x=x)
-    assert jnp.allclose(basis, jnp.sqrt(2.0) * legendre, atol=1e-5)
+    assert jnp.allclose(basis, legendre, atol=1e-5)
 
 
 def test_gauss_quadrature_rejects_unknown_family() -> None:

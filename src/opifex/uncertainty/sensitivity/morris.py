@@ -246,10 +246,11 @@ def morris_screening(
 
     effects = jax.vmap(_trajectory_effects)(points_unit_batch, orders_batch)
 
+    sigma_ddof = 1 if num_trajectories > 1 else 0
     return MorrisResult(
         mu_star=jnp.mean(jnp.abs(effects), axis=0),
         mu=jnp.mean(effects, axis=0),
-        sigma=jnp.std(effects, axis=0),
+        sigma=jnp.std(effects, axis=0, ddof=sigma_ddof),
         num_trajectories=num_trajectories,
         num_levels=num_levels,
     )

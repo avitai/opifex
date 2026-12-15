@@ -169,11 +169,11 @@ def sobol_indices(
     y_a = jnp.asarray(model(a), dtype=dtype)
     y_b = jnp.asarray(model(b), dtype=dtype)
 
-    selectors = jnp.eye(dim, dtype=dtype)
+    selectors = jnp.eye(dim, dtype=bool)
 
     def _eval_swapped(selector: jax.Array) -> jax.Array:
         """Evaluate the model on the pick-freeze matrix for one swapped dimension."""
-        ab = a * (jnp.asarray(1.0, dtype=dtype) - selector) + b * selector
+        ab = jnp.where(selector, b, a)
         return jnp.asarray(model(ab), dtype=dtype)
 
     y_ab = jax.vmap(_eval_swapped)(selectors)  # shape (d, N, *out_shape)

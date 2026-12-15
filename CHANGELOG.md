@@ -22,6 +22,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preconditioned variational data assimilation and Variational Bias Correction composed on
   `LBFGSSolver` and generic `step_fn(state, step_input)` rollouts.
 
+### Fixed
+
+- `opifex.uncertainty.scientific.polynomial_chaos`: preserve input floating-point dtype in
+  `_hermite_basis` `gammaln` (restoring full `float64` precision) and use
+  `jax.lax.Precision.HIGHEST` on PCE surrogate matrix-vector evaluations.
+- `opifex.solvers.stiff_ode.solve_event_stiff_ode`: skip stiff stepping on zero-length
+  coinciding knots via `jax.lax.cond` (eliminating wasted steps and fake 1-unit divergence
+  risk) and report exact active step counts in `stats["num_steps"]`.
+- `opifex.uncertainty.sensitivity`: compute unbiased `ddof=1` sample standard deviation in
+  `morris_screening` for `num_trajectories > 1` (Morris 1991 eq. 2), and use exact
+  `jnp.where` pick-freeze column selection in `sobol_indices`.
+
+### Breaking
+
+- `opifex.uncertainty.scientific.polynomial_chaos`: unified Legendre PCE basis
+  (`_legendre_basis`) and Gauss-Legendre quadrature (`gauss_quadrature(family="legendre")`)
+  to the canonical `Uniform[-1, 1]` probability measure (mass `1`, orthonormal factor
+  `sqrt(2n + 1)`), matching Hermite/Laguerre/Jacobi so `pce_summary` and `pce_mean_variance`
+  return exact `Uniform[-1, 1]` moments without manual rescaling.
+
 ## [0.2.24] - 2026-12-14
 
 ### Added

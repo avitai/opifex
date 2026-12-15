@@ -238,3 +238,45 @@ class TestEventDrivenStiffODE:
             method=Rodas4(num_steps=4),
         )
         assert int(bad.status) == int(Status.INITIAL_FAILURE)
+
+    def test_zero_length_coinciding_knots_do_not_step_or_diverge(self) -> None:
+        """Zero-span coinciding knots skip stiff stepping and report exact active step counts."""
+        with jax.enable_x64(True):
+            # dy/dt = y^2 with y(0) = 2.0 blows up at t = 0.5; integrating only to t = 0.1
+            # with a coinciding t=0 event must never step onto a fake [0, 1] interval.
+            def _blowup_rhs(_t: jax.Array, y: jax.Array, scale: jax.Array) -> jax.Array:
+                return scale * (y * y)
+
+            def _obj(scale: jax.Array) -> jax.Array:
+                sol = solve_event_stiff_ode(
+                    _blowup_rhs,
+                    jnp.array([1.0], dtype=jnp.float64),
+                    t0=0.0,
+                    save_ts=jnp.array([0.0, 0.1], dtype=jnp.float64),
+                    events=EventSchedule(
+                        event_times=jnp.array([0.0], dtype=jnp.float64),
+                        event_deltas=jnp.array([[1.0]], dtype=jnp.float64),
+                    ),
+                    args=scale,
+                    method=Rodas4(num_steps=8),
+                )
+                return sol.fields["y"][-1, 0]
+
+            sol = solve_event_stiff_ode(
+                _blowup_rhs,
+                jnp.array([1.0], dtype=jnp.float64),
+                t0=0.0,
+                save_ts=jnp.array([0.0, 0.1], dtype=jnp.float64),
+                events=EventSchedule(
+                    event_times=jnp.array([0.0], dtype=jnp.float64),
+                    event_deltas=jnp.array([[1.0]], dtype=jnp.float64),
+                ),
+                args=jnp.asarray(1.0, dtype=jnp.float64),
+                method=Rodas4(num_steps=8),
+            )
+            # Only 1 active segment ([0.0, 0.1]) out of 3 knots (t=0 evt, t=0 save, t=0.1 save).
+            assert int(sol.stats["num_steps"]) == 8
+            # Exact solution: y(t) = 1 / (1/2 - t) = 2.5 at t=0.1.
+            assert float(sol.fields["y"][-1, 0]) == pytest.approx(2.5, rel=1e-7)
+            g = jax.grad(_obj)(jnp.asarray(1.0, dtype=jnp.float64))
+            assert bool(jnp.isfinite(g))

@@ -791,44 +791,62 @@ def solve_event_stiff_ode(
         return dy_flat.astype(dtype)
 
     zero_t = jnp.asarray(0.0, dtype=dtype)
-    one_t = jnp.asarray(1.0, dtype=dtype)
     substep_indices = jnp.arange(steps_per_segment, dtype=jnp.int32)
+    dummy_dt = jnp.asarray(1.0e-6, dtype=dtype)
+    zero_steps = jnp.asarray(0, dtype=jnp.int32)
+    seg_steps = jnp.asarray(steps_per_segment, dtype=jnp.int32)
 
     def _segment_step(
         carry: tuple[jax.Array, jax.Array],
         knot: tuple[jax.Array, jax.Array],
-    ) -> tuple[tuple[jax.Array, jax.Array], jax.Array]:
-        """Advance across one knot interval with double-where zero-dt guard and event impulse."""
+    ) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+        """Advance across one knot interval, skipping zero-span knots via ``lax.cond``."""
         y_curr, t_curr = carry
         t_target, delta = knot
         has_span = (t_target - t_curr) > zero_t
-        safe_t_target = jnp.where(has_span, t_target, t_curr + one_t)
+        safe_t_target = jnp.where(has_span, t_target, t_curr + dummy_dt)
 
-        def _one_substep(y_k: jax.Array, idx: jax.Array) -> tuple[jax.Array, None]:
-            t_c = _grid_time_at_index(
-                idx,
-                t_curr,
-                safe_t_target,
-                num_steps=steps_per_segment,
-                grid=grid,
-                geometric_ratio=geometric_ratio,
-            )
-            t_n = _grid_time_at_index(
-                idx + 1,
-                t_curr,
-                safe_t_target,
-                num_steps=steps_per_segment,
-                grid=grid,
-                geometric_ratio=geometric_ratio,
-            )
-            return step_fn(rhs_vec, t_c, t_n, y_k), None
+        def _integrate_span(
+            operands: tuple[jax.Array, jax.Array, jax.Array],
+        ) -> jax.Array:
+            y_init, t_start, t_end = operands
 
-        substep_kernel = jax.checkpoint(_one_substep) if checkpoint else _one_substep
-        y_integrated, _ = jax.lax.scan(substep_kernel, y_curr, substep_indices)
-        y_after = jnp.where(has_span, y_integrated, y_curr) + delta
-        return (y_after, jnp.where(has_span, t_target, t_curr)), y_after
+            def _one_substep(y_k: jax.Array, idx: jax.Array) -> tuple[jax.Array, None]:
+                t_c = _grid_time_at_index(
+                    idx,
+                    t_start,
+                    t_end,
+                    num_steps=steps_per_segment,
+                    grid=grid,
+                    geometric_ratio=geometric_ratio,
+                )
+                t_n = _grid_time_at_index(
+                    idx + 1,
+                    t_start,
+                    t_end,
+                    num_steps=steps_per_segment,
+                    grid=grid,
+                    geometric_ratio=geometric_ratio,
+                )
+                return step_fn(rhs_vec, t_c, t_n, y_k), None
 
-    _, knot_states = jax.lax.scan(_segment_step, (y0_vec, t0_arr), (sorted_times, sorted_deltas))
+            substep_kernel = jax.checkpoint(_one_substep) if checkpoint else _one_substep
+            y_integrated, _ = jax.lax.scan(substep_kernel, y_init, substep_indices)
+            return y_integrated
+
+        y_advanced = jax.lax.cond(
+            has_span,
+            _integrate_span,
+            lambda operands: operands[0],
+            (y_curr, t_curr, safe_t_target),
+        )
+        y_after = y_advanced + delta
+        active_steps = jnp.where(has_span, seg_steps, zero_steps)
+        return (y_after, jnp.where(has_span, t_target, t_curr)), (y_after, active_steps)
+
+    _, (knot_states, active_steps) = jax.lax.scan(
+        _segment_step, (y0_vec, t0_arr), (sorted_times, sorted_deltas)
+    )
     saved_y_vec = knot_states[save_positions]
     status = _event_schedule_status(t0_arr, save_ts_arr, evt_ts, saved_y_vec)
     num_segments = int(sorted_times.shape[0])
@@ -837,7 +855,7 @@ def solve_event_stiff_ode(
         metrics={"final_norm": optax.safe_norm(saved_y_vec[-1], 0.0)},
         status=status,
         stats={
-            "num_steps": jnp.asarray(num_segments * steps_per_segment, dtype=jnp.int32),
+            "num_steps": jnp.sum(active_steps, dtype=jnp.int32),
             "num_segments": jnp.asarray(num_segments, dtype=jnp.int32),
         },
     )
