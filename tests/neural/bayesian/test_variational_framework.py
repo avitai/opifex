@@ -1,8 +1,7 @@
 """Tests for variational inference framework.
 
-Tests the core variational components that don't require distrax.
-The MeanFieldGaussian.log_prob and kl_divergence methods require
-distrax and are tested separately in the Bayesian FNO example.
+``test_mean_field_gaussian_densities.py`` tests ``MeanFieldGaussian.log_prob`` and
+``kl_divergence``.
 """
 
 import dataclasses
