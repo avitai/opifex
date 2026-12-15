@@ -5,7 +5,12 @@ import jax.numpy as jnp
 import pytest
 
 from opifex.geometry import SE2Group, SO2Group
-from opifex.geometry.algebra.groups import SE3Group, SO3Group
+from opifex.geometry.algebra import (
+    kabsch_rotation,
+    SE3Group,
+    SO3Group,
+    weighted_kabsch_align,
+)
 
 
 class TestSO3Group:
@@ -255,3 +260,181 @@ class TestSE2Group:
         T_batch = jax.jit(jax.vmap(se2.exp_map))(batch_xi)
         assert T_batch.shape == (2, 3, 3)
         assert jax.jit(lambda g, x: g.log_map(g.exp_map(x)))(se2, batch_xi).shape == (2, 3)
+
+
+class TestWeightedKabsch:
+    """Tests for weighted Kabsch-Umeyama SO(3)/SE(3) rigid alignment."""
+
+    def test_recovers_exact_rigid_transform_float64_and_float32(self):
+        """Recovers known (R, t) and aligned coordinates under non-uniform weights."""
+        so3 = SO3Group()
+        with jax.enable_x64(True):
+            source = jnp.array(
+                [
+                    [0.0, 0.0, 0.0],
+                    [1.5, 0.2, -0.4],
+                    [-0.3, 2.1, 0.7],
+                    [0.8, -1.1, 1.9],
+                    [-1.4, -0.5, -1.2],
+                ],
+                dtype=jnp.float64,
+            )
+            r_true = so3.exp_map(jnp.array([0.4, -0.9, 0.6], dtype=jnp.float64))
+            t_true = jnp.array([2.5, -1.3, 0.7], dtype=jnp.float64)
+            target = source @ r_true.T + t_true
+            weights = jnp.array([1.0, 2.5, 0.5, 3.0, 1.5], dtype=jnp.float64)
+
+            rot, trans = kabsch_rotation(source, target, weights)
+            assert rot.dtype == jnp.float64
+            assert jnp.allclose(rot @ rot.T, jnp.eye(3, dtype=jnp.float64), atol=1e-13)
+            assert jnp.allclose(jnp.linalg.det(rot), 1.0, atol=1e-13)
+            assert jnp.allclose(rot, r_true, atol=1e-12)
+            assert jnp.allclose(trans, t_true, atol=1e-12)
+
+            aligned = weighted_kabsch_align(source, target, weights)
+            assert jnp.allclose(aligned, target, atol=1e-12)
+
+        # Float32 parity
+        source32 = source.astype(jnp.float32)
+        target32 = target.astype(jnp.float32)
+        weights32 = weights.astype(jnp.float32)
+        rot32, trans32 = kabsch_rotation(source32, target32, weights32)
+        assert rot32.dtype == jnp.float32
+        assert jnp.allclose(jnp.linalg.det(rot32), 1.0, atol=1e-5)
+        assert jnp.allclose(source32 @ rot32.T + trans32, target32, atol=1e-5)
+
+    def test_enforces_proper_rotation_on_reflected_cloud(self):
+        """Mirror-reflected targets still yield a proper rotation with det == +1."""
+        with jax.enable_x64(True):
+            source = jnp.array(
+                [
+                    [1.0, 0.0, 0.0],
+                    [0.0, 2.0, 0.0],
+                    [0.0, 0.0, 3.0],
+                    [-1.0, -1.0, -1.0],
+                ],
+                dtype=jnp.float64,
+            )
+            # Mirror reflection across the xy-plane (det == -1)
+            target = source.at[:, 2].set(-source[:, 2])
+            rot, trans = kabsch_rotation(source, target)
+            assert jnp.allclose(jnp.linalg.det(rot), 1.0, atol=1e-13)
+            assert jnp.allclose(rot @ rot.T, jnp.eye(3, dtype=jnp.float64), atol=1e-13)
+            aligned = source @ rot.T + trans
+            # Must beat identity on weighted squared distance
+            err_aligned = jnp.sum((aligned - target) ** 2)
+            err_ident = jnp.sum((source - target) ** 2)
+            assert float(err_aligned) <= float(err_ident) + 1e-12
+
+    def test_sanitizes_masked_nans_and_all_zero_weights(self):
+        """Zero-weighted NaN rows are ignored and all-zero weights return (I, 0)."""
+        so3 = SO3Group()
+        with jax.enable_x64(True):
+            base_src = jnp.array(
+                [[0.0, 0.0, 0.0], [1.2, 0.3, -0.5], [-0.4, 1.8, 0.9], [0.7, -0.9, 1.4]],
+                dtype=jnp.float64,
+            )
+            r_true = so3.exp_map(jnp.array([-0.5, 0.3, 0.8], dtype=jnp.float64))
+            t_true = jnp.array([1.0, -2.0, 0.5], dtype=jnp.float64)
+            base_tgt = base_src @ r_true.T + t_true
+
+            nan_row = jnp.array([[jnp.nan, jnp.inf, -jnp.inf]], dtype=jnp.float64)
+            src_padded = jnp.concatenate([base_src, nan_row], axis=0)
+            tgt_padded = jnp.concatenate([base_tgt, nan_row], axis=0)
+            weights = jnp.array([1.0, 2.0, 1.5, 0.5, 0.0], dtype=jnp.float64)
+
+            rot, trans = kabsch_rotation(src_padded, tgt_padded, weights)
+            assert jnp.allclose(rot, r_true, atol=1e-12)
+            assert jnp.allclose(trans, t_true, atol=1e-12)
+
+            # All-zero weights -> identity rotation and zero translation with finite grads
+            zero_w = jnp.zeros(4, dtype=jnp.float64)
+            rot_z, trans_z = kabsch_rotation(base_src, base_tgt, zero_w)
+            assert jnp.allclose(rot_z, jnp.eye(3, dtype=jnp.float64), atol=1e-13)
+            assert jnp.allclose(trans_z, jnp.zeros(3, dtype=jnp.float64), atol=1e-13)
+
+            grad_src = jax.grad(lambda s: jnp.sum(weighted_kabsch_align(s, base_tgt, zero_w)))(
+                base_src
+            )
+            assert bool(jnp.isfinite(grad_src).all())
+
+    def test_autodiff_matches_finite_diff_and_stays_finite_on_degeneracies(self):
+        """Reverse/forward AD matches finite differences and is finite on planar/zero clouds."""
+        with jax.enable_x64(True):
+            source = jnp.array(
+                [[0.1, -0.4, 0.2], [1.6, 0.5, -0.3], [-0.5, 2.0, 0.8], [0.9, -1.2, 1.7]],
+                dtype=jnp.float64,
+            )
+            target = jnp.array(
+                [[-0.3, 0.7, 1.1], [0.9, 1.4, 0.2], [1.2, -0.8, 1.9], [-1.1, 0.2, -0.6]],
+                dtype=jnp.float64,
+            )
+            weights = jnp.array([1.0, 1.5, 0.8, 2.0], dtype=jnp.float64)
+
+            def loss_fn(src: jax.Array) -> jax.Array:
+                aligned = weighted_kabsch_align(src, target, weights)
+                return jnp.sum(
+                    aligned * jnp.linspace(0.5, 1.5, 12, dtype=jnp.float64).reshape(4, 3)
+                )
+
+            grad_ad = jax.grad(loss_fn)(source)
+            eps = 1e-6
+            grad_fd = jnp.zeros_like(source)
+            for i in range(4):
+                for j in range(3):
+                    e = jnp.zeros_like(source).at[i, j].set(eps)
+                    grad_fd = grad_fd.at[i, j].set(
+                        (loss_fn(source + e) - loss_fn(source - e)) / (2 * eps)
+                    )
+            assert jnp.allclose(grad_ad, grad_fd, rtol=1e-6, atol=1e-7)
+
+            # Degenerate identical & planar clouds must produce finite gradients
+            planar = jnp.array(
+                [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+                dtype=jnp.float64,
+            )
+            for deg_src, deg_tgt in [
+                (source, source),
+                (planar, planar),
+                (jnp.zeros((4, 3)), planar),
+            ]:
+                g_s, g_t = jax.grad(
+                    lambda s, t: jnp.sum(weighted_kabsch_align(s, t)),
+                    argnums=(0, 1),
+                )(deg_src, deg_tgt)
+                assert bool(jnp.isfinite(g_s).all())
+                assert bool(jnp.isfinite(g_t).all())
+
+    def test_stop_gradient_and_batched_jit_vmap(self):
+        """stop_gradient blocks target gradients and supports batched jit/vmap."""
+        so3 = SO3Group()
+        with jax.enable_x64(True):
+            source = jnp.array(
+                [[0.0, 0.0, 0.0], [1.3, 0.1, -0.4], [-0.2, 1.9, 0.6], [0.6, -0.8, 1.5]],
+                dtype=jnp.float64,
+            )
+            r_true = so3.exp_map(jnp.array([0.3, -0.5, 0.2], dtype=jnp.float64))
+            target = source @ r_true.T + jnp.array([0.4, -0.6, 1.1], dtype=jnp.float64)
+            weights = jnp.array([1.0, 2.0, 1.0, 1.5], dtype=jnp.float64)
+
+            g_src, g_tgt = jax.grad(
+                lambda s, t: jnp.sum(weighted_kabsch_align(s, t, weights, stop_gradient=True)),
+                argnums=(0, 1),
+            )(source, target)
+            assert jnp.allclose(g_tgt, jnp.zeros_like(target), atol=1e-13)
+            expected_g_src = jnp.broadcast_to(jnp.sum(r_true, axis=0), source.shape)
+            assert jnp.allclose(g_src, expected_g_src, atol=1e-12)
+
+        # Native batched (B, N, 3) + jit + vmap parity
+        src32 = source.astype(jnp.float32)
+        tgt32 = target.astype(jnp.float32)
+        w32 = weights.astype(jnp.float32)
+        src_b = jnp.stack([src32, src32 * 1.5], axis=0)
+        tgt_b = jnp.stack([tgt32, tgt32 * 1.5], axis=0)
+        w_b = jnp.stack([w32, w32], axis=0)
+
+        aligned_batched = jax.jit(weighted_kabsch_align)(src_b, tgt_b, w_b)
+        aligned_vmapped = jax.jit(jax.vmap(weighted_kabsch_align))(src_b, tgt_b, w_b)
+        assert aligned_batched.shape == (2, 4, 3)
+        assert jnp.allclose(aligned_batched, aligned_vmapped, atol=1e-5)
+        assert jnp.allclose(aligned_batched, tgt_b, atol=1e-5)
