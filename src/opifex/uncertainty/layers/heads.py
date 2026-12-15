@@ -27,6 +27,9 @@ from flax import nnx
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from flax.typing import PrecisionLike
+    from jax.typing import DTypeLike
+
 
 def _inverse_softplus(value: float) -> float:
     """Compute ``log(expm1(value))`` stably for ``value > 0``."""
@@ -52,6 +55,8 @@ class HeteroscedasticHead(nnx.Module):
         min_std: float = 1e-4,
         initial_std: float = 1.0,
         use_bias: bool = True,
+        param_dtype: DTypeLike = jnp.float32,
+        precision: PrecisionLike = None,
         rngs: nnx.Rngs,
     ) -> None:
         """Initialize the mean and scale linear projections.
@@ -62,6 +67,8 @@ class HeteroscedasticHead(nnx.Module):
             min_std: Strictly positive lower floor added to ``softplus(raw_scale)``.
             initial_std: Target initial predictive standard deviation (``> min_std``).
             use_bias: Whether linear projections include bias parameters.
+            param_dtype: Parameter storage dtype forwarded to ``nnx.Linear``.
+            precision: Optional XLA matmul precision forwarded to ``nnx.Linear``.
             rngs: Parameter initialization RNGs (consumed at construction only).
 
         Raises:
@@ -85,12 +92,21 @@ class HeteroscedasticHead(nnx.Module):
         self.initial_std = float(initial_std)
         self.use_bias = bool(use_bias)
 
-        self.mean_proj = nnx.Linear(in_features, out_features, use_bias=use_bias, rngs=rngs)
+        self.mean_proj = nnx.Linear(
+            in_features,
+            out_features,
+            use_bias=use_bias,
+            param_dtype=param_dtype,
+            precision=precision,
+            rngs=rngs,
+        )
         bias_value = _inverse_softplus(self.initial_std - self.min_std)
         self.scale_proj = nnx.Linear(
             in_features,
             out_features,
             use_bias=use_bias,
+            param_dtype=param_dtype,
+            precision=precision,
             bias_init=nnx.initializers.constant(bias_value),
             rngs=rngs,
         )
@@ -128,6 +144,8 @@ class QuantileHead(nnx.Module):
         quantiles: Sequence[float] = (0.1, 0.5, 0.9),
         min_gap: float = 0.0,
         use_bias: bool = True,
+        param_dtype: DTypeLike = jnp.float32,
+        precision: PrecisionLike = None,
         rngs: nnx.Rngs,
     ) -> None:
         """Initialize the non-crossing quantile linear projection.
@@ -138,6 +156,8 @@ class QuantileHead(nnx.Module):
             quantiles: Strictly increasing nominal quantile levels in ``(0, 1)``.
             min_gap: Non-negative lower bound on spacing between adjacent quantiles.
             use_bias: Whether the linear projection includes a bias term.
+            param_dtype: Parameter storage dtype forwarded to ``nnx.Linear``.
+            precision: Optional XLA matmul precision forwarded to ``nnx.Linear``.
             rngs: Parameter initialization RNGs (consumed at construction only).
 
         Raises:
@@ -168,6 +188,8 @@ class QuantileHead(nnx.Module):
             in_features,
             out_features * len(q_tuple),
             use_bias=use_bias,
+            param_dtype=param_dtype,
+            precision=precision,
             rngs=rngs,
         )
 

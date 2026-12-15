@@ -242,3 +242,30 @@ class TestNonlinearPropagation:
             propagate_box_intervals(_lin, lo, hi, num_samples=8, discrepancy_half_width=-0.1)
         with pytest.raises(ValueError, match="2-D"):
             propagate_joint_samples(_lin, jnp.ones((1, 2)))
+
+    def test_heads_forward_precision_and_param_dtype(self) -> None:
+        with jax.enable_x64(True):
+            het64 = HeteroscedasticHead(
+                4,
+                2,
+                param_dtype=jnp.float64,
+                precision=jax.lax.Precision.HIGHEST,
+                rngs=nnx.Rngs(11),
+            )
+            assert het64.mean_proj.precision == jax.lax.Precision.HIGHEST
+            assert het64.scale_proj.precision == jax.lax.Precision.HIGHEST
+            assert het64.mean_proj.kernel[...].dtype == jnp.float64
+            m64, s64 = het64(jnp.ones((2, 4), dtype=jnp.float64))
+            assert m64.dtype == jnp.float64 and s64.dtype == jnp.float64
+
+            q64 = QuantileHead(
+                4,
+                2,
+                quantiles=(0.1, 0.9),
+                param_dtype=jnp.float64,
+                precision=jax.lax.Precision.HIGHEST,
+                rngs=nnx.Rngs(12),
+            )
+            assert q64.proj.precision == jax.lax.Precision.HIGHEST
+            assert q64.proj.kernel[...].dtype == jnp.float64
+            assert q64(jnp.ones((2, 4), dtype=jnp.float64)).dtype == jnp.float64

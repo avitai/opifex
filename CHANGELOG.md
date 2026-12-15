@@ -14,12 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `opifex.uncertainty.layers.{HeteroscedasticHead,QuantileHead}`: accept optional `param_dtype` and `precision` arguments forwarded to underlying `nnx.Linear` projections.
 - `MeanFieldGaussian.kl_divergence` returns
   `opifex.uncertainty.kernels.bayesian.diagonal_gaussian_kl`, the divergence the Bayesian layers
   use.
 
 ### Fixed
 
+- `opifex.geometry.algebra.groups`: sanitized zero-weighted `NaN` coordinates and all-zero weight masks in `principal_axis_rotations`, stabilized degenerate-eigenvalue forward/reverse AD via a custom-JVP symmetric eigendecomposition helper, and enforced `jax.lax.Precision.HIGHEST` across `SO2Group`, `SE2Group`, `SO3Group`, and `SE3Group` contractions.
 - `MeanFieldGaussian.kl_divergence` raises `ValueError` for a non-positive `prior_std`. It returned
   a finite value for a negative one and NaN for zero.
 - `opifex[probabilistic]` accepted distrax releases that raise `AttributeError` on jax 0.11 when a
