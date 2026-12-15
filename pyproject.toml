@@ -67,8 +67,12 @@ dependencies = [
   # substrax.solver (Status, is_successful, combine_statuses, message, guard_unconverged_tangents)
   # and substrax.testing.accuracy.mixed_condition_number.
   "substrax>=0.1.45,<0.1.46",
+  # opifex.neural.bayesian scores variational posteriors with distrax. Up to 0.1.8 distrax calls
+  # jax.core.valid_jaxtype, which jax 0.11 removed, so a distribution returned from jax.jit or
+  # jax.vmap raises AttributeError.
+  "distrax>=0.1.9",
   # TensorFlow Probability's JAX substrate supplies bessel_ive for the periodic state-space
-  # kernels, as in bayesnewton. It was already installed through avitai-artifex -> distrax.
+  # kernels, as in bayesnewton.
   "tfp-nightly>=0.26.0.dev20251024"
 ]
 description = "Scientific machine learning for JAX/Flax NNX: neural operators, physics-informed networks, E(3)-equivariant atomistic potentials, differentiable DFT, SINDy equation discovery and uncertainty quantification, with PDEBench benchmarking"
@@ -79,16 +83,16 @@ requires-python = ">=3.12,<3.14"
 version = "0.2.26"
 
 [project.optional-dependencies]
-all = ["opifex[cuda12,dev,docs,mlflow,platform,probabilistic,profiling,scientific-data,test]"]
+all = ["opifex[cuda12,dev,docs,mlflow,platform,profiling,scientific-data,test]"]
 all-cpu = [
   # CPU-only installation with all development dependencies (no GPU)
   # Use for Linux CPU-only or macOS Intel systems
-  "opifex[dev,docs,mlflow,probabilistic,test,profiling]"
+  "opifex[dev,docs,mlflow,test,profiling]"
 ]
 all-macos = [
   # macOS Apple Silicon with Metal acceleration
   # Use for macOS ARM64 systems with Metal GPU support
-  "opifex[dev,docs,metal,mlflow,probabilistic,test]"
+  "opifex[dev,docs,metal,mlflow,test]"
 ]
 cuda-dev = [
   # Comprehensive CUDA development environment
@@ -222,15 +226,6 @@ platform = [
   "alembic>=1.13.0",
   "psycopg2-binary>=2.9.0",
   "pgcli>=4.0.0"
-]
-# Variational inference via distrax and TensorFlow Probability. Kept out of the base
-# install: tf-keras is what pulls TensorFlow into a JAX-native package, TFP is already
-# registered as an OPTIONAL backend in uncertainty/inference_backends/optional.py, and
-# the single distrax import site (neural/bayesian/variational_framework.py) is lazy.
-# The exact nightly pin is dropped: nightlies get pruned from PyPI.
-probabilistic = [
-  "distrax>=0.1.0,<0.2.0",
-  "tf-keras>=2.19.0"
 ]
 profiling = [
   # Performance profiling and analysis dependencies
@@ -883,7 +878,6 @@ max-complexity = 10 # Rule 2 (SRP): functions above this must be decomposed
 "src/opifex/geometry/topology/graphs.py" = ["ANN202"]
 "src/opifex/neural/bayesian/calibration_tools.py" = ["ANN001", "ANN202"]
 "src/opifex/neural/bayesian/probabilistic_pinns.py" = ["ANN202"]
-"src/opifex/neural/bayesian/variational_framework.py" = ["ANN202"]
 "src/opifex/neural/operators/common/tensor_ops.py" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202"]
 "src/opifex/neural/operators/fno/amortized.py" = ["ANN003"]
 "src/opifex/neural/operators/fno/factorized.py" = ["ANN001", "ANN202"]

@@ -100,7 +100,7 @@ uv add "opifex[cuda12]"  # Linux NVIDIA GPU wheels (CUDA 12)
 uv add "opifex[mlflow]"  # MLflow experiment tracking via substrax[mlflow]
 ```
 
-Optional extras cover specialized subsystems: `cuda12` (Linux NVIDIA GPU), `metal` (Apple Silicon), `mlflow` (MLflow tracking), `scientific-data` (PDEBench HDF5, VTK meshes, Grain), `neural-dft` (ASE/PySCF), `quantum-chemistry` (QCEngine/Basis Set Exchange), `probabilistic` (Distrax/TFP variational backends), `platform` (FastAPI/SQLAlchemy serving & registry), `profiling` (TensorBoard JAX profiler), and `pdebench` (PyTorch reference comparison). Benchmark reference tooling (`exponax`) is provided in the `benchmark` dependency group (`uv sync --group benchmark`).
+Optional extras cover specialized subsystems: `cuda12` (Linux NVIDIA GPU), `metal` (Apple Silicon), `mlflow` (MLflow tracking), `scientific-data` (PDEBench HDF5, VTK meshes, Grain), `neural-dft` (ASE/PySCF), `quantum-chemistry` (QCEngine/Basis Set Exchange), `platform` (FastAPI/SQLAlchemy serving & registry), `profiling` (TensorBoard JAX profiler), and `pdebench` (PyTorch reference comparison). Benchmark reference tooling (`exponax`) is provided in the `benchmark` dependency group (`uv sync --group benchmark`).
 
 To work on opifex itself, clone the repository and use the managed environment:
 

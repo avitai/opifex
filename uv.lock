@@ -3775,6 +3775,7 @@ dependencies = [
     { name = "blackjax" },
     { name = "calibrax", extra = ["publication"] },
     { name = "datarax" },
+    { name = "distrax" },
     { name = "flax" },
     { name = "jax" },
     { name = "jaxtyping" },
@@ -3801,7 +3802,6 @@ all = [
     { name = "beartype" },
     { name = "build" },
     { name = "coverage" },
-    { name = "distrax" },
     { name = "fastapi" },
     { name = "grain" },
     { name = "greenlet" },
@@ -3859,7 +3859,6 @@ all = [
     { name = "substrax", extra = ["mlflow", "modal", "notebooks", "testing"] },
     { name = "tensorboard-plugin-profile" },
     { name = "tensorflow" },
-    { name = "tf-keras" },
     { name = "twine" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -3871,7 +3870,6 @@ all-cpu = [
     { name = "beartype" },
     { name = "build" },
     { name = "coverage" },
-    { name = "distrax" },
     { name = "fastapi" },
     { name = "grain" },
     { name = "greenlet" },
@@ -3915,7 +3913,6 @@ all-cpu = [
     { name = "substrax", extra = ["mlflow", "modal", "notebooks", "testing"] },
     { name = "tensorboard-plugin-profile" },
     { name = "tensorflow" },
-    { name = "tf-keras" },
     { name = "twine" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -3927,7 +3924,6 @@ all-macos = [
     { name = "beartype" },
     { name = "build" },
     { name = "coverage" },
-    { name = "distrax" },
     { name = "fastapi" },
     { name = "grain" },
     { name = "greenlet" },
@@ -3970,7 +3966,6 @@ all-macos = [
     { name = "ruff" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "substrax", extra = ["mlflow", "modal", "notebooks", "testing"] },
-    { name = "tf-keras" },
     { name = "twine" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -4152,10 +4147,6 @@ platform = [
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn", extra = ["standard"] },
 ]
-probabilistic = [
-    { name = "distrax" },
-    { name = "tf-keras" },
-]
 profiling = [
     { name = "tensorboard-plugin-profile" },
     { name = "tensorflow" },
@@ -4224,7 +4215,7 @@ requires-dist = [
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.9.2" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.9.2" },
     { name = "datarax", specifier = ">=0.1.21,<0.1.22" },
-    { name = "distrax", marker = "extra == 'probabilistic'", specifier = ">=0.1.0,<0.2.0" },
+    { name = "distrax", specifier = ">=0.1.9" },
     { name = "fastapi", marker = "extra == 'platform'", specifier = ">=0.115.13" },
     { name = "flax", specifier = ">=0.12.10" },
     { name = "grain", marker = "extra == 'scientific-data'", specifier = ">=0.2.3" },
@@ -4267,10 +4258,10 @@ requires-dist = [
     { name = "nvidia-nvjitlink-cu12", marker = "extra == 'cuda12'", specifier = ">=12.8" },
     { name = "nvidia-nvtx-cu12", marker = "extra == 'cuda12'", specifier = ">=12.8" },
     { name = "opifex", extras = ["cuda12", "dev"], marker = "extra == 'cuda-dev'" },
-    { name = "opifex", extras = ["cuda12", "dev", "docs", "mlflow", "platform", "probabilistic", "profiling", "scientific-data", "test"], marker = "extra == 'all'" },
+    { name = "opifex", extras = ["cuda12", "dev", "docs", "mlflow", "platform", "profiling", "scientific-data", "test"], marker = "extra == 'all'" },
     { name = "opifex", extras = ["cuda12", "dev", "neural-dft", "quantum-chemistry"], marker = "extra == 'opifex-dev'" },
-    { name = "opifex", extras = ["dev", "docs", "metal", "mlflow", "probabilistic", "test"], marker = "extra == 'all-macos'" },
-    { name = "opifex", extras = ["dev", "docs", "mlflow", "probabilistic", "test", "profiling"], marker = "extra == 'all-cpu'" },
+    { name = "opifex", extras = ["dev", "docs", "metal", "mlflow", "test"], marker = "extra == 'all-macos'" },
+    { name = "opifex", extras = ["dev", "docs", "mlflow", "test", "profiling"], marker = "extra == 'all-cpu'" },
     { name = "opifex", extras = ["mlflow"], marker = "extra == 'test'" },
     { name = "opifex", extras = ["platform"], marker = "extra == 'test'" },
     { name = "opifex", extras = ["scientific-data"], marker = "extra == 'test'" },
@@ -4326,14 +4317,13 @@ requires-dist = [
     { name = "tensorboard-plugin-profile", marker = "extra == 'profiling'", specifier = ">=2.20.6" },
     { name = "tensorflow", marker = "extra == 'profiling'", specifier = ">=2.20.0" },
     { name = "tensorly", specifier = ">=0.9.0" },
-    { name = "tf-keras", marker = "extra == 'probabilistic'", specifier = ">=2.19.0" },
     { name = "tfp-nightly", specifier = ">=0.26.0.dev20251024" },
     { name = "torch", marker = "extra == 'pdebench'", specifier = ">=2.0.0" },
     { name = "tqdm", specifier = ">=4.67.1" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=4.0.2" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'platform'", specifier = ">=0.34.3" },
 ]
-provides-extras = ["all", "all-cpu", "all-macos", "cuda-dev", "cuda12", "dev", "docs", "metal", "mlflow", "neural-dft", "opifex-dev", "pdebench", "platform", "probabilistic", "profiling", "quantum-chemistry", "scientific-data", "test"]
+provides-extras = ["all", "all-cpu", "all-macos", "cuda-dev", "cuda12", "dev", "docs", "metal", "mlflow", "neural-dft", "opifex-dev", "pdebench", "platform", "profiling", "quantum-chemistry", "scientific-data", "test"]
 
 [package.metadata.requires-dev]
 benchmark = [{ name = "exponax", specifier = ">=0.2.0" }]
@@ -6243,18 +6233,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/46/79/cf31d7a93a8fdc6aa0fbb665be84426a8c5a557d9240b6239e9e11e35fc5/termcolor-3.3.0.tar.gz", hash = "sha256:348871ca648ec6a9a983a13ab626c0acce02f515b9e1983332b17af7979521c5", size = 14434, upload-time = "2025-12-29T12:55:21.882Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/33/d1/8bb87d21e9aeb323cc03034f5eaf2c8f69841e40e4853c2627edf8111ed3/termcolor-3.3.0-py3-none-any.whl", hash = "sha256:cf642efadaf0a8ebbbf4bc7a31cec2f9b5f21a9f726f4ccbb08192c9c26f43a5", size = 7734, upload-time = "2025-12-29T12:55:20.718Z" },
-]
-
-[[package]]
-name = "tf-keras"
-version = "2.20.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "tensorflow" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/42/38/6060f6c7472439bb3890b9094d69d31d9f8d5da123b16c738773e70fff91/tf_keras-2.20.1.tar.gz", hash = "sha256:884be5938fb0b2b53b1583c1ae2b660ef87215377c29b5b6a77fd221b472aeaf", size = 1254487, upload-time = "2025-09-04T21:23:41.81Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/85/6b/d9a8202bfe5c9e3b078cf550bafab962aa9d6b1a1f1180f0065399d4c9b2/tf_keras-2.20.1-py3-none-any.whl", hash = "sha256:3f0e0a34d9a4c8758f24fdc1053e6e335f16ab5534c7d34f1899b8924779760c", size = 1694335, upload-time = "2025-09-04T21:23:40.153Z" },
 ]
 
 [[package]]

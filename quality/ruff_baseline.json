@@ -155,9 +155,6 @@
     "src/opifex/neural/bayesian/probabilistic_pinns.py": {
       "ANN202": 1
     },
-    "src/opifex/neural/bayesian/variational_framework.py": {
-      "ANN202": 1
-    },
     "src/opifex/neural/operators/common/tensor_ops.py": {
       "ANN001": 2,
       "ANN002": 1,

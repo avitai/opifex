@@ -8,46 +8,19 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Mapping, Sequence  # noqa: TC003 — imported at runtime by design
+from typing import Any
 
+import distrax
 import jax
 import jax.flatten_util
 import jax.numpy as jnp
 from flax import nnx
+from jaxtyping import Array, Float  # noqa: TC002 — imported at runtime by design
 
 from opifex.uncertainty.kernels.bayesian import diagonal_gaussian_kl
 from opifex.uncertainty.objectives import ObjectiveConfig, UQLossComponents
 from opifex.uncertainty.types import PredictiveDistribution
-
-
-# Lazy import for distrax to avoid tf_keras dependency issues
-_distrax_cache: dict[str, object] = {}
-
-
-def _get_distrax():  # type: ignore[return]
-    """Lazily import distrax to avoid import errors when tf_keras is not installed."""
-    if "module" not in _distrax_cache:
-        try:
-            import distrax  # type: ignore[import]
-
-            _distrax_cache["module"] = distrax
-        except ImportError as e:
-            msg = (
-                "distrax is required for variational inference but could not "
-                "be imported. This is often due to missing tf_keras. "
-                "Install with: pip install tf-keras"
-            )
-            raise ImportError(msg) from e
-    return _distrax_cache["module"]  # type: ignore[return-value]
-
-
-from typing import TYPE_CHECKING
-
-from jaxtyping import Array, Float  # noqa: TC002
-
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
-    from typing import Any
 
 
 @dataclasses.dataclass
@@ -164,12 +137,8 @@ class MeanFieldGaussian(nnx.Module):
         Returns:
             Log probabilities for each sample of shape (num_samples,).
         """
-        distrax = jax.tree.map(lambda x: x, _get_distrax())  # type: ignore # noqa: PGH003
-        return jnp.asarray(
-            distrax.MultivariateNormalDiag(self.mean[...], jnp.exp(self.log_std[...])).log_prob(
-                samples
-            )
-        )
+        posterior = distrax.MultivariateNormalDiag(self.mean[...], jnp.exp(self.log_std[...]))
+        return jnp.asarray(posterior.log_prob(samples))
 
     def kl_divergence(
         self, prior_mean: float | None = None, prior_std: float | None = None
