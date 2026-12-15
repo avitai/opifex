@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.optimization.second_order.LBFGSSolver` and `create_lbfgs_solver`: pure-JAX
+  matrix-free limited-memory BFGS minimizer (Nocedal & Wright 2006, Algorithm 7.4) on
+  `OptimizationProblem` / `Solution` with Strong Wolfe zoom line search and selectable
+  `ImplicitAdjoint` (defaulting to matrix-free `lsmr_tangent_solve`),
+  `RecursiveCheckpointAdjoint`, or `DirectAdjoint`.
+- `opifex.optimization.variational` (`BackgroundCovariance`, `DiagonalCovariance`,
+  `ObservationData`, `VarConfig`, `VarBCConfig`, `VarBCResult`, `WeakConstraint4DVarResult`,
+  `three_dvar`, `four_dvar`, `weak_constraint_four_dvar`): domain-agnostic square-root
+  preconditioned variational data assimilation and Variational Bias Correction composed on
+  `LBFGSSolver` and generic `step_fn(state, step_input)` rollouts.
+
 ## [0.2.24] - 2026-12-14
 
 ### Added

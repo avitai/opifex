@@ -27,7 +27,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
+from opifex.core.solver.adjoint import DirectAdjoint, ImplicitAdjoint, RecursiveCheckpointAdjoint
 
 
 class _ZoomSearchCarry(struct.PyTreeNode):
@@ -336,7 +336,7 @@ def run_zoom_linesearch(
     grad_init: jax.Array,
     *,
     max_linesearch_steps: int,
-    adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint,
+    adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint | DirectAdjoint,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Find a Strong Wolfe step length starting from unit quasi-Newton step ``alpha = 1``.
 
