@@ -90,6 +90,8 @@ Differentiable MPC frameworks with safety guarantees and PyTree-state implicit d
 
 ::: opifex.optimization.control.mpc
 
+::: opifex.optimization.control.projections
+
 ::: opifex.optimization.control.pytree_mpc
 
 ## Module Overview

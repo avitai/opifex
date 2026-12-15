@@ -18,6 +18,12 @@ from opifex.optimization.control.mpc import (
     RecedingHorizonController,
     SafetyCriticalMPC,
 )
+from opifex.optimization.control.projections import (
+    ActionBoundValue,
+    is_box_and_slew_feasible,
+    project_box_and_slew,
+    tighten_slew_reachability_tube,
+)
 from opifex.optimization.control.pytree_mpc import (
     PyTreeMPCConfig,
     PyTreeMPCResult,
@@ -36,6 +42,7 @@ from opifex.optimization.control.system_id import (
 
 
 __all__ = [
+    "ActionBoundValue",
     "BatchMPCResult",
     "BenchmarkValidationResult",
     "ConstraintProjector",
@@ -57,6 +64,9 @@ __all__ = [
     "SafetyCriticalMPC",
     "SystemDynamicsModel",
     "SystemIdentifier",
+    "is_box_and_slew_feasible",
+    "project_box_and_slew",
     "rollout_pytree_dynamics",
     "solve_pytree_mpc",
+    "tighten_slew_reachability_tube",
 ]

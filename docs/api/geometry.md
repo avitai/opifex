@@ -70,3 +70,9 @@ The `opifex.geometry` package provides tools for defining computational domains 
 Neighbour search over point clouds and the scatter reductions message passing uses.
 
 ::: opifex.geometry.graph
+
+## Lie groups and algebraic structures
+
+Pure-JAX planar and spatial Lie groups (`SO2Group`, `SE2Group`, `SO3Group`, `SE3Group`).
+
+::: opifex.geometry.algebra.groups
