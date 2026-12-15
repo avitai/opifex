@@ -131,28 +131,36 @@ def compute_boundary_residual(
 
 
 def _boundary_loss_term(
-    interior_x: jax.Array,
-    interior_pred: jax.Array,
     boundary: Mapping[str, Any],
     model: Callable[[jax.Array], jax.Array],
 ) -> jax.Array:
     """Return the scalar BC MSE for one ``boundary_conditions`` mapping.
 
-    The BC is evaluated at the dedicated boundary points ``boundary_x`` when
-    supplied (the B-PINN contract — BC data live on the boundary, not the
-    interior PDE collocation points). For backward compatibility, when no
-    ``boundary_x`` is given the BC is scored on the interior batch (legacy
-    single-value-over-domain behaviour). The returned value is the RAW mean
-    squared residual — no hidden multiplier — so ``ObjectiveConfig`` weights
-    remain the single source of truth.
+    The BC is evaluated at the boundary points ``boundary["boundary_x"]``
+    (the B-PINN contract: BC data live on the boundary, not on the interior
+    PDE collocation points). The returned value is the RAW mean squared
+    residual, with no hidden multiplier, so ``ObjectiveConfig`` weights remain
+    the single source of truth.
+
+    Args:
+        boundary: BC specification (see :func:`compute_boundary_residual`)
+            carrying ``boundary_x``, the coordinates the BC is enforced at.
+        model: The field ``u_theta(x)`` evaluated at the boundary points.
+
+    Returns:
+        Scalar mean squared boundary residual.
+
+    Raises:
+        ValueError: when the mapping carries no ``boundary_x``.
     """
     boundary_x = boundary.get("boundary_x")
-    if boundary_x is not None:
-        x_b = jnp.asarray(boundary_x)
-        y_b = model(x_b)
-    else:
-        x_b = interior_x
-        y_b = interior_pred
+    if boundary_x is None:
+        raise ValueError(
+            "boundary_conditions requires 'boundary_x', the coordinates at "
+            "which the boundary condition is enforced."
+        )
+    x_b = jnp.asarray(boundary_x)
+    y_b = model(x_b)
     # Neumann/Robin need a differentiable model callable for the normal
     # derivative; inject the wrapped model when the spec does not carry one.
     spec = boundary
@@ -790,7 +798,8 @@ class ProbabilisticPINN(nnx.Module):
 
         Required batch fields: ``x``, ``y``. Optional fields used when
         present: ``pde_residual_fn`` (PDE residual callable),
-        ``boundary_conditions`` (mapping with ``value``/``weight``).
+        ``boundary_conditions`` (mapping with ``boundary_x`` and
+        ``type``/``value``/``weight``).
         """
         missing = [field for field in ("x", "y") if field not in batch]
         if missing:
@@ -817,7 +826,7 @@ class ProbabilisticPINN(nnx.Module):
             def bc_model(coords: jax.Array) -> jax.Array:
                 return self._forward(coords, rngs=rngs, deterministic=False)
 
-            boundary = _boundary_loss_term(x, y_pred, boundary_conditions, bc_model)
+            boundary = _boundary_loss_term(boundary_conditions, bc_model)
         kl = self.kl_divergence()
 
         return UQLossComponents.from_components(
@@ -900,7 +909,8 @@ class ProbabilisticPINN(nnx.Module):
         Args:
             x: Input coordinates
             pde_residual_fn: Function computing PDE residual
-            boundary_conditions: Optional boundary conditions
+            boundary_conditions: Optional boundary conditions; the mapping
+                carries ``boundary_x``, the coordinates the BC is enforced at
 
         Returns:
             Physics loss scalar
@@ -914,8 +924,8 @@ class ProbabilisticPINN(nnx.Module):
         physics_loss = jnp.mean(residual**2)
 
         # Add boundary-condition loss if provided. The BC residual follows the
-        # B-PINN form (Dirichlet/Neumann/Robin) and is evaluated at
-        # dedicated boundary points when supplied; ``weight`` (default 1.0) is
+        # B-PINN form (Dirichlet/Neumann/Robin) and is evaluated at the
+        # mapping's ``boundary_x`` points; ``weight`` (default 1.0) is
         # the only multiplier — no hidden scale.
         if boundary_conditions is not None:
             bc_weight = boundary_conditions.get("weight", 1.0)
@@ -923,7 +933,7 @@ class ProbabilisticPINN(nnx.Module):
             def bc_model(coords: jax.Array) -> jax.Array:
                 return self._forward(coords, deterministic=True)
 
-            bc_loss = _boundary_loss_term(x, y_pred, boundary_conditions, bc_model)
+            bc_loss = _boundary_loss_term(boundary_conditions, bc_model)
             physics_loss = physics_loss + bc_weight * bc_loss
 
         return physics_loss
@@ -1019,7 +1029,8 @@ class RobustPINNOptimizer(nnx.Module):
 
         Required batch fields: ``x``, ``y_true``. Optional fields:
         ``pde_residual_fn`` (callable producing per-point residuals),
-        ``boundary_conditions`` (mapping with ``value``/``weight``),
+        ``boundary_conditions`` (mapping with ``boundary_x`` and
+        ``type``/``value``/``weight``),
         ``noise_scale`` (perturbation magnitude for the robustness penalty;
         defaults to ``0.01``).
 
@@ -1062,7 +1073,7 @@ class RobustPINNOptimizer(nnx.Module):
 
         boundary = None
         if boundary_conditions is not None:
-            boundary = self._compute_boundary_loss(x, y_pred, boundary_conditions)
+            boundary = self._compute_boundary_loss(boundary_conditions)
 
         regularization = self._compute_robustness_penalty(x, noise_scale, rngs=rngs)
 
@@ -1105,26 +1116,19 @@ class RobustPINNOptimizer(nnx.Module):
 
         return jnp.mean((clean_pred - noisy_pred) ** 2) / (noise_scale**2)
 
-    def _compute_boundary_loss(
-        self,
-        x: jax.Array,
-        y_pred: jax.Array,
-        boundary_conditions: dict[str, Any],
-    ) -> jax.Array:
+    def _compute_boundary_loss(self, boundary_conditions: Mapping[str, Any]) -> jax.Array:
         """Compute the raw boundary-condition MSE for the wrapped model.
 
         Delegates to :func:`compute_boundary_residual` so Dirichlet, Neumann
         and Robin BCs share one reference-cited implementation (B-PINN). The BC
-        is evaluated at the dedicated ``boundary_x`` points
-        when supplied; otherwise on the interior batch (legacy behaviour). The
-        returned MSE carries NO hidden multiplier — the ``boundary_weight`` of
+        is evaluated at the mapping's ``boundary_x`` points. The returned MSE
+        carries NO hidden multiplier — the ``boundary_weight`` of
         :class:`ObjectiveConfig` is the single scaling source.
 
         Args:
-            x: Interior collocation coordinates (fallback boundary points).
-            y_pred: Posterior-mean prediction at ``x``.
             boundary_conditions: BC specification (see
-                :func:`compute_boundary_residual`).
+                :func:`compute_boundary_residual`) with its ``boundary_x``
+                coordinates.
 
         Returns:
             Scalar boundary-condition mean squared residual.
@@ -1133,7 +1137,7 @@ class RobustPINNOptimizer(nnx.Module):
         def bc_model(coords: jax.Array) -> jax.Array:
             return _extract_prediction_array(self._posterior_mean_model()(coords))
 
-        return _boundary_loss_term(x, y_pred, boundary_conditions, bc_model)
+        return _boundary_loss_term(boundary_conditions, bc_model)
 
     def uncertainty_guided_sampling(
         self,

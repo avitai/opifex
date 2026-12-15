@@ -345,3 +345,74 @@ def test_bc_residual_is_vmap_compatible() -> None:
     # value == 1.0 gives zero residual (matches y_pred); the others are positive.
     assert jnp.allclose(out[1], 0.0, atol=1e-6)
     assert float(out[0]) > 0.0 and float(out[2]) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# Boundary points are part of the BC specification
+# ---------------------------------------------------------------------------
+
+
+def _zero_residual(_x: jax.Array, u: jax.Array) -> jax.Array:
+    return jnp.zeros_like(u)
+
+
+def _interior_points() -> jax.Array:
+    return jnp.linspace(0.2, 0.8, 4).reshape(-1, 1)
+
+
+def test_physics_loss_without_boundary_points_raises() -> None:
+    """A BC mapping with no ``boundary_x`` is rejected, not scored on interior x."""
+    pinn = _make_pinn()
+    with pytest.raises(ValueError, match="boundary_x"):
+        pinn.physics_loss(_interior_points(), _zero_residual, {"type": "dirichlet", "value": 0.0})
+
+
+def test_loss_components_without_boundary_points_raises() -> None:
+    """The variational objective rejects a BC mapping with no ``boundary_x``."""
+    pinn = _make_pinn()
+    batch = {
+        "x": _interior_points(),
+        "y": jnp.zeros((4, 1)),
+        "boundary_conditions": {"type": "dirichlet", "value": 0.0},
+    }
+    with pytest.raises(ValueError, match="boundary_x"):
+        pinn.loss_components(batch, rngs=nnx.Rngs(sample=0), objective=_objective())
+
+
+def test_robust_optimizer_without_boundary_points_raises() -> None:
+    """The robust objective rejects a BC mapping with no ``boundary_x``."""
+    optimizer = RobustPINNOptimizer(model=_make_pinn())
+    batch = {
+        "x": _interior_points(),
+        "y_true": jnp.zeros((4, 1)),
+        "boundary_conditions": {"type": "dirichlet", "value": 0.0},
+    }
+    with pytest.raises(ValueError, match="boundary_x"):
+        optimizer.compute_loss_components(
+            batch, rngs=nnx.Rngs(sample=0, noise=1), objective=_objective()
+        )
+
+
+def test_missing_boundary_points_raise_while_tracing() -> None:
+    """The check is structural, so ``nnx.jit`` reports it at trace time."""
+    pinn = _make_pinn()
+
+    @nnx.jit
+    def run(model: ProbabilisticPINN, x: jax.Array) -> jax.Array:
+        return model.physics_loss(x, _zero_residual, {"type": "dirichlet", "value": 0.0})
+
+    with pytest.raises(ValueError, match="boundary_x"):
+        run(pinn, _interior_points())
+
+
+def test_boundary_term_does_not_depend_on_interior_points() -> None:
+    """With a zero PDE residual the loss is the BC term, whatever the interior x.
+
+    Both calls evaluate the same deterministic forward on the same
+    ``boundary_x``, so the two results are the same floating-point value.
+    """
+    pinn = _make_pinn()
+    bc = {"type": "dirichlet", "value": 0.5, "boundary_x": jnp.array([[0.0], [1.0]])}
+    first = pinn.physics_loss(_interior_points(), _zero_residual, bc)
+    second = pinn.physics_loss(_interior_points() + 0.05, _zero_residual, bc)
+    assert float(first) == float(second)
