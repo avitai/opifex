@@ -263,7 +263,7 @@ DISTRIBUTION_SPECS: tuple[OptionalBackendSpec, ...] = (
         family="distribution",
         source_package="distrax",
         import_module="distrax",
-        install_hint="uv pip install distrax",
+        install_hint="distrax (already installed as Opifex dependency)",
         method_names=("sample", "log_prob", "mean", "variance"),
         artifex_alternative="artifex.generative_models.core.distributions.base.Distribution",
     ),

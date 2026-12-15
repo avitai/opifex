@@ -17,7 +17,7 @@ The adapter specs are **declarations only**: the spec classes do not
 ship a JAX-native re-implementation of the underlying library. Users
 who want to wire one of these backends into the opifex distribution
 protocol must install the corresponding package themselves
-(``uv pip install bijx`` / ``flowjax`` / ``distrax``).
+(``uv pip install bijx`` / ``flowjax``). ``distrax`` comes with opifex.
 
 References:
 ----------
@@ -127,7 +127,7 @@ class FlowJAXAdapterSpec(_DistributionAdapterSpecBase):
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class DistraxAdapterSpec(_DistributionAdapterSpecBase):
-    """User-installed ``distrax`` backend (TFP-on-JAX distribution + bijector).
+    """``distrax`` backend (TFP-on-JAX distribution + bijector), installed with opifex.
 
     DeepMind's distrax provides a Distrax-shaped distribution +
     bijector library on top of JAX. It is the de-facto target for
@@ -144,7 +144,7 @@ class DistraxAdapterSpec(_DistributionAdapterSpecBase):
         "exponential_family",
     )
     notes: str = (
-        "User-installed via `uv pip install distrax`. TFP-on-JAX "
+        "Installed with opifex. TFP-on-JAX "
         "distribution + bijector library; fallback distribution "
         "backend when `bijx` / `flowjax` are unavailable."
     )

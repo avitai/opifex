@@ -144,7 +144,7 @@ Modern development tools ensuring code quality, testing, and documentation.
 ### Numerical Computing
 
 - **SciPy 1.10+**: Reference special functions and sparse utilities
-- **Distrax 0.1.0+**: Probabilistic distributions
+- **Distrax 0.1.9+**: Probabilistic distributions
 - **Orbax 0.11.13+**: Checkpointing system
 
 ### Data Management

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Removed the `probabilistic` extra. `distrax>=0.1.9` is a base requirement, because
+  `opifex.neural.bayesian` imports it, and nothing in the package imports `tf-keras`.
+
 ### Changed
 
 - `MeanFieldGaussian.kl_divergence` returns
@@ -17,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `MeanFieldGaussian.kl_divergence` raises `ValueError` for a non-positive `prior_std`. It returned
   a finite value for a negative one and NaN for zero.
+- `opifex[probabilistic]` accepted distrax releases that raise `AttributeError` on jax 0.11 when a
+  distribution is returned from `jax.jit` or `jax.vmap`.
 
 ## [0.2.26] - 2026-12-14
 
