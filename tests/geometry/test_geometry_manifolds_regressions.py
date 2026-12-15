@@ -146,6 +146,73 @@ class TestSO3AndSE3Regressions:
             for j in range(i + 1, 4):
                 assert not jnp.allclose(frames[i], frames[j], atol=1e-3)
 
+    def test_principal_axis_rotations_masked_nan_all_zero_and_degenerate_ad(self) -> None:
+        """Masked NaNs, all-zero weights, and degenerate eigenvalues stay finite under AD."""
+        coords = jnp.array(
+            [
+                [-2.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [jnp.nan, jnp.nan, jnp.nan],
+            ],
+            dtype=jnp.float32,
+        )
+        mask = jnp.array([1.0, 1.0, 1.0, 1.0, 0.0], dtype=jnp.float32)
+        frames = principal_axis_rotations(coords, mask)
+        assert bool(jnp.all(jnp.isfinite(frames)))
+        for idx in range(4):
+            assert jnp.isclose(jnp.linalg.det(frames[idx]), 1.0, atol=1e-6)
+        grad_masked = jax.grad(lambda x: jnp.sum(principal_axis_rotations(x, mask) ** 2))(coords)
+        assert bool(jnp.all(jnp.isfinite(grad_masked)))
+        assert bool(jnp.all(grad_masked[-1] == 0.0))
+
+        # All-zero weights return canonical Klein-V4 identity frames with zero gradient.
+        zero_w = jnp.zeros(5, dtype=jnp.float32)
+        frames_zero = principal_axis_rotations(coords, zero_w)
+        assert bool(jnp.all(jnp.isfinite(frames_zero)))
+        assert jnp.allclose(frames_zero[0], jnp.eye(3, dtype=jnp.float32), atol=1e-6)
+        grad_zero = jax.grad(lambda x: jnp.sum(principal_axis_rotations(x, zero_w) ** 2))(coords)
+        assert bool(jnp.all(grad_zero == 0.0))
+
+        # Degenerate tetrahedral cloud yields finite reverse-mode and forward-mode derivatives.
+        tet = jnp.array(
+            [[1.0, 1.0, 1.0], [1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, -1.0, 1.0]],
+            dtype=jnp.float32,
+        )
+        grad_tet = jax.grad(lambda x: jnp.sum(principal_axis_rotations(x) ** 2))(tet)
+        jvp_tet = jax.jacfwd(principal_axis_rotations)(tet)
+        assert bool(jnp.all(jnp.isfinite(grad_tet)))
+        assert bool(jnp.all(jnp.isfinite(jvp_tet)))
+
+        # Non-degenerate float64 JVP matches finite differences accurately.
+        with jax.enable_x64(True):
+            pts64 = jnp.array(
+                [[-2.0, 0.2, 0.0], [2.1, -0.1, 0.3], [0.0, -1.2, 0.1], [0.1, 1.1, -0.4]],
+                dtype=jnp.float64,
+            )
+            f64 = principal_axis_rotations(pts64)
+            assert f64.dtype == jnp.float64
+            g64 = jax.grad(
+                lambda x: jnp.sum(principal_axis_rotations(x)[0] * jnp.arange(9.0).reshape(3, 3))
+            )(pts64)
+            h = 1e-6
+            fd_00 = (
+                float(
+                    jnp.sum(
+                        principal_axis_rotations(pts64.at[0, 0].add(h))[0]
+                        * jnp.arange(9.0).reshape(3, 3)
+                    )
+                )
+                - float(
+                    jnp.sum(
+                        principal_axis_rotations(pts64.at[0, 0].add(-h))[0]
+                        * jnp.arange(9.0).reshape(3, 3)
+                    )
+                )
+            ) / (2.0 * h)
+            assert abs(float(g64[0, 0]) - fd_00) < 1e-6
+
 
 class TestMolecularGeometryAndDihedral:
     """Verify autograd-safe pairwise distances and canonical dihedral_angle."""

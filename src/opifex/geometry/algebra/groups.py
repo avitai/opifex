@@ -42,7 +42,7 @@ def _extract_pi_axis(R: jax.Array, skew_vec: jax.Array) -> jax.Array:
     diag = jnp.diagonal(sym, axis1=-2, axis2=-1)
     best = jnp.argmax(diag, axis=-1)
     one_hot = jax.nn.one_hot(best, 3, dtype=R.dtype)
-    col = jnp.einsum("...ij,...j->...i", sym, one_hot)
+    col = jnp.einsum("...ij,...j->...i", sym, one_hot, precision=jax.lax.Precision.HIGHEST)
     col_norm = safe_norm(col, axis=-1, keepdims=True)
     default_axis = jnp.broadcast_to(jnp.array([1.0, 0.0, 0.0], dtype=R.dtype), col.shape)
     valid = col_norm > 1e-7
@@ -50,6 +50,47 @@ def _extract_pi_axis(R: jax.Array, skew_vec: jax.Array) -> jax.Array:
     axis = jnp.where(valid, col / safe_denom, default_axis)
     align = jnp.sum(axis * skew_vec, axis=-1, keepdims=True)
     return axis * jnp.where(align < 0.0, -1.0, 1.0)
+
+
+@jax.custom_jvp
+def _safe_eigh_3x3(sym: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """Symmetric 3x3 eigendecomposition with degeneracy-safe forward/reverse AD."""
+    return jnp.linalg.eigh(sym)
+
+
+def _safe_eigh_3x3_jvp(
+    primals: tuple[jax.Array],
+    tangents: tuple[jax.Array],
+) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+    """Custom JVP zeroing singular ``1 / (w_j - w_i)`` couplings on repeated eigenvalues."""
+    (sym,) = primals
+    (sym_dot,) = tangents
+    sym_clean = 0.5 * (sym + jnp.swapaxes(sym, -2, -1))
+    sym_dot_clean = 0.5 * (sym_dot + jnp.swapaxes(sym_dot, -2, -1))
+    w, v = jnp.linalg.eigh(sym_clean)
+
+    dtype = w.dtype
+    one = jnp.asarray(1.0, dtype=dtype)
+    zero = jnp.asarray(0.0, dtype=dtype)
+    n = sym_clean.shape[-1]
+    eye_n = jnp.eye(n, dtype=jnp.bool_)
+    delta_w = w[..., None, :] - w[..., :, None]
+    scale = jnp.maximum(one, jnp.max(jnp.abs(w), axis=-1, keepdims=True))[..., None]
+    tol = jnp.asarray(16.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * scale
+    non_deg = (~eye_n) & (jnp.abs(delta_w) > tol)
+    safe_delta = jnp.where(non_deg, delta_w, one)
+    f_mat = jnp.where(non_deg, one / safe_delta, zero)
+
+    vt_adot = jnp.matmul(
+        jnp.swapaxes(v, -2, -1), sym_dot_clean, precision=jax.lax.Precision.HIGHEST
+    )
+    vt_adot_v = jnp.matmul(vt_adot, v, precision=jax.lax.Precision.HIGHEST)
+    dw = jnp.diagonal(vt_adot_v, axis1=-2, axis2=-1)
+    dv = jnp.matmul(v, f_mat * vt_adot_v, precision=jax.lax.Precision.HIGHEST)
+    return (w, v), (dw, dv)
+
+
+_safe_eigh_3x3.defjvp(_safe_eigh_3x3_jvp)
 
 
 def principal_axis_rotations(
@@ -61,7 +102,10 @@ def principal_axis_rotations(
     Builds a right-handed orthonormal eigenvector frame from the (optionally
     weighted) covariance matrix of ``coords`` and generates the four proper
     rotations obtained by applying the Klein four-group sign flips
-    ``{(+,+,+), (+,-,-), (-,+,-), (-,-,+)}``.
+    ``{(+,+,+), (+,-,-), (-,+,-), (-,-,+)}``. Zero-weighted rows are sanitized
+    before centroid and covariance reductions, all-zero weights return canonical
+    Klein-``V4`` identity frames, and degenerate eigenvalues yield finite
+    forward- and reverse-mode derivatives.
 
     Args:
         coords: Point cloud coordinates of shape ``(N, 3)``.
@@ -71,24 +115,41 @@ def principal_axis_rotations(
         Array of shape ``(4, 3, 3)`` whose slices are proper rotation matrices
         in SO(3) (``det == +1``, ``R @ R.T == I``).
     """
-    pts = jnp.asarray(coords)
-    dtype = pts.dtype
+    pts_raw = jnp.asarray(coords)
     if weights is None:
+        dtype = jnp.result_type(pts_raw.dtype, jnp.float32)
+        pts = pts_raw.astype(dtype)
         w = jnp.ones(pts.shape[0], dtype=dtype)
     else:
-        w = jnp.asarray(weights, dtype=dtype)
-    w_sum = jnp.sum(w)
-    safe_w_sum = jnp.where(w_sum > 0.0, w_sum, jnp.asarray(1.0, dtype=dtype))
-    w_norm = jnp.where(w_sum > 0.0, w / safe_w_sum, jnp.full_like(w, 1.0 / max(pts.shape[0], 1)))
+        w_raw = jnp.asarray(weights)
+        dtype = jnp.result_type(pts_raw.dtype, w_raw.dtype, jnp.float32)
+        pts = pts_raw.astype(dtype)
+        w = w_raw.astype(dtype)
 
-    center = jnp.sum(pts * w_norm[:, None], axis=0)
-    centered = pts - center
-    cov = centered.T @ (w_norm[:, None] * centered)
-    _, eigvecs = jnp.linalg.eigh(cov)
+    zero = jnp.asarray(0.0, dtype=dtype)
+    one = jnp.asarray(1.0, dtype=dtype)
+    valid = w > zero
+    w_pos = jnp.where(valid, w, zero)
+    safe_pts = jnp.where(valid[:, None], pts, zero)
+
+    w_sum = jnp.sum(w_pos)
+    has_weight = w_sum > zero
+    safe_w_sum = jnp.where(has_weight, w_sum, one)
+    w_norm = jnp.where(has_weight, w_pos / safe_w_sum, zero)
+
+    center = jnp.sum(safe_pts * w_norm[:, None], axis=0)
+    centered = jnp.where(valid[:, None], safe_pts - center, zero)
+    cov = jnp.matmul(
+        centered.T,
+        w_norm[:, None] * centered,
+        precision=jax.lax.Precision.HIGHEST,
+    )
+    _, eigvecs = _safe_eigh_3x3(cov)
     # Reverse column order to descending principal variance and enforce det = +1.
-    frame = eigvecs[:, ::-1]
-    det = jnp.linalg.det(frame)
-    frame = frame.at[:, 0].set(frame[:, 0] * jnp.where(det < 0.0, -1.0, 1.0))
+    raw_frame = eigvecs[:, ::-1]
+    det = jnp.linalg.det(raw_frame)
+    raw_frame = raw_frame.at[:, 0].set(raw_frame[:, 0] * jnp.where(det < zero, -one, one))
+    frame = jnp.where(has_weight, raw_frame, jnp.eye(3, dtype=dtype))
 
     signs = jnp.asarray(_KLEIN_V4_SIGNS, dtype=dtype)
     return frame[None, :, :] * signs[:, None, :]
@@ -212,7 +273,7 @@ class SO3Group:
         Returns:
             Composed rotation ``g1 @ g2``.
         """
-        return g1 @ g2
+        return jnp.matmul(g1, g2, precision=jax.lax.Precision.HIGHEST)
 
     def inverse(self, g: jax.Array) -> jax.Array:
         """Group inverse (transpose for orthogonal matrices).
@@ -238,10 +299,10 @@ class SO3Group:
         g_arr = jnp.asarray(g)
         v_arr = jnp.asarray(v)
         if g_arr.ndim == 2:
-            return jnp.einsum("ij,...j->...i", g_arr, v_arr)
+            return jnp.einsum("ij,...j->...i", g_arr, v_arr, precision=jax.lax.Precision.HIGHEST)
         if v_arr.ndim == g_arr.ndim - 1:
-            return jnp.einsum("...ij,...j->...i", g_arr, v_arr)
-        return jnp.einsum("...ij,...nj->...ni", g_arr, v_arr)
+            return jnp.einsum("...ij,...j->...i", g_arr, v_arr, precision=jax.lax.Precision.HIGHEST)
+        return jnp.einsum("...ij,...nj->...ni", g_arr, v_arr, precision=jax.lax.Precision.HIGHEST)
 
     def exp_map(self, tangent: jax.Array) -> jax.Array:
         """Exponential map from so(3) to SO(3) via Rodrigues' formula.
@@ -273,7 +334,7 @@ class SO3Group:
 
         K = _skew_symmetric(omega)
         eye = jnp.broadcast_to(jnp.eye(3, dtype=omega.dtype), (*omega.shape[:-1], 3, 3))
-        return eye + a * K + b * (K @ K)
+        return eye + a * K + b * jnp.matmul(K, K, precision=jax.lax.Precision.HIGHEST)
 
     def log_map(self, R: jax.Array) -> jax.Array:
         """Logarithmic map from SO(3) to so(3).
@@ -392,7 +453,7 @@ class SE3Group:
         Returns:
             Composed transformation ``g1 @ g2``.
         """
-        return g1 @ g2
+        return jnp.matmul(g1, g2, precision=jax.lax.Precision.HIGHEST)
 
     def inverse(self, g: jax.Array) -> jax.Array:
         """Group inverse for SE(3).
@@ -405,7 +466,7 @@ class SE3Group:
         """
         R, t = self.to_rotation_translation(g)
         R_inv = jnp.swapaxes(R, -2, -1)
-        t_inv = -jnp.einsum("...ij,...j->...i", R_inv, t)
+        t_inv = -jnp.einsum("...ij,...j->...i", R_inv, t, precision=jax.lax.Precision.HIGHEST)
         return self.from_rotation_translation(R_inv, t_inv)
 
     def act_on_point(self, g: jax.Array, p: jax.Array) -> jax.Array:
@@ -426,10 +487,13 @@ class SE3Group:
         R, t = self.to_rotation_translation(g)
         p_arr = jnp.asarray(p)
         if R.ndim == 2:
-            return jnp.einsum("ij,...j->...i", R, p_arr) + t
+            return jnp.einsum("ij,...j->...i", R, p_arr, precision=jax.lax.Precision.HIGHEST) + t
         if p_arr.ndim == R.ndim - 1:
-            return jnp.einsum("...ij,...j->...i", R, p_arr) + t
-        return jnp.einsum("...ij,...nj->...ni", R, p_arr) + t[..., None, :]
+            return jnp.einsum("...ij,...j->...i", R, p_arr, precision=jax.lax.Precision.HIGHEST) + t
+        return (
+            jnp.einsum("...ij,...nj->...ni", R, p_arr, precision=jax.lax.Precision.HIGHEST)
+            + t[..., None, :]
+        )
 
     def act_on_vector(self, g: jax.Array, v: jax.Array) -> jax.Array:
         """Apply only the rotational part of ``g`` to 3D vector(s) (no translation).
@@ -458,8 +522,8 @@ class SE3Group:
         rho = xi[..., :3]
         phi = xi[..., 3:]
 
-        R_phi = jnp.einsum("...ij,...j->...i", R, phi)
-        R_rho = jnp.einsum("...ij,...j->...i", R, rho)
+        R_phi = jnp.einsum("...ij,...j->...i", R, phi, precision=jax.lax.Precision.HIGHEST)
+        R_rho = jnp.einsum("...ij,...j->...i", R, rho, precision=jax.lax.Precision.HIGHEST)
         adj_rho = R_rho + jnp.cross(t, R_phi)
         return jnp.concatenate([adj_rho, R_phi], axis=-1)
 
@@ -500,11 +564,11 @@ class SE3Group:
         c = jnp.where(small, c_taylor, c_exact)[..., None, None]
 
         K = _skew_symmetric(phi)
-        K2 = K @ K
+        K2 = jnp.matmul(K, K, precision=jax.lax.Precision.HIGHEST)
         eye = jnp.broadcast_to(jnp.eye(3, dtype=xi.dtype), (*xi.shape[:-1], 3, 3))
         R = eye + a * K + b * K2
         V = eye + b * K + c * K2
-        t = jnp.einsum("...ij,...j->...i", V, rho)
+        t = jnp.einsum("...ij,...j->...i", V, rho, precision=jax.lax.Precision.HIGHEST)
         return self.from_rotation_translation(R, t)
 
     def log_map(self, T: jax.Array) -> jax.Array:
@@ -534,8 +598,8 @@ class SE3Group:
 
         K = _skew_symmetric(phi)
         eye = jnp.broadcast_to(jnp.eye(3, dtype=phi.dtype), (*phi.shape[:-1], 3, 3))
-        V_inv = eye - 0.5 * K + d * (K @ K)
-        rho = jnp.einsum("...ij,...j->...i", V_inv, t)
+        V_inv = eye - 0.5 * K + d * jnp.matmul(K, K, precision=jax.lax.Precision.HIGHEST)
+        rho = jnp.einsum("...ij,...j->...i", V_inv, t, precision=jax.lax.Precision.HIGHEST)
         return jnp.concatenate([rho, phi], axis=-1)
 
 
@@ -604,7 +668,7 @@ class SO2Group:
         Returns:
             Composed rotation ``g1 @ g2``.
         """
-        return g1 @ g2
+        return jnp.matmul(g1, g2, precision=jax.lax.Precision.HIGHEST)
 
     def inverse(self, g: jax.Array) -> jax.Array:
         """Group inverse (transpose for orthogonal matrices).
@@ -630,10 +694,10 @@ class SO2Group:
         g_arr = jnp.asarray(g)
         v_arr = jnp.asarray(v)
         if g_arr.ndim == 2:
-            return jnp.einsum("ij,...j->...i", g_arr, v_arr)
+            return jnp.einsum("ij,...j->...i", g_arr, v_arr, precision=jax.lax.Precision.HIGHEST)
         if v_arr.ndim == g_arr.ndim - 1:
-            return jnp.einsum("...ij,...j->...i", g_arr, v_arr)
-        return jnp.einsum("...ij,...nj->...ni", g_arr, v_arr)
+            return jnp.einsum("...ij,...j->...i", g_arr, v_arr, precision=jax.lax.Precision.HIGHEST)
+        return jnp.einsum("...ij,...nj->...ni", g_arr, v_arr, precision=jax.lax.Precision.HIGHEST)
 
     def exp_map(self, tangent: jax.Array) -> jax.Array:
         """Exponential map from so(2) to SO(2).
@@ -741,7 +805,7 @@ class SE2Group:
         Returns:
             Composed transformation ``g1 @ g2``.
         """
-        return g1 @ g2
+        return jnp.matmul(g1, g2, precision=jax.lax.Precision.HIGHEST)
 
     def inverse(self, g: jax.Array) -> jax.Array:
         """Group inverse for SE(2).
@@ -754,7 +818,7 @@ class SE2Group:
         """
         R, t = self.to_rotation_translation(g)
         R_inv = jnp.swapaxes(R, -2, -1)
-        t_inv = -jnp.einsum("...ij,...j->...i", R_inv, t)
+        t_inv = -jnp.einsum("...ij,...j->...i", R_inv, t, precision=jax.lax.Precision.HIGHEST)
         return self.from_rotation_translation(R_inv, t_inv)
 
     def act_on_point(self, g: jax.Array, p: jax.Array) -> jax.Array:
@@ -770,10 +834,13 @@ class SE2Group:
         R, t = self.to_rotation_translation(g)
         p_arr = jnp.asarray(p)
         if R.ndim == 2:
-            return jnp.einsum("ij,...j->...i", R, p_arr) + t
+            return jnp.einsum("ij,...j->...i", R, p_arr, precision=jax.lax.Precision.HIGHEST) + t
         if p_arr.ndim == R.ndim - 1:
-            return jnp.einsum("...ij,...j->...i", R, p_arr) + t
-        return jnp.einsum("...ij,...nj->...ni", R, p_arr) + t[..., None, :]
+            return jnp.einsum("...ij,...j->...i", R, p_arr, precision=jax.lax.Precision.HIGHEST) + t
+        return (
+            jnp.einsum("...ij,...nj->...ni", R, p_arr, precision=jax.lax.Precision.HIGHEST)
+            + t[..., None, :]
+        )
 
     def act_on_vector(self, g: jax.Array, v: jax.Array) -> jax.Array:
         """Apply only the rotational part of ``g`` to 2D vector(s) (no translation).
@@ -803,7 +870,7 @@ class SE2Group:
         R, t = self.to_rotation_translation(g)
         rho = xi[..., :2]
         omega = xi[..., 2:3]
-        R_rho = jnp.einsum("...ij,...j->...i", R, rho)
+        R_rho = jnp.einsum("...ij,...j->...i", R, rho, precision=jax.lax.Precision.HIGHEST)
         t_perp = jnp.stack([t[..., 1], -t[..., 0]], axis=-1)
         adj_rho = R_rho + t_perp * omega
         return jnp.concatenate([adj_rho, omega], axis=-1)
