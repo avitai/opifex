@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.optimization.control.projections` (`project_box_and_slew`,
+  `is_box_and_slew_feasible`, `tighten_slew_reachability_tube`, re-exported from
+  `opifex.optimization.control`): exact differentiable Euclidean projection onto coupled
+  box and per-step slew-rate polytopes via adaptive-restart dual FISTA with forward-backward
+  reachability-tube tightening and exact active-face polyhedral sensitivities
+  (`@jax.custom_jvp`).
+
+### Changed
+
+- Synchronized `docs/api/geometry.md`, `docs/api/optimization.md`, and
+  `docs/user-guide/geometry.md` with `SO2Group`/`SE2Group`/`SE3Group.{exp,log}_map` and
+  `opifex.optimization.control.projections`.
+
 ## [0.2.23] - 2026-12-14
 
 ### Added

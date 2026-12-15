@@ -280,44 +280,40 @@ print(f"Vector transport completed")
 ### Lie Groups and Algebraic Structures
 
 ```python
-from opifex.geometry.algebra import SO3Group, SE3Group
+import jax.numpy as jnp
+from opifex.geometry.algebra import SE2Group, SE3Group, SO2Group, SO3Group
+
+# Special Orthogonal Group SO(2) and Special Euclidean Group SE(2)
+so2_group = SO2Group()
+R_2d = so2_group.exp_map(jnp.array(0.5))
+theta_2d = so2_group.log_map(R_2d)
+
+se2_group = SE2Group()
+pose_2d = se2_group.exp_map(jnp.array([1.0, 0.5, 0.25]))
+twist_2d = se2_group.log_map(pose_2d)
+points_2d = jnp.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+transformed_2d = se2_group.apply(pose_2d, points_2d)
 
 # Special Orthogonal Group SO(3) - 3D rotations
 so3_group = SO3Group()
-
-# Generate random rotation matrices
-rotation_key = jax.random.PRNGKey(456)
-random_rotations = so3_group.sample_uniform(n_samples=10, key=rotation_key)
-
-# Compose rotations (group operation)
-R1 = random_rotations[0]
-R2 = random_rotations[1]
+R1 = so3_group.exp_map(jnp.array([0.1, 0.2, 0.3]))
+R2 = so3_group.exp_map(jnp.array([-0.2, 0.1, 0.4]))
 composed_rotation = so3_group.compose(R1, R2)
-
-# Compute group inverse
 R1_inverse = so3_group.inverse(R1)
-
-# Verify group properties
 identity_check = so3_group.compose(R1, R1_inverse)
-print(f"Group identity verification (should be close to I):")
 print(f"Max deviation from identity: {jnp.max(jnp.abs(identity_check - jnp.eye(3))):.6f}")
 
 # Special Euclidean Group SE(3) - 3D rigid transformations
 se3_group = SE3Group()
-
-# Create transformation matrices (rotation + translation)
-translation = jnp.array([1.0, 2.0, 3.0])
-transformation = se3_group.from_rotation_translation(R1, translation)
-
-# Apply transformation to points
+transformation = se3_group.exp_map(jnp.array([1.0, 2.0, 3.0, 0.1, 0.2, 0.3]))
+twist_3d = se3_group.log_map(transformation)
 points_3d = jnp.array([
     [0.0, 0.0, 0.0],
     [1.0, 0.0, 0.0],
     [0.0, 1.0, 0.0],
-    [0.0, 0.0, 1.0]
+    [0.0, 0.0, 1.0],
 ])
-
-transformed_points = se3_group.apply_transformation(transformation, points_3d)
+transformed_points = se3_group.apply(transformation, points_3d)
 print(f"Applied SE(3) transformation to {len(points_3d)} points")
 ```
 
