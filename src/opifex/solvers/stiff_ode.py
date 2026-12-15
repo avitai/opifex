@@ -194,6 +194,30 @@ class InitialValueProblem(Problem):
     args: Any = None
 
 
+@struct.dataclass(slots=True, kw_only=True)
+class EventSchedule:
+    r"""Discrete state-impulse schedule for event-driven stiff ODE integration.
+
+    Models instantaneous additive state resets :math:`y(t_e^+) = y(t_e^-) + \Delta_e`
+    at timestamps ``event_times`` (for example, intravenous bolus doses, oral depot
+    doses, or step perturbations in compartmental pharmacokinetics and chemical kinetics).
+
+    Attributes:
+        event_times: 1-D monotone non-decreasing timestamps of shape ``(E,)`` with
+            ``event_times[0] >= t0`` (may be empty ``(0,)``).
+        event_deltas: Additive state impulses whose pytree leaves match ``y0`` with a
+            leading event axis of length ``E``.
+        apply_before_save: When ``True`` (default), an event coinciding with a save time
+            is applied before recording the saved state (right-limit :math:`y(t^+)`).
+            When ``False``, the save records the left-limit :math:`y(t^-)` before the
+            impulse is added.
+    """
+
+    event_times: jax.Array
+    event_deltas: Any
+    apply_before_save: bool = struct.field(pytree_node=False, default=True)
+
+
 def _validate_stiff_schedule(
     num_steps: int,
     grid: str,
@@ -557,11 +581,275 @@ def solve_stiff_ode(
     return solve(problem, method)
 
 
+def _resolve_event_method(
+    method: Rodas4 | Ros34PW2 | Kvaerno3,
+) -> tuple[
+    Callable[
+        [Callable[[jax.Array, jax.Array], jax.Array], jax.Array, jax.Array, jax.Array],
+        jax.Array,
+    ],
+    int,
+    GridKind,
+    float,
+    bool,
+]:
+    """Validate stiff method and return ``(step_fn, num_steps, grid, ratio, checkpoint)``."""
+    if isinstance(method, Rodas4):
+        _validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+        return (
+            lambda rhs, t_c, t_n, y_k: _rosenbrock_single_step(rhs, t_c, t_n, y_k, _RODAS4_TABLEAU),
+            method.num_steps,
+            method.grid,
+            method.geometric_ratio,
+            method.checkpoint,
+        )
+    if isinstance(method, Ros34PW2):
+        _validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+        return (
+            lambda rhs, t_c, t_n, y_k: _rosenbrock_single_step(
+                rhs, t_c, t_n, y_k, _ROS34PW2_TABLEAU
+            ),
+            method.num_steps,
+            method.grid,
+            method.geometric_ratio,
+            method.checkpoint,
+        )
+    if isinstance(method, Kvaerno3):
+        if method.newton_iterations < 1:
+            msg = f"newton_iterations must be at least 1, got {method.newton_iterations}"
+            raise ValueError(msg)
+        _validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+        n_iters = method.newton_iterations
+        return (
+            lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(rhs, t_c, t_n, y_k, n_iters),
+            method.num_steps,
+            method.grid,
+            method.geometric_ratio,
+            method.checkpoint,
+        )
+    msg = f"method must be Rodas4, Ros34PW2, or Kvaerno3; got {type(method).__name__}"
+    raise TypeError(msg)
+
+
+def _pack_event_schedule(
+    events: EventSchedule | None,
+    *,
+    state_dim: int,
+    dtype: jnp.dtype,
+) -> tuple[jax.Array, jax.Array, bool]:
+    """Flatten optional :class:`EventSchedule` into times, deltas, and tie-order flag."""
+    if events is None:
+        return (
+            jnp.zeros((0,), dtype=dtype),
+            jnp.zeros((0, state_dim), dtype=dtype),
+            True,
+        )
+    evt_times = jnp.asarray(events.event_times, dtype=dtype)
+    if evt_times.ndim != 1:
+        msg = f"events.event_times must be 1-D; got shape {evt_times.shape}"
+        raise ValueError(msg)
+    num_events = int(evt_times.shape[0])
+    if num_events == 0:
+        return evt_times, jnp.zeros((0, state_dim), dtype=dtype), events.apply_before_save
+
+    deltas_typed = cast_inexact_pytree(events.event_deltas, dtype)
+    leaves = jax.tree_util.tree_leaves(deltas_typed)
+    if any(
+        jnp.asarray(leaf).ndim < 1 or jnp.asarray(leaf).shape[0] != num_events for leaf in leaves
+    ):
+        msg = f"Every leaf of events.event_deltas must have leading event dimension {num_events}."
+        raise ValueError(msg)
+    flat_deltas = jax.vmap(lambda delta_tree: ravel_pytree(delta_tree)[0])(deltas_typed)
+    if flat_deltas.shape != (num_events, state_dim):
+        msg = (
+            f"Flattened events.event_deltas shape {flat_deltas.shape} does not match "
+            f"(num_events={num_events}, state_dim={state_dim})."
+        )
+        raise ValueError(msg)
+    return evt_times, flat_deltas.astype(dtype), events.apply_before_save
+
+
+def _merge_event_knots(
+    save_ts: jax.Array,
+    evt_ts: jax.Array,
+    evt_deltas: jax.Array,
+    *,
+    apply_before_save: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Merge save and event knots into sorted ``(times, deltas, save_positions)``."""
+    num_saves = int(save_ts.shape[0])
+    num_events = int(evt_ts.shape[0])
+    state_dim = int(evt_deltas.shape[1])
+    save_deltas = jnp.zeros((num_saves, state_dim), dtype=save_ts.dtype)
+    all_times = jnp.concatenate([save_ts, evt_ts], axis=0)
+    all_deltas = jnp.concatenate([save_deltas, evt_deltas], axis=0)
+    save_kind = 1 if apply_before_save else 0
+    evt_kind = 0 if apply_before_save else 1
+    kind_keys = jnp.concatenate(
+        [
+            jnp.full((num_saves,), save_kind, dtype=jnp.int32),
+            jnp.full((num_events,), evt_kind, dtype=jnp.int32),
+        ],
+        axis=0,
+    )
+    order = jnp.lexsort((kind_keys, all_times))
+    return all_times[order], all_deltas[order], jnp.argsort(order)[:num_saves]
+
+
+def _event_schedule_status(
+    t0: jax.Array,
+    save_ts: jax.Array,
+    evt_ts: jax.Array,
+    saved_y_vec: jax.Array,
+) -> jax.Array:
+    """Compute traced solver status for monotonicity, ``>= t0``, and finiteness."""
+    save_monotone = (
+        jnp.all(save_ts[1:] >= save_ts[:-1]) if save_ts.shape[0] > 1 else jnp.array(True)
+    )
+    evt_monotone = jnp.all(evt_ts[1:] >= evt_ts[:-1]) if evt_ts.shape[0] > 1 else jnp.array(True)
+    times_after_t0 = jnp.all(save_ts >= t0) & (
+        jnp.all(evt_ts >= t0) if evt_ts.shape[0] > 0 else jnp.array(True)
+    )
+    times_valid = save_monotone & evt_monotone & times_after_t0
+    finite_ok = jnp.all(jnp.isfinite(saved_y_vec)) & jnp.all(jnp.isfinite(save_ts))
+    return jnp.where(
+        ~times_valid,
+        jnp.asarray(Status.INITIAL_FAILURE, dtype=jnp.int32),
+        jnp.where(
+            finite_ok,
+            jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
+            jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
+        ),
+    )
+
+
+def solve_event_stiff_ode(
+    vector_field: Callable[[jax.Array, Any, Any], Any],
+    y0: Any,
+    *,
+    t0: jax.Array | float,
+    save_ts: jax.Array,
+    events: EventSchedule | None = None,
+    args: Any = None,
+    method: Rodas4 | Ros34PW2 | Kvaerno3 = Rodas4(num_steps=16),
+) -> Solution:
+    r"""Integrate a stiff ODE across arbitrary save timestamps and discrete state impulses.
+
+    Merges ``save_ts`` and ``events.event_times`` into a fixed-length sorted knot grid in
+    pure JAX and integrates each segment with ``method`` (using ``method.num_steps``
+    substeps per knot interval under ``method.grid`` and ``method.checkpoint``). Coinciding
+    knots (zero-length segments such as a bolus at ``t0`` or a save coinciding with an
+    event) are protected by a double-``where`` guard so both forward integration and
+    reverse-mode ``jax.grad`` stay finite without ``0 * inf`` NaNs.
+
+    Args:
+        vector_field: Right-hand side ``f(t, y, args) -> dy_dt``.
+        y0: Initial state pytree at ``t0``.
+        t0: Scalar initial time.
+        save_ts: 1-D monotone non-decreasing save timestamps ``(S,)`` with
+            ``save_ts[0] >= t0``.
+        events: Optional :class:`EventSchedule` of discrete additive state resets.
+        args: Optional dynamic parameter pytree passed to ``vector_field``.
+        method: Stiff method (:class:`Rodas4`, :class:`Ros34PW2`, or :class:`Kvaerno3`)
+            whose ``num_steps`` specifies substeps per knot segment.
+
+    Returns:
+        Traced :class:`~opifex.core.solver.solution.Solution` with
+        ``fields={"y": saved_y_tree, "t": save_ts}``, ``metrics={"final_norm": ...}``,
+        traced ``status``, and ``stats={"num_steps": ..., "num_segments": ...}``.
+
+    Raises:
+        ValueError: If ``save_ts`` is not a non-empty 1-D array or ``events`` shapes mismatch.
+    """
+    step_fn, steps_per_segment, grid, geometric_ratio, checkpoint = _resolve_event_method(method)
+    save_ts_raw = jnp.asarray(save_ts)
+    if save_ts_raw.ndim != 1 or save_ts_raw.shape[0] < 1:
+        msg = f"save_ts must be a non-empty 1-D array; got shape {save_ts_raw.shape}"
+        raise ValueError(msg)
+
+    dtype = infer_inexact_dtype(
+        y0,
+        t0,
+        save_ts_raw,
+        events.event_times if events is not None else None,
+        events.event_deltas if events is not None else None,
+        args,
+    )
+    y0_vec, unravel = ravel_pytree(cast_inexact_pytree(y0, dtype))
+    t0_arr = jnp.asarray(t0, dtype=dtype)
+    save_ts_arr = save_ts_raw.astype(dtype)
+    evt_ts, evt_deltas, apply_before_save = _pack_event_schedule(
+        events, state_dim=int(y0_vec.shape[0]), dtype=dtype
+    )
+    sorted_times, sorted_deltas, save_positions = _merge_event_knots(
+        save_ts_arr, evt_ts, evt_deltas, apply_before_save=apply_before_save
+    )
+
+    def rhs_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
+        """Evaluate flattened ODE vector field at ``(tau, u_vec)``."""
+        dy_flat, _ = ravel_pytree(vector_field(tau, unravel(u_vec), args))
+        return dy_flat.astype(dtype)
+
+    zero_t = jnp.asarray(0.0, dtype=dtype)
+    one_t = jnp.asarray(1.0, dtype=dtype)
+    substep_indices = jnp.arange(steps_per_segment, dtype=jnp.int32)
+
+    def _segment_step(
+        carry: tuple[jax.Array, jax.Array],
+        knot: tuple[jax.Array, jax.Array],
+    ) -> tuple[tuple[jax.Array, jax.Array], jax.Array]:
+        """Advance across one knot interval with double-where zero-dt guard and event impulse."""
+        y_curr, t_curr = carry
+        t_target, delta = knot
+        has_span = (t_target - t_curr) > zero_t
+        safe_t_target = jnp.where(has_span, t_target, t_curr + one_t)
+
+        def _one_substep(y_k: jax.Array, idx: jax.Array) -> tuple[jax.Array, None]:
+            t_c = _grid_time_at_index(
+                idx,
+                t_curr,
+                safe_t_target,
+                num_steps=steps_per_segment,
+                grid=grid,
+                geometric_ratio=geometric_ratio,
+            )
+            t_n = _grid_time_at_index(
+                idx + 1,
+                t_curr,
+                safe_t_target,
+                num_steps=steps_per_segment,
+                grid=grid,
+                geometric_ratio=geometric_ratio,
+            )
+            return step_fn(rhs_vec, t_c, t_n, y_k), None
+
+        substep_kernel = jax.checkpoint(_one_substep) if checkpoint else _one_substep
+        y_integrated, _ = jax.lax.scan(substep_kernel, y_curr, substep_indices)
+        y_after = jnp.where(has_span, y_integrated, y_curr) + delta
+        return (y_after, jnp.where(has_span, t_target, t_curr)), y_after
+
+    _, knot_states = jax.lax.scan(_segment_step, (y0_vec, t0_arr), (sorted_times, sorted_deltas))
+    saved_y_vec = knot_states[save_positions]
+    status = _event_schedule_status(t0_arr, save_ts_arr, evt_ts, saved_y_vec)
+    num_segments = int(sorted_times.shape[0])
+    return Solution(
+        fields={"y": jax.vmap(unravel)(saved_y_vec), "t": save_ts_arr},
+        metrics={"final_norm": optax.safe_norm(saved_y_vec[-1], 0.0)},
+        status=status,
+        stats={
+            "num_steps": jnp.asarray(num_segments * steps_per_segment, dtype=jnp.int32),
+            "num_segments": jnp.asarray(num_segments, dtype=jnp.int32),
+        },
+    )
+
+
 __all__ = [
+    "EventSchedule",
     "GridKind",
     "InitialValueProblem",
     "Kvaerno3",
     "Rodas4",
     "Ros34PW2",
+    "solve_event_stiff_ode",
     "solve_stiff_ode",
 ]

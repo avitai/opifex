@@ -17,6 +17,15 @@ from opifex.uncertainty.layers.bayesian import (
     BayesianLinear,
     BayesianSpectralConvolution,
 )
+from opifex.uncertainty.layers.heads import (
+    HeteroscedasticHead,
+    QuantileHead,
+)
 
 
-__all__ = ["BayesianLinear", "BayesianSpectralConvolution"]
+__all__ = [
+    "BayesianLinear",
+    "BayesianSpectralConvolution",
+    "HeteroscedasticHead",
+    "QuantileHead",
+]

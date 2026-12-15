@@ -31,7 +31,6 @@ import jax.numpy as jnp
 import pytest
 from flax import nnx
 
-from opifex.uncertainty import selective
 from opifex.uncertainty.kernels.bayesian import (
     diagonal_gaussian_kl,
     sample_diagonal_gaussian,
@@ -152,24 +151,6 @@ def test_chemical_accuracy_coverage_traces_under_jit() -> None:
 
     out = jitted(jnp.array([0.0, 0.1]), jnp.array([0.0, 0.15]))
     assert out.shape == ()
-
-
-# ---------------------------------------------------------------------------
-# selective.risk_coverage — grad + vmap
-# ---------------------------------------------------------------------------
-
-
-def test_risk_coverage_curve_supports_vmap() -> None:
-    errors = jax.random.uniform(jax.random.key(0), (3, 10))
-    confidences = jax.random.uniform(jax.random.key(1), (3, 10))
-
-    @jax.vmap
-    def per_curve(e: jax.Array, c: jax.Array) -> jax.Array:
-        coverages, _ = selective.risk_coverage_curve(errors=e, confidences=c)
-        return coverages
-
-    out = per_curve(errors, confidences)
-    assert out.shape == (3, 10)
 
 
 # ---------------------------------------------------------------------------

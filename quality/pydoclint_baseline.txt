@@ -735,14 +735,8 @@ src/opifex/uncertainty/scientific/polynomial_chaos.py
     DOC503: Function `smolyak_sparse_grid` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
 --------------------
 src/opifex/uncertainty/scientific/sampling.py
-    DOC101: Function `random_sample`: Docstring contains fewer arguments than in function signature.
-    DOC103: Function `random_sample`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the function signature but not in the docstring: [lower: jax.Array, upper: jax.Array]. Arguments in the docstring but not in the function signature: [lower / upper: ].
     DOC502: Function `random_sample` has a "Raises" section in the docstring, but there are not "raise" statements in the body
-    DOC101: Function `latin_hypercube_sample`: Docstring contains fewer arguments than in function signature.
-    DOC103: Function `latin_hypercube_sample`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the function signature but not in the docstring: [lower: jax.Array, upper: jax.Array]. Arguments in the docstring but not in the function signature: [lower / upper: ].
     DOC502: Function `latin_hypercube_sample` has a "Raises" section in the docstring, but there are not "raise" statements in the body
-    DOC101: Function `halton_sequence`: Docstring contains fewer arguments than in function signature.
-    DOC103: Function `halton_sequence`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the function signature but not in the docstring: [lower: jax.Array, upper: jax.Array]. Arguments in the docstring but not in the function signature: [lower / upper: ].
 --------------------
 src/opifex/uncertainty/scientific/stochastic_fields.py
     DOC501: Function `sample_kle_field` has raise statements, but the docstring does not have a "Raises" section

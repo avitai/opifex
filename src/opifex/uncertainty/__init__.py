@@ -98,11 +98,14 @@ from opifex.uncertainty.kernels.bayesian import (
     diagonal_gaussian_kl,
     sample_diagonal_gaussian,
 )
-from opifex.uncertainty.layers.bayesian import (
+from opifex.uncertainty.layers import (
     BayesianLinear,
     BayesianSpectralConvolution,
+    HeteroscedasticHead,
+    QuantileHead,
 )
 from opifex.uncertainty.likelihoods import (
+    beta_nll,
     censored_gaussian_log_likelihood,
     gaussian_log_likelihood,
     heteroscedastic_gaussian_log_likelihood,
@@ -123,6 +126,12 @@ from opifex.uncertainty.objectives import (
 from opifex.uncertainty.priors import (
     diagonal_gaussian_log_prior,
     PriorSpec,
+)
+from opifex.uncertainty.propagation import (
+    BoxSamplingKind,
+    NonlinearPropagationResult,
+    propagate_box_intervals,
+    propagate_joint_samples,
 )
 from opifex.uncertainty.protocols import (
     Calibrator,
@@ -160,6 +169,7 @@ __all__ = [
     "BayesianLinear",
     "BayesianSpectralConvolution",
     "BlackJAXBackend",
+    "BoxSamplingKind",
     "Calibrator",
     "Conformalizer",
     "DUEAdapter",
@@ -177,6 +187,7 @@ __all__ = [
     "FNOConformalAdapterSpec",
     "FNODeepEnsembleAdapterSpec",
     "FNOMCDropoutAdapterSpec",
+    "HeteroscedasticHead",
     "InferenceBackendProtocol",
     "InferenceBackendSpec",
     "LaplaceAdapterSpec",
@@ -187,6 +198,7 @@ __all__ = [
     "ModelUncertaintyAdapter",
     "ModelUncertaintyAdapterProtocol",
     "NIGParams",
+    "NonlinearPropagationResult",
     "ObjectiveConfig",
     "OperatorAdapterSpec",
     "OptionalBackendSpec",
@@ -195,6 +207,7 @@ __all__ = [
     "PredictiveDistribution",
     "PredictiveMode",
     "PriorSpec",
+    "QuantileHead",
     "SNGPAdapter",
     "SNGPState",
     "SWAGAdapter",
@@ -212,6 +225,7 @@ __all__ = [
     "VBLLState",
     "VariationalModule",
     "aleatoric_variance",
+    "beta_nll",
     "censored_gaussian_log_likelihood",
     "correlated_difference_predictive",
     "diagonal_gaussian_kl",
@@ -226,6 +240,8 @@ __all__ = [
     "mixture_log_likelihood",
     "nig_to_predictive_distribution",
     "positive_evidential_params",
+    "propagate_box_intervals",
+    "propagate_joint_samples",
     "sample_diagonal_gaussian",
     "satisficing_censored_deficit",
     "satisficing_censored_loss",

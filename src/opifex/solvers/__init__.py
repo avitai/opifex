@@ -38,11 +38,13 @@ from opifex.solvers.qp import (
     solve_qp,
 )
 from opifex.solvers.stiff_ode import (
+    EventSchedule,
     GridKind,
     InitialValueProblem,
     Kvaerno3,
     Rodas4,
     Ros34PW2,
+    solve_event_stiff_ode,
     solve_stiff_ode,
 )
 from opifex.solvers.ude import (
@@ -57,6 +59,7 @@ from opifex.solvers.ude import (
 __all__ = [
     "SOLVER_CAPABILITIES",
     "CompositeOptimizationProblem",
+    "EventSchedule",
     "GridKind",
     "InitialValueProblem",
     "Kvaerno3",
@@ -89,6 +92,7 @@ __all__ = [
     "prox_l0",
     "prox_l1",
     "proximal_gradient",
+    "solve_event_stiff_ode",
     "solve_qp",
     "solve_stiff_ode",
     "tsit5_solve",

@@ -1,24 +1,31 @@
-"""Global-sensitivity utilities (Task 6.4).
+"""Global and local sensitivity analysis utilities.
 
-Two complementary techniques for model-input sensitivity:
+Three complementary techniques for model-input sensitivity and identifiability:
 
-* :func:`sobol_indices` — variance-based first-order and total-order
-  indices via the Saltelli (2002) pick-freeze scheme.
-* :func:`morris_screening` — elementary-effects screening for cheap
-  ranking of influential inputs (Morris 1991 / Campolongo+ 2007).
-
-Both utilities are pure JAX and accept arbitrary scalar-valued
-``model: Callable[[jax.Array], jax.Array]`` callables; neither uses
-SALib (Task 6.4 forbids it as a hard dependency).
+* :func:`sobol_indices` — variance-based first-order and total-order indices via
+  Saltelli/Jansen pick-freeze with randomized QMC Halton sampling.
+* :func:`morris_screening` — elementary-effects screening with optional Campolongo
+  et al. (2007) optimal trajectory selection.
+* :func:`jacobian_identifiability` — local scaled-Jacobian SVD practical identifiability
+  and Brun et al. (2001) collinearity index.
 """
 
+from opifex.uncertainty.sensitivity.identifiability import (
+    collinearity_index_for_subset,
+    IdentifiabilityResult,
+    jacobian_identifiability,
+)
 from opifex.uncertainty.sensitivity.morris import morris_screening, MorrisResult
-from opifex.uncertainty.sensitivity.sobol import sobol_indices, SobolResult
+from opifex.uncertainty.sensitivity.sobol import sobol_indices, SobolResult, SobolSamplingKind
 
 
 __all__ = [
+    "IdentifiabilityResult",
     "MorrisResult",
     "SobolResult",
+    "SobolSamplingKind",
+    "collinearity_index_for_subset",
+    "jacobian_identifiability",
     "morris_screening",
     "sobol_indices",
 ]

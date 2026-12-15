@@ -1,19 +1,15 @@
-"""Selective prediction utilities: risk-coverage curve, AURC, abstention."""
+"""Selective prediction abstention decisions.
+
+Selective-risk scalar metrics (``risk_coverage_curve``, ``area_under_risk_coverage``,
+``excess_aurc``) live in :mod:`calibrax.metrics.functional`.
+"""
 
 from __future__ import annotations
 
 from opifex.uncertainty.selective.abstention import abstention_decision, AbstentionDecision
-from opifex.uncertainty.selective.risk_coverage import (
-    area_under_risk_coverage,
-    excess_aurc,
-    risk_coverage_curve,
-)
 
 
 __all__ = [
     "AbstentionDecision",
     "abstention_decision",
-    "area_under_risk_coverage",
-    "excess_aurc",
-    "risk_coverage_curve",
 ]

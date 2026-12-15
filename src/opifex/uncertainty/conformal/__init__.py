@@ -41,6 +41,7 @@ from the module that returns it.
 from __future__ import annotations
 
 from opifex.uncertainty.conformal.advanced import (
+    boltzmann_log_density_ratios,
     CrossConformalizedQuantileRegressor,
     CrossCQRState,
     cv_plus_cqr_intervals,
@@ -75,6 +76,7 @@ from opifex.uncertainty.conformal.fields import (
 from opifex.uncertainty.conformal.regression import (
     CensoredConformalState,
     CensoredSplitConformalRegressor,
+    CensoringSide,
     ConformalizedQuantileRegressor,
     CQRState,
     GroupedConformalizedQuantileRegressor,
@@ -103,6 +105,13 @@ from opifex.uncertainty.conformal.scores import (
     minimum_calibration_size,
     signed_lower_residual_score,
 )
+from opifex.uncertainty.conformal.selection import (
+    conformal_fdr_selection,
+    ConformalSelectionResult,
+    jomi_fdr_deferred_lower_bound,
+    jomi_post_selection_lower_bound,
+    NullProportionRegime,
+)
 from opifex.uncertainty.conformal.time_series import (
     aci_metadata,
     aci_update,
@@ -119,7 +128,9 @@ __all__ = [
     "CQRState",
     "CensoredConformalState",
     "CensoredSplitConformalRegressor",
+    "CensoringSide",
     "ConformalScore",
+    "ConformalSelectionResult",
     "ConformalizedQuantileRegressor",
     "CrossCQRState",
     "CrossConformalizedQuantileRegressor",
@@ -133,6 +144,7 @@ __all__ = [
     "GroupedSplitConformalState",
     "LACConformalClassifier",
     "LACConformalState",
+    "NullProportionRegime",
     "PredictionInterval",
     "PredictionSet",
     "RiskControlConfig",
@@ -144,8 +156,10 @@ __all__ = [
     "aci_update",
     "aps_prediction_set",
     "aps_score",
+    "boltzmann_log_density_ratios",
     "bootstrap_threshold_ci",
     "check_exchangeability",
+    "conformal_fdr_selection",
     "conformal_quantile",
     "cqr_score",
     "crc_threshold_kernel",
@@ -162,6 +176,8 @@ __all__ = [
     "hoeffding_upper_bound",
     "ipcw_conformal_quantile",
     "jackknife_plus_intervals",
+    "jomi_fdr_deferred_lower_bound",
+    "jomi_post_selection_lower_bound",
     "ks_two_sample_pvalue",
     "lac_score",
     "minimum_calibration_size",
