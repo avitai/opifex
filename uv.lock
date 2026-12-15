@@ -293,7 +293,7 @@ wheels = [
 
 [[package]]
 name = "avitai-artifex"
-version = "0.1.21"
+version = "0.1.22"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "blackjax" },
@@ -320,9 +320,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ed/7c/687a5b5c280b67ac2a5f3b19972b051f4912951d5c5642e5c136200fc229/avitai_artifex-0.1.21.tar.gz", hash = "sha256:01cbc039cb4d3612ce9f789ebfb5d834f3c5e1b533ac9deafb853c40ad945108", size = 680279, upload-time = "2026-12-15T00:23:39.082Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/21/2ab3020bda55ce5251e2bb5b019a408a5139c5b5c9e37f3802dd52e1bd39/avitai_artifex-0.1.22.tar.gz", hash = "sha256:c75a1f7d5e6424c9bc0d077be95bd69ec62bcc32a5ef8b086104852aa1408dd7", size = 680476, upload-time = "2026-12-15T06:45:00.258Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/81/cd/f9ebf4d305b070fb64d8f1679253ea82a0ff46c5bd293e34d11c02261a52/avitai_artifex-0.1.21-py3-none-any.whl", hash = "sha256:f8c4945988a9ecca018de2a9ac9eb7660eba538ec09d0c5c5b20f32e990c69b8", size = 892404, upload-time = "2026-12-15T00:23:36.684Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/07/3826d8de24a05b37e76eee7602bdbfb1ecbf1077a7be5b2af3ca6814581d/avitai_artifex-0.1.22-py3-none-any.whl", hash = "sha256:4e77a086eb8ac8fa11ea41db28d8c4e8ee31e595d3b45318edaf8e8edcf62023", size = 892662, upload-time = "2026-12-15T06:44:57.897Z" },
 ]
 
 [[package]]
@@ -494,7 +494,7 @@ wheels = [
 
 [[package]]
 name = "calibrax"
-version = "0.1.32"
+version = "0.1.33"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -509,9 +509,9 @@ dependencies = [
     { name = "scipy" },
     { name = "substrax" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8e/ad/7153af439277eff3d86544ce043f737a9fd320d40d4d09723564e5b498d4/calibrax-0.1.32.tar.gz", hash = "sha256:4ecfb06c65a346de062ff00b11ac86c0b9ce4ab44dc0c03850980b49a028fe04", size = 293631, upload-time = "2026-12-14T23:35:54.829Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f9/0c/03f3a4e5bb66bbad26ae8756341f5d3d192d5214f49a22a6e97bbe02d751/calibrax-0.1.33.tar.gz", hash = "sha256:1a5f382874ca2b19345574a87371e4df3b6d1077241b4ed90286591c1d08113a", size = 295373, upload-time = "2026-12-15T05:58:49.665Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fe/4f/c328aad0732ce88c81fa04e60adc23ec1268fd1a63bfdce33ea5e11ac7cc/calibrax-0.1.32-py3-none-any.whl", hash = "sha256:5d42e2bb0331e76cdd76294c3d05894d0a7217c7ee2258bab7b2306a225069d8", size = 365802, upload-time = "2026-12-14T23:35:52.882Z" },
+    { url = "https://files.pythonhosted.org/packages/79/90/721722ee4be589b2c23855740160d03bf743a0c6ce96595e40749a358a1f/calibrax-0.1.33-py3-none-any.whl", hash = "sha256:f46487e4f4c3443021e82d8eeb2eeeb2c8cc9b02a24a7808babcbaacb61fe26c", size = 367163, upload-time = "2026-12-15T05:58:47.538Z" },
 ]
 
 [package.optional-dependencies]
@@ -1012,7 +1012,7 @@ wheels = [
 
 [[package]]
 name = "datarax"
-version = "0.1.20"
+version = "0.1.21"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "array-record" },
@@ -1030,9 +1030,9 @@ dependencies = [
     { name = "substrax" },
     { name = "tomli-w" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e0/3b/cbe3bc49881dba3b1f84bc09cb4a64bbbe2da20002baeea2ac4014a1c3d5/datarax-0.1.20.tar.gz", hash = "sha256:270c2ad3dc55e17d166ca9e26a04ac5ac9d54e86391ea7a9f153b1216562cbd3", size = 362549, upload-time = "2026-12-14T23:55:16.619Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/9e/6ed16cff167343eb628f4183ac213aa87e0abae174c5f4f33e8a9887a5b0/datarax-0.1.21.tar.gz", hash = "sha256:7ba8067621326ddba635d67a900eda7fdc84a18fd77711240974d89f72b804aa", size = 362853, upload-time = "2026-12-15T06:21:10.546Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/b8/bc3f30a248d148c5145e15e62b49fd2f566e039dc714506600e28e0ac22f/datarax-0.1.20-py3-none-any.whl", hash = "sha256:2e9d5bedd6eb31a388aa05a0a3dbd0eb1111e090e65bdc229336f5896d30ba41", size = 427211, upload-time = "2026-12-14T23:55:14.837Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/ec/9e0fb8a0ebd826c58edc162ee20d9c54dcb735490707b31253c4a4cbf7bf/datarax-0.1.21-py3-none-any.whl", hash = "sha256:5e2100f303b452e998c83a352015b89172c59d7709be5a4a9d0bdb2b7bc87685", size = 427369, upload-time = "2026-12-15T06:21:08.217Z" },
 ]
 
 [[package]]
@@ -3767,7 +3767,7 @@ wheels = [
 
 [[package]]
 name = "opifex"
-version = "0.2.25"
+version = "0.2.26"
 source = { editable = "." }
 dependencies = [
     { name = "avitai-artifex" },
@@ -4213,17 +4213,17 @@ requires-dist = [
     { name = "alembic", marker = "extra == 'platform'", specifier = ">=1.13.0" },
     { name = "ase", marker = "extra == 'neural-dft'", specifier = ">=3.22.0" },
     { name = "asyncpg", marker = "extra == 'platform'", specifier = ">=0.29.0" },
-    { name = "avitai-artifex", specifier = ">=0.1.21,<0.1.22" },
+    { name = "avitai-artifex", specifier = ">=0.1.22,<0.1.23" },
     { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.7.5" },
     { name = "basis-set-exchange", marker = "extra == 'quantum-chemistry'", specifier = ">=0.9.0" },
     { name = "beartype", specifier = ">=0.15.0" },
     { name = "beartype", marker = "extra == 'test'", specifier = ">=0.14.1" },
     { name = "blackjax", specifier = ">=1.2.5" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.0.3" },
-    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.32,<0.1.33" },
+    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.33,<0.1.34" },
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.9.2" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.9.2" },
-    { name = "datarax", specifier = ">=0.1.20,<0.1.21" },
+    { name = "datarax", specifier = ">=0.1.21,<0.1.22" },
     { name = "distrax", marker = "extra == 'probabilistic'", specifier = ">=0.1.0,<0.2.0" },
     { name = "fastapi", marker = "extra == 'platform'", specifier = ">=0.115.13" },
     { name = "flax", specifier = ">=0.12.10" },
