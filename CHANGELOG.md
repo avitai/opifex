@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.geometry.algebra.groups`: added reflection-safe, masked-`NaN`-safe `kabsch_rotation` and `weighted_kabsch_align` (Kabsch 1976; Umeyama 1991) with degeneracy-safe custom-JVP 3x3 SVD, `jax.lax.Precision.HIGHEST`, optional `stop_gradient`, and batched `jit`/`vmap` support; re-exported from `opifex.geometry.algebra` and `opifex.geometry`.
+
 ### Breaking
 
 - Removed the `probabilistic` extra. `distrax>=0.1.9` is a base requirement, because

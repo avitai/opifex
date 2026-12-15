@@ -13,11 +13,13 @@ This module provides full geometric tools including:
 # Import pytree utilities to register geometric objects
 from opifex.geometry import pytree_utils as _pytree_utils  # Register pytrees on import
 from opifex.geometry.algebra import (
+    kabsch_rotation,
     principal_axis_rotations,
     SE2Group,
     SE3Group,
     SO2Group,
     SO3Group,
+    weighted_kabsch_align,
 )
 
 # Import CSG structures explicitly
@@ -81,7 +83,9 @@ __all__ = [
     "difference",
     "dihedral_angle",
     "intersection",
+    "kabsch_rotation",
     "principal_axis_rotations",
     "sample_boundary_points",
     "union",
+    "weighted_kabsch_align",
 ]

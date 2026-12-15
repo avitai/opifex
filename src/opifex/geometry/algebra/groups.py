@@ -93,6 +93,169 @@ def _safe_eigh_3x3_jvp(
 _safe_eigh_3x3.defjvp(_safe_eigh_3x3_jvp)
 
 
+@jax.custom_jvp
+def _safe_svd_3x3(mat: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Square 3x3 SVD with degeneracy-safe forward and reverse autodiff."""
+    u, s, vh = jnp.linalg.svd(mat, full_matrices=True)
+    return u, s, vh
+
+
+def _safe_svd_3x3_jvp(
+    primals: tuple[jax.Array],
+    tangents: tuple[jax.Array],
+) -> tuple[tuple[jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array, jax.Array]]:
+    """Custom JVP zeroing singular ``1 / (s_j^2 - s_i^2)`` couplings on repeated singular values."""
+    (mat,) = primals
+    (mat_dot,) = tangents
+    u, s, vh = jnp.linalg.svd(mat, full_matrices=True)
+
+    dtype = s.dtype
+    one = jnp.asarray(1.0, dtype=dtype)
+    zero = jnp.asarray(0.0, dtype=dtype)
+    n = mat.shape[-1]
+    eye_n = jnp.eye(n, dtype=jnp.bool_)
+
+    # dP = U^T dA V
+    ut_adot = jnp.matmul(jnp.swapaxes(u, -2, -1), mat_dot, precision=jax.lax.Precision.HIGHEST)
+    dp = jnp.matmul(ut_adot, jnp.swapaxes(vh, -2, -1), precision=jax.lax.Precision.HIGHEST)
+    dp_t = jnp.swapaxes(dp, -2, -1)
+    ds = jnp.diagonal(dp, axis1=-2, axis2=-1)
+
+    s_sq = s * s
+    delta_s2 = s_sq[..., None, :] - s_sq[..., :, None]
+    scale = jnp.maximum(one, jnp.max(s_sq, axis=-1, keepdims=True))[..., None]
+    tol = jnp.asarray(16.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * scale
+    non_deg = (~eye_n) & (jnp.abs(delta_s2) > tol)
+    safe_delta = jnp.where(non_deg, delta_s2, one)
+    f_mat = jnp.where(non_deg, one / safe_delta, zero)
+
+    s_row = s[..., None, :]
+    s_col = s[..., :, None]
+    omega_u = f_mat * (dp * s_row + s_col * dp_t)
+    omega_v = f_mat * (s_col * dp + dp_t * s_row)
+
+    du = jnp.matmul(u, omega_u, precision=jax.lax.Precision.HIGHEST)
+    dvh = -jnp.matmul(omega_v, vh, precision=jax.lax.Precision.HIGHEST)
+    return (u, s, vh), (du, ds, dvh)
+
+
+_safe_svd_3x3.defjvp(_safe_svd_3x3_jvp)
+
+
+def kabsch_rotation(
+    source: jax.Array,
+    target: jax.Array,
+    weights: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute the optimal proper rigid transform ``(R, t)`` aligning ``source`` to ``target``.
+
+    Solves the weighted orthogonal Procrustes problem (Kabsch 1976; Umeyama 1991)
+    minimizing ``sum_i w_i || R @ source_i + t - target_i ||^2`` over ``R in SO(3)``
+    with explicit reflection correction (``det(R) == +1``), double-``where``
+    sanitization of zero-weighted rows (immune to masked ``NaN``/``Inf``), and
+    degeneracy-safe forward/reverse autodiff.
+
+    Args:
+        source: Moving point coordinates of shape ``(..., N, 3)``.
+        target: Reference point coordinates of shape ``(..., N, 3)``.
+        weights: Optional non-negative per-point weights of shape ``(..., N)``.
+
+    Returns:
+        Tuple ``(R, t)`` where ``R`` has shape ``(..., 3, 3)`` (proper rotation
+        in ``SO(3)``) and ``t`` has shape ``(..., 3)``, such that
+        ``source @ swapaxes(R, -2, -1) + t[..., None, :]`` aligns ``source``
+        onto ``target``.
+    """
+    src_raw = jnp.asarray(source)
+    tgt_raw = jnp.asarray(target)
+    if weights is None:
+        dtype = jnp.result_type(src_raw.dtype, tgt_raw.dtype, jnp.float32)
+        src = src_raw.astype(dtype)
+        tgt = tgt_raw.astype(dtype)
+        w = jnp.ones(src.shape[:-1], dtype=dtype)
+    else:
+        w_raw = jnp.asarray(weights)
+        dtype = jnp.result_type(src_raw.dtype, tgt_raw.dtype, w_raw.dtype, jnp.float32)
+        src = src_raw.astype(dtype)
+        tgt = tgt_raw.astype(dtype)
+        w = w_raw.astype(dtype)
+
+    zero = jnp.asarray(0.0, dtype=dtype)
+    one = jnp.asarray(1.0, dtype=dtype)
+    valid = w > zero
+    w_pos = jnp.where(valid, w, zero)
+    valid_xyz = valid[..., None]
+    safe_src = jnp.where(valid_xyz, src, zero)
+    safe_tgt = jnp.where(valid_xyz, tgt, zero)
+
+    w_sum = jnp.sum(w_pos, axis=-1, keepdims=True)
+    has_weight = w_sum > zero
+    safe_w_sum = jnp.where(has_weight, w_sum, one)
+    w_norm = jnp.where(has_weight, w_pos / safe_w_sum, zero)
+
+    src_center = jnp.sum(safe_src * w_norm[..., None], axis=-2, keepdims=True)
+    tgt_center = jnp.sum(safe_tgt * w_norm[..., None], axis=-2, keepdims=True)
+    src_centered = jnp.where(valid_xyz, safe_src - src_center, zero)
+    tgt_centered = jnp.where(valid_xyz, safe_tgt - tgt_center, zero)
+
+    # Cross-covariance H = sum_i w_i * tgt_c_i @ src_c_i^T in (..., 3, 3).
+    cov = jnp.matmul(
+        jnp.swapaxes(tgt_centered, -2, -1),
+        w_norm[..., None] * src_centered,
+        precision=jax.lax.Precision.HIGHEST,
+    )
+    eye3 = jnp.broadcast_to(jnp.eye(3, dtype=dtype), cov.shape)
+    has_weight_mat = has_weight[..., None]
+    cov_safe = jnp.where(has_weight_mat, cov, eye3)
+
+    u, _, vh = _safe_svd_3x3(cov_safe)
+    rot_raw = jnp.matmul(u, vh, precision=jax.lax.Precision.HIGHEST)
+    det_sign = jnp.where(jnp.linalg.det(rot_raw) < zero, -one, one)
+    diag = jnp.stack([jnp.ones_like(det_sign), jnp.ones_like(det_sign), det_sign], axis=-1)
+    u_corr = u * diag[..., None, :]
+    rot = jnp.matmul(u_corr, vh, precision=jax.lax.Precision.HIGHEST)
+    rot = jnp.where(has_weight_mat, rot, eye3)
+
+    src_mean = jnp.squeeze(src_center, axis=-2)
+    tgt_mean = jnp.squeeze(tgt_center, axis=-2)
+    rotated_src_mean = jnp.einsum(
+        "...ij,...j->...i", rot, src_mean, precision=jax.lax.Precision.HIGHEST
+    )
+    trans = jnp.where(has_weight, tgt_mean - rotated_src_mean, zero)
+    return rot, trans
+
+
+def weighted_kabsch_align(
+    source: jax.Array,
+    target: jax.Array,
+    weights: jax.Array | None = None,
+    *,
+    stop_gradient: bool = False,
+) -> jax.Array:
+    """Superimpose ``source`` onto ``target`` using the weighted Kabsch-Umeyama transform.
+
+    Args:
+        source: Moving point coordinates of shape ``(..., N, 3)``.
+        target: Reference point coordinates of shape ``(..., N, 3)``.
+        weights: Optional non-negative per-point weights of shape ``(..., N)``.
+        stop_gradient: If ``True``, stops gradients through the fitted ``(R, t)``
+            parameters while preserving linear gradients through ``source``
+            (as in rigid-aligned coordinate diffusion losses).
+
+    Returns:
+        Aligned coordinates of shape ``(..., N, 3)``.
+    """
+    rot, trans = kabsch_rotation(source, target, weights)
+    if stop_gradient:
+        rot = jax.lax.stop_gradient(rot)
+        trans = jax.lax.stop_gradient(trans)
+    src = jnp.asarray(source, dtype=rot.dtype)
+    return (
+        jnp.matmul(src, jnp.swapaxes(rot, -2, -1), precision=jax.lax.Precision.HIGHEST)
+        + trans[..., None, :]
+    )
+
+
 def principal_axis_rotations(
     coords: jax.Array,
     weights: jax.Array | None = None,
