@@ -25,6 +25,10 @@ from opifex.uncertainty.aggregators.enhanced import (
     EnsembleEpistemicUncertainty,
     MultiSourceUncertaintyAggregator,
 )
+from opifex.uncertainty.aggregators.ensemble import (
+    compute_ensemble_predictive,
+    gaussian_mixture_quantile,
+)
 from opifex.uncertainty.aggregators.types import (
     CalibrationMetrics,
     EnhancedUncertaintyComponents,
@@ -46,4 +50,6 @@ __all__ = [
     "UncertaintyComponents",
     "UncertaintyIntegrationResults",
     "UncertaintyQuantifier",
+    "compute_ensemble_predictive",
+    "gaussian_mixture_quantile",
 ]

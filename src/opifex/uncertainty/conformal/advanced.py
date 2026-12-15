@@ -15,6 +15,8 @@ value objects.
 from __future__ import annotations
 
 import dataclasses as dc
+import math
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +29,10 @@ from opifex.uncertainty.types import (
     PredictionInterval,
     require_fitted_state,
 )
+
+
+if TYPE_CHECKING:
+    from jax.typing import ArrayLike
 
 
 # ---------------------------------------------------------------------------
@@ -713,6 +719,37 @@ def feedback_covariate_shift_weights(
     return normalized[:, :-1], normalized[:, -1]
 
 
+def boltzmann_log_density_ratios(scores: ArrayLike, *, beta: float) -> jax.Array:
+    """Exponential-tilting log-density ratios ``beta * scores`` for Boltzmann design.
+
+    Follows Fannjiang et al. (*PNAS* 2022, DOI ``10.1073/pnas.2204569119``): normalizing
+    constants cancel identically inside :func:`feedback_covariate_shift_weights`, so
+    ``beta * scores`` yields exact log-importance ratios while preserving ``float64``
+    precision.
+
+    Args:
+        scores: 1-D acquisition or predicted-fitness scores.
+        beta: Finite inverse-temperature tilting parameter (``0.0`` recovers uniform weights).
+
+    Returns:
+        1-D array of log-density ratios of the same shape as ``scores``.
+
+    Raises:
+        TypeError: If ``beta`` is boolean.
+        ValueError: If ``beta`` is non-finite or ``scores`` is not a non-empty 1-D array.
+    """
+    if isinstance(beta, bool):
+        raise TypeError("beta must be a finite real float; got bool.")
+    beta_val = float(beta)
+    if not math.isfinite(beta_val):
+        raise ValueError(f"beta must be finite; got {beta!r}.")
+    arr = jnp.asarray(scores)
+    if arr.ndim != 1 or arr.shape[0] < 1:
+        raise ValueError(f"scores must be a non-empty 1-D array; got shape {arr.shape}.")
+    dtype = jnp.result_type(arr.dtype, jnp.float32)
+    return jnp.asarray(beta_val, dtype=dtype) * arr.astype(dtype)
+
+
 def feedback_covariate_shift_intervals(
     *,
     calibration_scores: jax.Array,
@@ -721,20 +758,26 @@ def feedback_covariate_shift_intervals(
     log_calibration_ratios: jax.Array | None = None,
     log_test_ratios: jax.Array | None = None,
     swapped_log_ratios: jax.Array | None = None,
+    one_sided_lower: bool = False,
 ) -> PredictionInterval:
     """Prediction intervals under feedback covariate shift (Fannjiang et al. 2022).
 
     Args:
-        calibration_scores: 1-D calibration nonconformity scores ``(n_calib,)``.
+        calibration_scores: 1-D calibration nonconformity scores ``(n_calib,)``
+            (absolute residuals when ``one_sided_lower=False``, signed residuals
+            ``pred - target`` when ``one_sided_lower=True``).
         predictions: 1-D test point predictions ``(n_test,)``.
         alpha: Miscoverage level in ``(0, 1)``.
         log_calibration_ratios: Optional ``(n_calib,)`` fixed-policy log-ratios.
         log_test_ratios: Optional ``(n_test,)`` fixed-policy test log-ratios.
         swapped_log_ratios: Optional ``(n_test, n_calib + 1)`` swapped-policy
             log-ratio matrix (Fannjiang et al. 2022, Theorem 1).
+        one_sided_lower: When ``True``, emits one-sided ``[pred - q, +inf)`` bounds
+            with ``method="feedback_covariate_shift_one_sided_lower"``; otherwise
+            two-sided ``[pred - q, pred + q]``.
 
     Returns:
-        :class:`PredictionInterval` with ``method="feedback_covariate_shift"``.
+        :class:`PredictionInterval` under feedback covariate shift.
 
     Raises:
         ValueError: When ``alpha`` lies outside ``(0, 1)`` or score/prediction/ratio
@@ -772,9 +815,16 @@ def feedback_covariate_shift_intervals(
             alpha=alpha,
         )
     )(cal_weights.astype(dtype), test_weights.astype(dtype))
+    method = (
+        "feedback_covariate_shift_one_sided_lower"
+        if one_sided_lower
+        else "feedback_covariate_shift"
+    )
+    score_type = "signed_residual" if one_sided_lower else "absolute_residual"
+    upper = jnp.full_like(preds_f, jnp.inf) if one_sided_lower else preds_f + thresholds
     metadata: MetadataItems = (
-        ("method", "feedback_covariate_shift"),
-        ("score_type", "absolute_residual"),
+        ("method", method),
+        ("score_type", score_type),
         ("alpha", float(alpha)),
         ("calibration_size", int(calibration_scores.shape[0])),
         ("policy_mode", policy_mode),
@@ -782,9 +832,9 @@ def feedback_covariate_shift_intervals(
     )
     return PredictionInterval(
         lower=preds_f - thresholds,
-        upper=preds_f + thresholds,
+        upper=upper,
         coverage=1.0 - alpha,
-        method="feedback_covariate_shift",
+        method=method,
         metadata=metadata,
     )
 
@@ -792,6 +842,7 @@ def feedback_covariate_shift_intervals(
 __all__ = [
     "CrossCQRState",
     "CrossConformalizedQuantileRegressor",
+    "boltzmann_log_density_ratios",
     "cv_plus_cqr_intervals",
     "cv_plus_intervals",
     "feedback_covariate_shift_intervals",

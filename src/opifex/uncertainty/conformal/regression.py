@@ -26,6 +26,7 @@ from __future__ import annotations
 import dataclasses as dc
 import warnings
 from functools import partial
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -533,6 +534,8 @@ def _lookup_per_group_quantile(
 _VALID_CENSORED_SCORE_TYPES: frozenset[str] = frozenset(
     {"signed_residual", "cqr_lower", "scaled_signed_residual"}
 )
+_VALID_CENSORING_SIDES: frozenset[str] = frozenset({"right", "left"})
+CensoringSide = Literal["right", "left"]
 
 
 def _validate_survival_probabilities(
@@ -561,6 +564,7 @@ def _validate_censored_hyperparams(
     alpha: float,
     positivity_floor: float,
     score_type: str,
+    censoring_side: str = "right",
 ) -> None:
     """Validate scalar hyperparameters for censored conformal calibration."""
     minimum_calibration_size(alpha=alpha)
@@ -570,6 +574,11 @@ def _validate_censored_hyperparams(
         raise ValueError(
             f"Unsupported score_type {score_type!r}; choose from "
             f"{sorted(_VALID_CENSORED_SCORE_TYPES)}."
+        )
+    if censoring_side not in _VALID_CENSORING_SIDES:
+        raise ValueError(
+            f"Unsupported censoring_side {censoring_side!r}; choose from "
+            f"{sorted(_VALID_CENSORING_SIDES)}."
         )
 
 
@@ -601,6 +610,7 @@ def _validate_censored_fit_inputs(
         alpha=regressor.alpha,
         positivity_floor=regressor.positivity_floor,
         score_type=regressor.score_type,
+        censoring_side=regressor.censoring_side,
     )
     if predictions.ndim != 1 or observed_targets.ndim != 1 or predictions.shape[0] < 1:
         raise ValueError("predictions and observed_targets must be non-empty 1-D arrays.")
@@ -726,7 +736,7 @@ def _predict_censored_lower_kernel(
 
 @struct.dataclass(slots=True, kw_only=True)
 class CensoredConformalState:
-    """Fitted state for right-censored IPCW / doubly-robust split conformal regression."""
+    """Fitted state for right- or left-censored IPCW / doubly-robust split conformal regression."""
 
     calibration_scores: jax.Array
     calibration_weights: jax.Array
@@ -736,6 +746,7 @@ class CensoredConformalState:
     default_test_survival: float = struct.field(pytree_node=False, default=1.0)
     positivity_floor: float = struct.field(pytree_node=False, default=1e-6)
     score_type: str = struct.field(pytree_node=False, default="signed_residual")
+    censoring_side: CensoringSide = struct.field(pytree_node=False, default="right")
     doubly_robust: bool = struct.field(pytree_node=False, default=False)
     underfilled: bool = struct.field(pytree_node=False, default=False)
     requires_test_censoring_survival: bool = struct.field(pytree_node=False, default=False)
@@ -744,7 +755,7 @@ class CensoredConformalState:
 
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class CensoredSplitConformalRegressor:
-    """Right-censored IPCW and doubly-robust split-conformal lower-bound regressor.
+    """Right- or left-censored IPCW and doubly-robust split-conformal regressor.
 
     Implements censoring-cutoff filtration and inverse-probability-of-censoring weighted
     conformal prediction under observed censoring thresholds (Regime I, finite-sample valid
@@ -753,15 +764,21 @@ class CensoredSplitConformalRegressor:
     ``min(T_obs, c_0)`` under general right censoring after Robins & Rotnitzky (1992)
     (Regime II; Farina, Tchetgen Tchetgen & Kuchibhotla 2025, arXiv:2501.04615), and the
     doubly-robust minimum ``min(L_calibrated, L_nominal)`` (Sesia & Svetnik 2025, ICML,
-    arXiv:2412.09729). Regime II guarantees are asymptotic rather than finite-sample; no
-    finite-sample coverage guarantee is claimed when ``event_indicators`` is used. ``predict``
-    returns one-sided lower prediction intervals ``[lower, +inf)`` clamped above at ``cutoff``
-    so truncated coverage lifts monotonically to the latent uncensored outcome.
+    arXiv:2412.09729).
+
+    When ``censoring_side="right"`` (default, ``T_obs = min(T, C)``), ``predict`` returns
+    one-sided lower intervals ``[lower, +inf)`` with ``lower <= cutoff`` such that
+    ``P(T >= lower) >= 1 - alpha``. When ``censoring_side="left"`` (``T_obs = max(T, L)``,
+    e.g., below-LLOQ bioassay measurements), exact sign negation ``(-T, -L, -cutoff)`` maps
+    left censoring onto the canonical right-censored problem and ``predict`` returns
+    one-sided upper intervals ``(-inf, upper]`` with ``upper >= cutoff`` such that
+    ``P(T <= upper) >= 1 - alpha``.
     """
 
     alpha: float
     cutoff: float
     score_type: str = "signed_residual"
+    censoring_side: CensoringSide = "right"
     doubly_robust: bool = False
     positivity_floor: float = 1e-6
     _state: CensoredConformalState | None = dc.field(default=None)
@@ -787,18 +804,20 @@ class CensoredSplitConformalRegressor:
         censoring_survival: jax.Array | None = None,
         scales: jax.Array | None = None,
     ) -> CensoredConformalState:
-        """Calibrate IPCW conformal scores and weights from right-censored data.
+        """Calibrate IPCW conformal scores and weights from right- or left-censored data.
 
         Args:
-            predictions: 1-D calibration predictions (mean or ``alpha``-quantile).
-            observed_targets: 1-D observed outcomes ``min(T_i, C_i)``.
-            censoring_times: Optional 1-D censoring thresholds ``C_i`` (Regime I).
-            event_indicators: Optional 1-D boolean/0-1 event indicators ``1{T_i <= C_i}``
-                used when ``censoring_times`` is partially unobserved (Regime II).
+            predictions: 1-D calibration predictions (mean or directional quantile).
+            observed_targets: 1-D observed outcomes (``min(T_i, C_i)`` for right censoring,
+                ``max(T_i, L_i)`` for left censoring).
+            censoring_times: Optional 1-D censoring thresholds (``C_i`` for right censoring,
+                ``L_i`` for left censoring; Regime I).
+            event_indicators: Optional 1-D boolean/0-1 exact-observation indicators
+                (``1{T_i <= C_i}`` for right censoring, ``1{T_i >= L_i}`` for left censoring;
+                Regime II).
             censoring_survival: Optional 1-D estimated censoring survival probabilities:
-                ``G_hat(c_0 | X_i)`` when ``censoring_times`` is supplied (Regime I), or
-                ``G_hat(min(T_obs_i, c_0) | X_i)`` when ``event_indicators`` is supplied
-                (Regime II, where ``T_obs_i = observed_targets[i]``).
+                ``P(C >= c_0 | X_i)`` / ``P(L <= c_0 | X_i)`` (Regime I), or survival at the
+                truncated observation (Regime II).
             scales: Optional 1-D positive uncertainty scales for
                 ``score_type='scaled_signed_residual'``.
 
@@ -814,19 +833,29 @@ class CensoredSplitConformalRegressor:
             censoring_survival=censoring_survival,
             scales=scales,
         )
+        is_left = self.censoring_side == "left"
+        eff_preds = -predictions if is_left else predictions
+        eff_targets = -observed_targets if is_left else observed_targets
+        eff_censoring = (
+            (-censoring_times if is_left else censoring_times)
+            if censoring_times is not None
+            else None
+        )
+        eff_cutoff = -float(self.cutoff) if is_left else float(self.cutoff)
+
         raw_scores = signed_lower_residual_score(
-            predictions=predictions,
-            targets=observed_targets,
-            cutoff=self.cutoff,
+            predictions=eff_preds,
+            targets=eff_targets,
+            cutoff=eff_cutoff,
             scales=scales if self.score_type == "scaled_signed_residual" else None,
             truncate_predictions=(self.score_type == "cqr_lower"),
             scale_floor=self.positivity_floor,
         )
         active, weights, default_test_surv = _compute_censored_weights(
-            observed_targets=observed_targets,
-            cutoff=self.cutoff,
+            observed_targets=eff_targets,
+            cutoff=eff_cutoff,
             positivity_floor=self.positivity_floor,
-            censoring_times=censoring_times,
+            censoring_times=eff_censoring,
             event_indicators=event_indicators,
             censoring_survival=censoring_survival,
         )
@@ -843,9 +872,14 @@ class CensoredSplitConformalRegressor:
                 stacklevel=2,
             )
         requires_test_surv = censoring_survival is not None
-        regime = "type1_cutoff" if censoring_times is not None else "right_censored_ipcw"
+        regime = (
+            "type1_cutoff"
+            if censoring_times is not None
+            else ("left_censored_ipcw" if is_left else "right_censored_ipcw")
+        )
         metadata: MetadataItems = (
             ("method", "censored_split_conformal"),
+            ("censoring_side", self.censoring_side),
             ("regime", regime),
             ("score_type", self.score_type),
             ("alpha", float(self.alpha)),
@@ -867,6 +901,7 @@ class CensoredSplitConformalRegressor:
             default_test_survival=default_test_surv,
             positivity_floor=float(self.positivity_floor),
             score_type=self.score_type,
+            censoring_side=self.censoring_side,
             doubly_robust=bool(self.doubly_robust),
             underfilled=underfilled,
             requires_test_censoring_survival=requires_test_surv,
@@ -880,17 +915,21 @@ class CensoredSplitConformalRegressor:
         censoring_survival: jax.Array | None = None,
         scales: jax.Array | None = None,
     ) -> PredictionInterval:
-        """Predict one-sided ``[lower, +inf)`` conformal intervals for test inputs.
+        """Predict one-sided censored conformal intervals for test inputs.
+
+        Emits ``[lower, +inf)`` with ``lower <= state.cutoff`` when
+        ``censoring_side="right"``, or ``(-inf, upper]`` with ``upper >= state.cutoff``
+        when ``censoring_side="left"``.
 
         Args:
             predictions: 1-D test predictions of shape ``(n_test,)``.
-            censoring_survival: Optional 1-D censoring survival ``G_hat(c_0 | X_test)`` at
-                test points. Required when ``fit`` was called with explicit
-                ``censoring_survival``; otherwise defaults to ``state.default_test_survival``.
+            censoring_survival: Optional 1-D censoring survival at test points.
+                Required when ``fit`` was called with explicit ``censoring_survival``;
+                otherwise defaults to ``state.default_test_survival``.
             scales: Optional 1-D positive scales when ``score_type='scaled_signed_residual'``.
 
         Returns:
-            :class:`PredictionInterval` with ``upper = +inf`` and ``lower <= state.cutoff``.
+            One-sided :class:`PredictionInterval`.
 
         Raises:
             ValueError: When ``score_type='scaled_signed_residual'`` and ``scales`` is omitted,
@@ -914,6 +953,9 @@ class CensoredSplitConformalRegressor:
         _validate_optional_1d_match(scales, name="scales", expected_shape=predictions.shape)
         dtype = jnp.result_type(predictions, jnp.float32)
         preds = jnp.asarray(predictions, dtype=dtype)
+        is_left = state.censoring_side == "left"
+        eff_preds = -preds if is_left else preds
+        eff_cutoff = -state.cutoff if is_left else state.cutoff
 
         test_surv = (
             jnp.broadcast_to(jnp.asarray(censoring_survival, dtype=dtype), preds.shape)
@@ -925,24 +967,32 @@ class CensoredSplitConformalRegressor:
             if scales is not None
             else jnp.ones_like(preds)
         )
-        lower = _predict_censored_lower_kernel(
+        bound = _predict_censored_lower_kernel(
             state.calibration_scores,
             state.calibration_weights,
-            preds,
+            eff_preds,
             test_surv,
             scale_arr,
             config=(
                 state.alpha,
-                state.cutoff,
+                eff_cutoff,
                 state.positivity_floor,
                 state.score_type,
                 state.doubly_robust,
                 state.underfilled,
             ),
         )
+        if is_left:
+            return PredictionInterval(
+                lower=jnp.full_like(bound, -jnp.inf),
+                upper=-bound,
+                coverage=1.0 - state.alpha,
+                method="censored_split_conformal",
+                metadata=state.metadata,
+            )
         return PredictionInterval(
-            lower=lower,
-            upper=jnp.full_like(lower, jnp.inf),
+            lower=bound,
+            upper=jnp.full_like(bound, jnp.inf),
             coverage=1.0 - state.alpha,
             method="censored_split_conformal",
             metadata=state.metadata,

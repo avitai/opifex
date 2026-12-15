@@ -54,11 +54,11 @@ dependencies = [
   # loads triton's 441 MB native library in every CPU test process, which segfaults
   # the pytest workers during collection. The floor states that requirement so a
   # conservative re-lock cannot silently drop back to 0.1.0.
-  "avitai-artifex>=0.1.20,<0.1.21",
-  "calibrax[publication]>=0.1.31,<0.1.32",
+  "avitai-artifex>=0.1.21,<0.1.22",
+  "calibrax[publication]>=0.1.32,<0.1.33",
   # 0.1.18 moves shuffling to Pipeline(..., shuffle=True), makes DataSourceModule.record_identity
   # abstract, and yields typed Batch instances from Pipeline iteration.
-  "datarax>=0.1.19,<0.1.20",
+  "datarax>=0.1.20,<0.1.21",
   # 0.1.6 adds substrax.runtime, substrax.artifacts and substrax.testing; 0.1.8 substrax.rng
   # and substrax.optim; 0.1.41 substrax.control_flow, the loops the adaptive solvers run on;
   # 0.1.42 the forward-mode gradient in substrax.testing.gradients; 0.1.43 substrax.jacobians,
@@ -922,7 +922,6 @@ max-complexity = 10 # Rule 2 (SRP): functions above this must be decomposed
 "src/opifex/uncertainty/markov/markov_pep_likelihoods.py" = ["ANN202"]
 "src/opifex/uncertainty/markov/markov_pl_likelihoods.py" = ["ANN202"]
 "src/opifex/uncertainty/monitoring/reliability_report.py" = ["D417"]
-"src/opifex/uncertainty/scientific/sampling.py" = ["ANN202", "D417"]
 "src/opifex/visualization/animation.py" = ["ANN001", "ANN202"]
 
 [tool.ruff.lint.pydocstyle]

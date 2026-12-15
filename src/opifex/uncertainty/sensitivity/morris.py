@@ -1,88 +1,92 @@
-"""Morris elementary-effects screening for global sensitivity ranking.
+"""Morris elementary-effects screening with Campolongo optimal trajectory selection.
 
-The method draws ``r`` random trajectories of length ``d + 1`` on a
-``num_levels`` grid in ``[lower, upper]^d``. Each trajectory perturbs
-one dimension at a time so the per-step elementary effect
-``EE_i = (f(x + Δe_i) - f(x)) / Δ`` isolates dimension ``i``. The
-screening statistics are ``mu_star`` (mean absolute elementary
-effect, monotone with influence) and ``sigma`` (standard deviation
-of elementary effects, signalling non-linearity / interactions).
+Draws ``r`` trajectories of length ``d + 1`` on a ``num_levels`` grid in
+``[lower, upper]^d`` (optionally selecting a space-filling subset of ``r`` trajectories
+from ``M > r`` candidates following Campolongo et al. 2007 and Ruano et al. 2012).
+Supports both scalar-valued and vector-valued models ``f: R^d -> R^{...}`` while
+preserving ``float32`` / ``float64`` precision.
 
-Reference: Morris, M. D. (1991), "Factorial sampling plans for
-preliminary computational experiments", Technometrics 33(2), pp.
-161–174; Campolongo, F., Cariboni, J., Saltelli, A. (2007),
-"An effective screening design for sensitivity analysis of large
-models", Environmental Modelling & Software 22, pp. 1509–1518.
+References:
+    * Morris, M. D. (1991). "Factorial sampling plans for preliminary computational
+      experiments." *Technometrics* 33(2), 161-174.
+    * Campolongo, F., Cariboni, J., & Saltelli, A. (2007). "An effective screening
+      design for sensitivity analysis of large models." *Environmental Modelling &
+      Software* 22(10), 1509-1518.
+    * Ruano, M. V., Ribes, J., Seco, A., & Ferrer, J. (2012). "An improved sampling
+      strategy based on trajectory design for application of the Morris method to
+      systems with many input factors." *Environmental Modelling & Software* 37, 103-109.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
+from flax import struct
+from substrax.math import safe_sqrt
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@struct.dataclass(slots=True, kw_only=True)
 class MorrisResult:
-    """Container for Morris screening statistics.
+    """PyTree container for Morris elementary-effects screening statistics.
 
     Attributes:
-        mu_star: Mean of absolute elementary effects, shape ``(d,)``.
-            Monotone with overall input influence.
-        mu: Mean of signed elementary effects, shape ``(d,)``.
-            Sign indicates effect direction.
-        sigma: Standard deviation of elementary effects, shape ``(d,)``.
-            Large ``sigma`` relative to ``mu_star`` flags non-linearity
-            or interaction with other inputs.
-        num_trajectories: ``r``, the number of independent trajectories.
+        mu_star: Mean of absolute elementary effects, shape ``(d, *out_shape)``.
+        mu: Mean of signed elementary effects, shape ``(d, *out_shape)``.
+        sigma: Standard deviation of elementary effects, shape ``(d, *out_shape)``.
+        num_trajectories: ``r``, the number of evaluated trajectories.
         num_levels: ``p``, the number of grid levels per dimension.
     """
 
     mu_star: jax.Array
     mu: jax.Array
     sigma: jax.Array
-    num_trajectories: int
-    num_levels: int
+    num_trajectories: int = struct.field(pytree_node=False)
+    num_levels: int = struct.field(pytree_node=False)
 
 
-def _build_trajectory(rng_key: jax.Array, dim: int, num_levels: int) -> tuple[jax.Array, jax.Array]:
-    """Draw a single Morris trajectory of length ``dim + 1``.
+def _build_trajectory(
+    rng_key: jax.Array,
+    dim: int,
+    num_levels: int,
+    *,
+    dtype: jnp.dtype = jnp.float32,
+) -> tuple[jax.Array, jax.Array]:
+    """Draw a single Morris trajectory of length ``dim + 1`` in ``[0, 1]^d``.
 
     Args:
-        rng_key: Key for the starting point, the permutation and the signs.
+        rng_key: Key for the starting point, perturbation order, and step signs.
         dim: Number of input dimensions ``d``.
-        num_levels: Number of grid levels per dimension.
+        num_levels: Number of grid levels ``p >= 2`` per dimension.
+        dtype: Floating-point dtype for trajectory coordinates.
 
     Returns:
-        ``(points, order)``: points of shape ``(d + 1, d)`` are the successive
-        trajectory points in ``[0, 1]^d`` (the caller scales to the actual box);
-        order of shape ``(d,)`` is the permutation of dimensions perturbed between
-        successive points.
+        Tuple ``(points, order)`` where ``points`` has shape ``(d + 1, d)`` in
+        ``[0, 1]^d`` and ``order`` has shape ``(d,)`` naming the perturbed axis per step.
     """
-    delta = num_levels / (2.0 * (num_levels - 1))
+    delta = jnp.asarray(num_levels / (2.0 * (num_levels - 1)), dtype=dtype)
+    denom = jnp.asarray(num_levels - 1, dtype=dtype)
+    zero = jnp.asarray(0.0, dtype=dtype)
 
     base_key, perm_key, sign_key = jax.random.split(rng_key, 3)
-    # Base value x* on {0, 1/(p-1), ..., 1 - delta} (Morris 1991, p. 164), so x* + delta stays
-    # inside [0, 1].
-    base = jax.random.randint(
-        base_key,
-        shape=(dim,),
-        minval=0,
-        maxval=num_levels // 2,
-    ).astype(jnp.float32) / (num_levels - 1)
-    # Random perturbation order + sign per step; ``signs[k]`` moves dimension ``order[k]``.
+    base = (
+        jax.random.randint(
+            base_key,
+            shape=(dim,),
+            minval=0,
+            maxval=num_levels // 2,
+        ).astype(dtype)
+        / denom
+    )
     order = jax.random.permutation(perm_key, dim)
-    signs = jax.random.choice(sign_key, jnp.array([+1.0, -1.0]), shape=(dim,))
-    # In the orientation B* = (J x* + (delta/2)[(2B - J) D* + J]) P* a dimension whose sign is -1
-    # starts at x* + delta and steps down to x*, so every coordinate is x* or x* + delta.
-    signs_by_dimension = jnp.zeros(dim).at[order].set(signs)
-    start = base + jnp.where(signs_by_dimension < 0.0, delta, 0.0)
+    signs = jax.random.choice(sign_key, jnp.asarray([1.0, -1.0], dtype=dtype), shape=(dim,))
+    signs_by_dimension = jnp.zeros(dim, dtype=dtype).at[order].set(signs)
+    start = base + jnp.where(signs_by_dimension < zero, delta, zero)
 
     def step(point: jax.Array, perturb_idx: jax.Array) -> tuple[jax.Array, jax.Array]:
         """Perturb one input dimension to advance the Morris trajectory."""
@@ -95,6 +99,70 @@ def _build_trajectory(rng_key: jax.Array, dim: int, num_levels: int) -> tuple[ja
     return points, order
 
 
+def _select_campolongo_trajectories(
+    candidate_points: jax.Array,
+    num_trajectories: int,
+) -> jax.Array:
+    r"""Select ``r`` space-filling trajectories via Campolongo (2007) / Ruano (2012) greedy maximin.
+
+    Maximizes the sum of squared Campolongo trajectory distances
+    :math:`D_{ab} = \sum_{i,j} \|X^{(a)}_i - X^{(b)}_j\|_2` using a pure-JAX greedy
+    pass seeded with the farthest candidate pair.
+
+    Args:
+        candidate_points: Candidate trajectories of shape ``(M, d + 1, d)``.
+        num_trajectories: Target subset size ``r <= M``.
+
+    Returns:
+        1-D ``int32`` indices of shape ``(r,)`` into ``candidate_points``.
+    """
+    num_candidates = candidate_points.shape[0]
+    dtype = candidate_points.dtype
+
+    def _pair_distance(pts_a: jax.Array, pts_b: jax.Array) -> jax.Array:
+        diff = pts_a[:, None, :] - pts_b[None, :, :]
+        return jnp.sum(safe_sqrt(jnp.sum(diff * diff, axis=-1)))
+
+    dist_mat = jax.vmap(lambda a: jax.vmap(lambda b: _pair_distance(a, b))(candidate_points))(
+        candidate_points
+    )
+    sq_dist = dist_mat * dist_mat
+    diag_mask = jnp.eye(num_candidates, dtype=bool)
+    off_diag = jnp.where(diag_mask, jnp.asarray(-1.0, dtype=dtype), sq_dist)
+    flat_best = jnp.argmax(off_diag)
+    first_idx = (flat_best // num_candidates).astype(jnp.int32)
+    second_idx = (flat_best % num_candidates).astype(jnp.int32)
+
+    if num_trajectories == 1:
+        return first_idx[None]
+    if num_trajectories == 2:
+        return jnp.stack([first_idx, second_idx])
+
+    init_mask = (
+        jnp.zeros(num_candidates, dtype=bool).at[first_idx].set(True).at[second_idx].set(True)
+    )
+    init_scores = sq_dist[first_idx] + sq_dist[second_idx]
+
+    def _pick_next(
+        carry: tuple[jax.Array, jax.Array],
+        _: None,
+    ) -> tuple[tuple[jax.Array, jax.Array], jax.Array]:
+        selected_mask, score_sum = carry
+        masked_scores = jnp.where(selected_mask, jnp.asarray(-jnp.inf, dtype=dtype), score_sum)
+        next_idx = jnp.argmax(masked_scores).astype(jnp.int32)
+        new_mask = selected_mask.at[next_idx].set(True)
+        new_scores = score_sum + sq_dist[next_idx]
+        return (new_mask, new_scores), next_idx
+
+    _, rest_indices = jax.lax.scan(
+        _pick_next,
+        (init_mask, init_scores),
+        None,
+        length=num_trajectories - 2,
+    )
+    return jnp.concatenate([jnp.stack([first_idx, second_idx]), rest_indices], axis=0)
+
+
 def morris_screening(
     model: Callable[[jax.Array], jax.Array],
     *,
@@ -103,75 +171,85 @@ def morris_screening(
     lower: jax.Array,
     upper: jax.Array,
     rng_key: jax.Array,
+    num_candidate_trajectories: int | None = None,
 ) -> MorrisResult:
-    """Run Morris elementary-effects screening on ``model``.
+    """Run Morris elementary-effects screening on scalar- or vector-valued ``model``.
 
     Args:
-        model: Scalar-valued model ``f(x)`` accepting input arrays of
-            shape ``(..., d)`` and returning ``(...,)``. JAX-traceable.
-        num_trajectories: ``r``, the number of independent trajectories.
-        num_levels: ``p``, the number of grid levels per dimension.
-            Must be ``>= 2``.
+        model: Callable ``f(x)`` accepting input arrays of shape ``(..., d)`` and
+            returning ``(..., *out_shape)``. JAX-traceable.
+        num_trajectories: ``r``, the number of trajectories evaluated on ``model``.
+        num_levels: ``p``, the number of grid levels per dimension (must be ``>= 2``).
         lower: Lower box bounds, shape ``(d,)``.
         upper: Upper box bounds, shape ``(d,)``.
         rng_key: Caller-owned JAX PRNG key.
+        num_candidate_trajectories: Optional oversampled candidate pool size
+            ``M >= num_trajectories`` for Campolongo et al. (2007) optimal trajectory
+            selection before evaluating ``model``. When ``None`` or equal to
+            ``num_trajectories``, all drawn trajectories are evaluated directly.
 
     Returns:
-        A :class:`MorrisResult` with ``mu_star``, ``mu``, and ``sigma``
-        statistics over ``r`` trajectories.
+        :class:`MorrisResult` PyTree with ``mu_star``, ``mu``, and ``sigma`` of shape
+        ``(d, *out_shape)``.
 
     Raises:
-        ValueError: If ``lower`` / ``upper`` shapes mismatch,
-            ``num_trajectories <= 0``, or ``num_levels < 2``.
+        ValueError: If bounds mismatch, ``num_trajectories <= 0``, ``num_levels < 2``,
+            or ``num_candidate_trajectories < num_trajectories``.
     """
-    if lower.shape != upper.shape:
-        raise ValueError(f"lower and upper must share shape; got {lower.shape} vs {upper.shape}.")
+    if lower.ndim != 1 or lower.shape != upper.shape or lower.shape[0] < 1:
+        raise ValueError(
+            f"lower and upper must share non-empty 1-D shape; got {lower.shape} vs {upper.shape}."
+        )
     if num_trajectories <= 0:
         raise ValueError(f"num_trajectories must be positive; got {num_trajectories}.")
     if num_levels < 2:
         raise ValueError(f"num_levels must be >= 2; got {num_levels}.")
+    pool_size = (
+        num_trajectories if num_candidate_trajectories is None else num_candidate_trajectories
+    )
+    if pool_size < num_trajectories:
+        raise ValueError(
+            f"num_candidate_trajectories ({pool_size}) must be >= "
+            f"num_trajectories ({num_trajectories})."
+        )
 
-    dim = lower.shape[0]
-    delta = num_levels / (2.0 * (num_levels - 1))
-    scale = upper - lower
+    dim = int(lower.shape[0])
+    dtype = jnp.result_type(lower, upper, jnp.float32)
+    lo = jnp.asarray(lower, dtype=dtype)
+    hi = jnp.asarray(upper, dtype=dtype)
+    scale = hi - lo
 
-    keys = jax.random.split(rng_key, num_trajectories)
+    keys = jax.random.split(rng_key, pool_size)
+    all_points_unit, all_orders = jax.vmap(
+        lambda k: _build_trajectory(k, dim, num_levels, dtype=dtype)
+    )(keys)
 
-    def _trajectory_effects(key: jax.Array) -> jax.Array:
-        """Return one trajectory's signed elementary effects, shape ``(d,)``."""
-        points_unit, order = _build_trajectory(key, dim, num_levels)
-        points = points_unit * scale + lower
-        outputs = model(points)  # shape (d + 1,)
+    if pool_size > num_trajectories:
+        chosen = _select_campolongo_trajectories(all_points_unit, num_trajectories)
+        points_unit_batch = all_points_unit[chosen]
+        orders_batch = all_orders[chosen]
+    else:
+        points_unit_batch = all_points_unit
+        orders_batch = all_orders
 
-        # The k-th elementary effect uses ``order[k]`` as its dimension
-        # index and is signed by the perturbation direction encoded in
-        # the trajectory.
+    def _trajectory_effects(points_unit: jax.Array, order: jax.Array) -> jax.Array:
+        """Return one trajectory's signed elementary effects, shape ``(d, *out_shape)``."""
+        points = points_unit * scale + lo
+        outputs = jnp.asarray(model(points), dtype=dtype)
         diffs = outputs[1:] - outputs[:-1]
-        unit_step = points_unit[1:] - points_unit[:-1]  # shape (d, d)
-        # Each row is ``delta * sign_k * e_{order[k]}``; we extract the
-        # signed scalar perturbation as the entry at column ``order[k]``.
+        unit_step = points_unit[1:] - points_unit[:-1]
         step_signed = unit_step[jnp.arange(dim), order]
-        elementary_effects = diffs / step_signed
-        # Reorder so position i carries dimension i's effect.
-        return jnp.zeros(dim).at[order].set(elementary_effects)
+        step_view = step_signed.reshape((dim, *([1] * (diffs.ndim - 1))))
+        elementary_effects = diffs / step_view
+        out_shape = outputs.shape[1:]
+        return jnp.zeros((dim, *out_shape), dtype=dtype).at[order].set(elementary_effects)
 
-    effects = jax.vmap(_trajectory_effects)(keys)  # shape (r, d)
-
-    mu = jnp.mean(effects, axis=0)
-    mu_star = jnp.mean(jnp.abs(effects), axis=0)
-    # Use ``ddof=0`` semantics (Morris convention) — the trajectory-level
-    # sample variance is exactly what's reported in the literature.
-    sigma = jnp.std(effects, axis=0)
-
-    # ``delta`` is the perturbation amplitude carried through the unit
-    # cube; documenting it keeps the formula auditable but it doesn't
-    # need to be exported.
-    del delta
+    effects = jax.vmap(_trajectory_effects)(points_unit_batch, orders_batch)
 
     return MorrisResult(
-        mu_star=mu_star,
-        mu=mu,
-        sigma=sigma,
+        mu_star=jnp.mean(jnp.abs(effects), axis=0),
+        mu=jnp.mean(effects, axis=0),
+        sigma=jnp.std(effects, axis=0),
         num_trajectories=num_trajectories,
         num_levels=num_levels,
     )

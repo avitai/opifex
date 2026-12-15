@@ -189,9 +189,8 @@ def test_uq_reliability_report_can_be_built_from_phase_4_5_outputs() -> None:
     """A report can be assembled from a calibration metric, a conformal
     PredictionInterval's coverage, an OOD AUROC value, and an AURC value —
     proving the aggregation contract end-to-end."""
+    from calibrax.metrics.functional import area_under_risk_coverage
     from calibrax.metrics.functional.calibration import expected_calibration_error
-
-    from opifex.uncertainty.selective import area_under_risk_coverage
 
     reports = _import_reports()
 
@@ -203,7 +202,7 @@ def test_uq_reliability_report_can_be_built_from_phase_4_5_outputs() -> None:
     # AURC on toy confidence/error pairs.
     confidences = jnp.array([0.9, 0.8, 0.4, 0.1])
     errors = jnp.array([0.0, 0.0, 1.0, 1.0])
-    aurc = area_under_risk_coverage(confidences=confidences, errors=errors)
+    aurc = area_under_risk_coverage(confidences, errors)
 
     report = reports.UQReliabilityReport(
         calibration_ece=ece,

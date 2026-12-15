@@ -113,13 +113,13 @@
       "ANN206": 2
     },
     "src/opifex/geometry/csg/operations.py": {
-      "ANN001": 9,
+      "ANN001": 6,
       "ANN201": 1,
-      "ANN202": 6
+      "ANN202": 3
     },
     "src/opifex/geometry/csg/primitives.py": {
-      "ANN001": 11,
-      "ANN202": 8
+      "ANN001": 8,
+      "ANN202": 6
     },
     "src/opifex/geometry/manifolds/hyperbolic.py": {
       "ANN001": 5,
@@ -299,10 +299,6 @@
     },
     "src/opifex/uncertainty/monitoring/reliability_report.py": {
       "D417": 1
-    },
-    "src/opifex/uncertainty/scientific/sampling.py": {
-      "ANN202": 1,
-      "D417": 3
     },
     "src/opifex/visualization/animation.py": {
       "ANN001": 1,

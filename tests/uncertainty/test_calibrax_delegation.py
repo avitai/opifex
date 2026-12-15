@@ -33,6 +33,7 @@ def test_removed_wrapper_modules_do_not_import() -> None:
         "opifex.core.metrics",
         "opifex.uncertainty.calibration.base",
         "opifex.uncertainty.calibration.regression",
+        "opifex.uncertainty.selective.risk_coverage",
         "opifex._deprecated",
     ):
         with pytest.raises(ModuleNotFoundError):

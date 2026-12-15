@@ -145,6 +145,43 @@ def heteroscedastic_gaussian_log_likelihood(
     return gaussian_log_likelihood(y, mean=mean, scale=scale)
 
 
+def beta_nll(
+    y: jax.Array,
+    *,
+    mean: jax.Array,
+    scale: jax.Array,
+    beta: float = 0.5,
+) -> jax.Array:
+    """Variance-weighted heteroscedastic Gaussian beta-NLL (Seitzer et al., ICLR 2022).
+
+    Weights each observation's Gaussian negative log-likelihood by
+    ``stop_gradient(scale^(2 * beta))`` so high-variance observations do not vanish
+    from the mean gradient (Seitzer, Tavakoli, Antic & Martius, *ICLR* 2022,
+    ``arXiv:2203.09168``). Setting ``beta = 0.0`` recovers standard Gaussian NLL;
+    ``beta = 0.5`` is the recommended default.
+
+    Args:
+        y: Target observations.
+        mean: Predicted Gaussian means matching ``y``.
+        scale: Strictly positive predicted Gaussian standard deviations matching ``y``.
+        beta: Variance-weighting exponent in ``[0, 1]`` (default ``0.5``).
+
+    Returns:
+        Per-observation beta-weighted negative log-likelihood array.
+
+    Raises:
+        ValueError: If ``beta`` lies outside ``[0, 1]`` or ``scale`` is non-positive
+            or mismatches ``y`` shape.
+    """
+    if isinstance(beta, bool) or not (0.0 <= float(beta) <= 1.0):
+        raise ValueError(f"beta must lie in [0, 1]; got {beta!r}.")
+    nll = -heteroscedastic_gaussian_log_likelihood(y, mean=mean, scale=scale)
+    if beta == 0.0:
+        return nll
+    weight = jax.lax.stop_gradient(jnp.power(scale * scale, jnp.asarray(beta, dtype=nll.dtype)))
+    return weight * nll
+
+
 def laplace_log_likelihood(
     y: jax.Array,
     *,
@@ -552,6 +589,7 @@ LIKELIHOOD_CAPABILITIES: dict[str, UQCapability] = {
 __all__ = [
     "LIKELIHOOD_CAPABILITIES",
     "LikelihoodSpec",
+    "beta_nll",
     "censored_gaussian_log_likelihood",
     "gaussian_log_likelihood",
     "heteroscedastic_gaussian_log_likelihood",

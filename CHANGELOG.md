@@ -15,12 +15,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   box and per-step slew-rate polytopes via adaptive-restart dual FISTA with forward-backward
   reachability-tube tightening and exact active-face polyhedral sensitivities
   (`@jax.custom_jvp`).
+- `opifex.solvers.EventSchedule` and `opifex.solvers.solve_event_stiff_ode`: pure-JAX
+  event-driven stiff ODE integrator supporting arbitrary monotone save timestamps
+  `save_ts` and additive impulse schedules across `Rodas4`, `Ros34PW2`, and `Kvaerno3`
+  with exact knot merging (`apply_before_save=True/False`), double-`where` zero-`dt`
+  gradient guards, and traced `Status.INITIAL_FAILURE` on invalid time ordering.
+- `opifex.uncertainty.conformal.selection` (`ConformalSelectionResult`,
+  `NullProportionRegime`, `conformal_fdr_selection`, `jomi_post_selection_lower_bound`,
+  `jomi_fdr_deferred_lower_bound`): pure-JAX conformal FDR selection with exact rational
+  Benjamini-Hochberg boundaries (`"marginal_null"` and `"joint_iid"` regimes) and
+  selection-conditional JOMI bounds (Jin & Ren, *JRSS-B* 2025), including exact
+  four-world counterfactual deferred bounds.
+- Left-censored calibration (`censoring_side="left"`) on
+  `opifex.uncertainty.conformal.CensoredSplitConformalRegressor` and
+  `CensoredConformalState`, plus `boltzmann_log_density_ratios` and `one_sided_lower`
+  support in `opifex.uncertainty.conformal.feedback_covariate_shift_intervals`.
+- `opifex.uncertainty.aggregators.gaussian_mixture_quantile` (analytical bracket +
+  pure-JAX bisection + log-space IFT `custom_jvp`) and `compute_ensemble_predictive`
+  (law of total variance with collapsed-member guard).
+- Tree-Mode Flax NNX UQ heads `opifex.uncertainty.layers.HeteroscedasticHead` and
+  `QuantileHead` (non-crossing `cumsum(softplus)` quantiles) and
+  `opifex.uncertainty.beta_nll` (Seitzer et al., *ICLR* 2022).
+- `opifex.uncertainty.scientific.sampling.sobol_sequence` (Joe & Kuo direction numbers
+  with pure-JAX traceable digital XOR scrambling), Campolongo maximin trajectories and
+  vector-output `float64` support in `opifex.uncertainty.sensitivity.morris_sensitivity`,
+  Janon (2014) + Jansen (1999) estimators with Chan-Golub-LeVeque shifted-origin
+  centering and default Sobol QMC sampling in `sobol_sensitivity`, local Jacobian SVD
+  practical identifiability (`opifex.uncertainty.sensitivity.jacobian_identifiability`,
+  `collinearity_index_for_subset`), and nonlinear interval/sample propagation
+  (`opifex.uncertainty.propagation.propagate_box_intervals`, `propagate_joint_samples`).
 
 ### Changed
 
 - Synchronized `docs/api/geometry.md`, `docs/api/optimization.md`, and
   `docs/user-guide/geometry.md` with `SO2Group`/`SE2Group`/`SE3Group.{exp,log}_map` and
   `opifex.optimization.control.projections`.
+- Updated sibling dependency pins to `avitai-artifex>=0.1.21,<0.1.22`,
+  `calibrax[publication]>=0.1.32,<0.1.33`, and `datarax>=0.1.20,<0.1.21`.
+
+### Fixed
+
+- Fixed `opifex.uncertainty.scientific.sampling.halton_sequence` overflow at large
+  prime bases, expanded prime table to 64 dimensions, and preserved caller floating
+  dtype across all QMC samplers.
+- Fixed `float32` truncation in `opifex.uncertainty.sensitivity.morris_sensitivity`
+  and `sobol_sensitivity`.
+
+### Removed
+
+- **Breaking**: Removed `opifex.uncertainty.selective.risk_coverage`
+  (`risk_coverage_curve`, `area_under_risk_coverage`, `excess_aurc`); use
+  `calibrax.metrics.functional.{risk_coverage_curve, area_under_risk_coverage, excess_aurc}`
+  directly.
 
 ## [0.2.23] - 2026-12-14
 
