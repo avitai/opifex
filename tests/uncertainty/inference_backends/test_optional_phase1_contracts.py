@@ -19,10 +19,18 @@ backend is installed.
 
 from __future__ import annotations
 
+import tomllib
+from importlib import metadata
+from pathlib import Path
+
 import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from opifex.uncertainty.inference_backends import optional as optional_specs
 from opifex.uncertainty.inference_backends.optional import (
+    ARTIFEX_FLOW_SPECS,
+    DISTRIBUTION_SPECS,
     OPTIONAL_FLOW_SPECS,
     OPTIONAL_SAMPLER_SPECS,
     OptionalBackendSpec,
@@ -135,13 +143,34 @@ def test_every_optional_sampler_spec_has_unique_name() -> None:
     )
 
 
-def test_every_optional_sampler_spec_install_hint_starts_with_uv_pip() -> None:
-    """Install hints must point to the canonical project package manager
-    so error messages are immediately actionable."""
-    for spec in OPTIONAL_SAMPLER_SPECS:
-        assert spec.install_hint.startswith(("uv pip install", "pip install")), (
-            f"{spec.name!r} install_hint must start with a pip command; got {spec.install_hint!r}."
-        )
+def _base_requirement_names() -> set[str]:
+    """Return the normalised names the project requires without any extra."""
+    pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+    return {canonicalize_name(Requirement(line).name) for line in project["dependencies"]}
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [*ARTIFEX_FLOW_SPECS, *OPTIONAL_FLOW_SPECS, *OPTIONAL_SAMPLER_SPECS, *DISTRIBUTION_SPECS],
+    ids=lambda spec: f"{spec.family}-{spec.name}",
+)
+def test_install_hint_is_a_pip_command_only_outside_the_base_install(
+    spec: OptionalBackendSpec,
+) -> None:
+    """A backend that opifex requires is not installed again from another package.
+
+    ``tfp-nightly`` and ``tensorflow-probability`` both write the ``tensorflow_probability``
+    directory, so installing the second overwrites the first.
+    """
+    top_level_module = spec.import_module.partition(".")[0]
+    providers = {
+        canonicalize_name(name)
+        for name in metadata.packages_distributions().get(top_level_module, [])
+    }
+    is_in_base_install = not providers.isdisjoint(_base_requirement_names())
+
+    assert spec.install_hint.startswith(("uv pip install", "pip install")) is not is_in_base_install
 
 
 def test_optional_specs_module_exports_only_named_collections() -> None:
