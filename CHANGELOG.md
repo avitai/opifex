@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-14
+
 ### Added
 
 - `opifex.optimization.second_order.LBFGSSolver` and `create_lbfgs_solver`: pure-JAX
