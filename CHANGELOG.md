@@ -7,20 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.25] - 2026-12-14
+## [0.2.26] - 2026-12-14
 
-### Added
+### Changed
 
-- `opifex.optimization.second_order.LBFGSSolver` and `create_lbfgs_solver`: pure-JAX
-  matrix-free limited-memory BFGS minimizer (Nocedal & Wright 2006, Algorithm 7.4) on
-  `OptimizationProblem` / `Solution` with Strong Wolfe zoom line search and selectable
-  `ImplicitAdjoint` (defaulting to matrix-free `lsmr_tangent_solve`),
-  `RecursiveCheckpointAdjoint`, or `DirectAdjoint`.
-- `opifex.optimization.variational` (`BackgroundCovariance`, `DiagonalCovariance`,
-  `ObservationData`, `VarConfig`, `VarBCConfig`, `VarBCResult`, `WeakConstraint4DVarResult`,
-  `three_dvar`, `four_dvar`, `weak_constraint_four_dvar`): domain-agnostic square-root
-  preconditioned variational data assimilation and Variational Bias Correction composed on
-  `LBFGSSolver` and generic `step_fn(state, step_input)` rollouts.
+- Updated sibling dependency pins to `calibrax[publication]>=0.1.33,<0.1.34`,
+  `datarax>=0.1.21,<0.1.22`, and `avitai-artifex>=0.1.22,<0.1.23`.
 
 ### Fixed
 
@@ -41,6 +33,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the canonical `Uniform[-1, 1]` probability measure (mass `1`, orthonormal factor
   `sqrt(2n + 1)`), matching Hermite/Laguerre/Jacobi so `pce_summary` and `pce_mean_variance`
   return exact `Uniform[-1, 1]` moments without manual rescaling.
+
+## [0.2.25] - 2026-12-14
+
+### Added
+
+- `opifex.optimization.second_order.LBFGSSolver` and `create_lbfgs_solver`: pure-JAX
+  matrix-free limited-memory BFGS minimizer (Nocedal & Wright 2006, Algorithm 7.4) on
+  `OptimizationProblem` / `Solution` with Strong Wolfe zoom line search and selectable
+  `ImplicitAdjoint` (defaulting to matrix-free `lsmr_tangent_solve`),
+  `RecursiveCheckpointAdjoint`, or `DirectAdjoint`.
+- `opifex.optimization.variational` (`BackgroundCovariance`, `DiagonalCovariance`,
+  `ObservationData`, `VarConfig`, `VarBCConfig`, `VarBCResult`, `WeakConstraint4DVarResult`,
+  `three_dvar`, `four_dvar`, `weak_constraint_four_dvar`): domain-agnostic square-root
+  preconditioned variational data assimilation and Variational Bias Correction composed on
+  `LBFGSSolver` and generic `step_fn(state, step_input)` rollouts.
 
 ## [0.2.24] - 2026-12-14
 
