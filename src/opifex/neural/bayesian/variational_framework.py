@@ -14,6 +14,7 @@ import jax.flatten_util
 import jax.numpy as jnp
 from flax import nnx
 
+from opifex.uncertainty.kernels.bayesian import diagonal_gaussian_kl
 from opifex.uncertainty.objectives import ObjectiveConfig, UQLossComponents
 from opifex.uncertainty.types import PredictiveDistribution
 
@@ -186,13 +187,12 @@ class MeanFieldGaussian(nnx.Module):
         """
         prior_mean = self._prior_mean if prior_mean is None else prior_mean
         prior_std = self._prior_std if prior_std is None else prior_std
-        distrax = jax.tree.map(lambda x: x, _get_distrax())  # type: ignore # noqa: PGH003
-        posterior_dist = distrax.MultivariateNormalDiag(self.mean[...], jnp.exp(self.log_std[...]))
-        prior_dist = distrax.MultivariateNormalDiag(
-            jnp.full_like(self.mean[...], prior_mean),
-            jnp.full_like(self.mean[...], prior_std),
+        return diagonal_gaussian_kl(
+            self.mean[...],
+            2.0 * self.log_std[...],
+            prior_mean=prior_mean,
+            prior_std=prior_std,
         )
-        return jnp.array(posterior_dist.kl_divergence(prior_dist))
 
     def _predictive_moments(
         self, x: Float[Array, "batch params"]

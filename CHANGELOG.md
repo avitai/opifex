@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `MeanFieldGaussian.kl_divergence` returns
+  `opifex.uncertainty.kernels.bayesian.diagonal_gaussian_kl`, the divergence the Bayesian layers
+  use.
+
+### Fixed
+
+- `MeanFieldGaussian.kl_divergence` raises `ValueError` for a non-positive `prior_std`. It returned
+  a finite value for a negative one and NaN for zero.
+
 ## [0.2.26] - 2026-12-14
 
 ### Changed
