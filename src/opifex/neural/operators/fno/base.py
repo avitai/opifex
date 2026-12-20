@@ -610,7 +610,19 @@ class FourierNeuralOperator(nnx.Module):
             spatial_dims: Number of spatial dimensions (1, 2, or 3). Determines
                 which spectral weights are allocated per layer.
             rngs: Random number generators (keyword-only)
+
+        Raises:
+            ValueError: If any channel, mode, or layer count is non-positive.
         """
+        for param_name, param_value in (
+            ("in_channels", in_channels),
+            ("out_channels", out_channels),
+            ("hidden_channels", hidden_channels),
+            ("modes", modes),
+            ("num_layers", num_layers),
+        ):
+            if param_value <= 0:
+                raise ValueError(f"{param_name} must be positive; got {param_value}.")
         self.out_channels = out_channels
         self.hidden_channels = hidden_channels
         self.modes = modes
