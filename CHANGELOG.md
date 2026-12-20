@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.27] - 2026-12-20
+
 ### Added
 
 - `opifex.geometry.algebra.groups`: added reflection-safe, masked-`NaN`-safe `kabsch_rotation` and `weighted_kabsch_align` (Kabsch 1976; Umeyama 1991) with degeneracy-safe custom-JVP 3x3 SVD, `jax.lax.Precision.HIGHEST`, optional `stop_gradient`, and batched `jit`/`vmap` support; re-exported from `opifex.geometry.algebra` and `opifex.geometry`.
@@ -29,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.solvers.ude`: replay recorded adaptive step grids during `Tsit5` differentiation (`RecursiveCheckpointAdjoint` via write-once step buffers and `DirectAdjoint` via undifferentiated step-tape replay with exact endpoint derivatives) so compiler FMA contraction differences between forward and recomputed passes cannot drift adaptive step sequences.
+- `opifex.optimization.second_order.wrappers`: evaluate the initial BFGS objective and gradient inside the compiled loop on step 0 via an unbatched first-step guard so stationary starting points do not stall on eager-versus-compiled FMA rounding mismatches.
+- `opifex.neural.operators.fno.FourierNeuralOperator`: fail fast with `ValueError` for non-positive `in_channels`, `out_channels`, `hidden_channels`, `modes`, or `num_layers`.
+- `opifex.uncertainty.statespace.kernels`: apply diagonal coordinate balancing `D = diag(1, lam, ..., lam^(n-1))` (Parlett & Reinsch 1969; Krämer & Hennig 2024) to float32 companion-form Matérn-3/2, 5/2, and 7/2 SDEs before Stillfjord-Tronarp QR doubling for lengthscale-independent conditioning across coarse steps.
 - `opifex.core.solver.implicit`: replace `guard_unconverged_tangents(sol_flat, jnp.all(jnp.isfinite(sol_flat)))` with `substrax.solver.guard_nonfinite_tangents(sol_flat)` in `dense_tangent_solve`, `lsmr_tangent_solve`, and `gmres_tangent_solve` so all three tangent solvers keep strictly linear primal traces under `jax.lax.custom_root` deferred reverse-mode transposition (JAX 0.12+) while preserving refused-primal derivative poisoning.
 - Updated `dtype` annotations to `jax.typing.DTypeLike`, broadened `fit_linear_multi_fidelity_gp` sequence scale annotations to accept scalar `jax.Array` elements, and typed the mutable optimizer-state list in `MultiLevelAdam` for JAX 0.12 strict type-checking.
 - `opifex.geometry.algebra.groups`: sanitized zero-weighted `NaN` coordinates and all-zero weight masks in `principal_axis_rotations`, stabilized degenerate-eigenvalue forward/reverse AD via a custom-JVP symmetric eigendecomposition helper, and enforced `jax.lax.Precision.HIGHEST` across `SO2Group`, `SE2Group`, `SO3Group`, and `SE3Group` contractions.
