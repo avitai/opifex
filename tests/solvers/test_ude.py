@@ -1257,6 +1257,39 @@ def _loop_ntimes_shapes(
     return carry_shapes, eqn_shapes
 
 
+def _while_body_whole_buf_selects(hlo_text: str, buf_prefix: str) -> list[str]:
+    """Return whole-buffer ``select`` lines reachable from any ``while`` loop body."""
+    comps: dict[str, list[str]] = {}
+    cur: str | None = None
+    for ln in hlo_text.splitlines():
+        if ln.startswith(("%", "ENTRY ")) and "(" in ln and "{" in ln:
+            cur = ln.split("(")[0].removeprefix("ENTRY ").strip()
+            comps[cur] = []
+        elif cur is not None:
+            comps[cur].append(ln)
+    worklist: list[str] = []
+    for body_lines in comps.values():
+        for ln in body_lines:
+            if "while(" in ln and "body=" in ln:
+                worklist.append(ln.split("body=", 1)[1].split(",", 1)[0].split("}", 1)[0].strip())
+    visited: set[str] = set()
+    matches: list[str] = []
+    while worklist:
+        name = worklist.pop()
+        if name in visited or name not in comps:
+            continue
+        visited.add(name)
+        for ln in comps[name]:
+            if f"= {buf_prefix}" in ln and "select(" in ln:
+                matches.append(ln)
+            for marker in ("calls=", "body=", "to_apply="):
+                if marker in ln:
+                    worklist.append(
+                        ln.split(marker, 1)[1].split(",", 1)[0].split("}", 1)[0].strip()
+                    )
+    return matches
+
+
 class TestStepLoopControlsAndAnalyticalBounds:
     """Verify vmapped early exit, dense-save jaxpr structure, step controls, and convergence."""
 
@@ -1299,6 +1332,30 @@ class TestStepLoopControlsAndAnalyticalBounds:
                 float(np.linalg.norm(got - exact, 1)) / (float(np.linalg.norm(exact, 1)) * u_64)
                 < _LAPACK_C
             )
+            if isinstance(adjoint, DirectAdjoint):
+                got_eager = np.asarray(jax.grad(loss)(y0))
+                assert (
+                    float(np.linalg.norm(got_eager - exact, 1))
+                    / (float(np.linalg.norm(exact, 1)) * u_64)
+                    < _LAPACK_C
+                )
+            elif isinstance(adjoint, RecursiveCheckpointAdjoint):
+                # Tight checkpoint budget forces multi-level recomputation; recorded step
+                # decisions keep the recomputed trajectory on the exact forward grid.
+                cfg_tight = dataclasses.replace(
+                    cfg, adjoint=RecursiveCheckpointAdjoint(checkpoints=10)
+                )
+
+                def loss_tight(y_init: jax.Array) -> jax.Array:
+                    sol = tsit5_solve(lambda _t, y, _a: -rates * y, y_init, ts, config=cfg_tight)
+                    return jnp.sum(sol.fields["y"] * weights)
+
+                got_tight = np.asarray(jax.jit(jax.grad(loss_tight))(y0))
+                assert (
+                    float(np.linalg.norm(got_tight - exact, 1))
+                    / (float(np.linalg.norm(exact, 1)) * u_64)
+                    < _LAPACK_C
+                )
 
     def test_vmap_early_exit_and_every_adjoint_under_transforms(self) -> None:
         """vmap halts at the slowest lane (<600 RHS calls vs 24577 for max_steps=4096) and
@@ -1470,11 +1527,21 @@ class TestStepLoopControlsAndAnalyticalBounds:
         assert mem_grad is not None and mem_grad.temp_size_in_bytes > 0
 
         # Under vmap, write-once _LoopBuffer pushes select inside single-row scatter so
-        # optimized HLO contains zero whole-buffer f32[8,1024,64] select instructions:
+        # optimized HLO inside any while-loop body (including callees) contains zero
+        # whole-buffer f32[8,1024,64] select instructions (pre/post-loop ENTRY guards
+        # on hoisted closed-over ts are outside the loop):
         batch_sz = 8
         buf_prefix = f"f32[{batch_sz},{n_times},{dim}]"
+
+        def _pos_ctrl_loop(mask: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
+            return jax.lax.while_loop(
+                lambda s: s[0] < 2,
+                lambda s: (s[0] + 1, jnp.where(mask[:, None, None], s[1], b)),
+                (jnp.int32(0), a),
+            )[1]
+
         pos_ctrl_hlo = (
-            jax.jit(lambda m, a, b: jnp.where(m[:, None, None], a, b))
+            jax.jit(_pos_ctrl_loop)
             .lower(
                 jax.ShapeDtypeStruct((batch_sz,), jnp.bool_),
                 jax.ShapeDtypeStruct((batch_sz, n_times, dim), jnp.float32),
@@ -1484,10 +1551,7 @@ class TestStepLoopControlsAndAnalyticalBounds:
             .as_text()
         )
         assert pos_ctrl_hlo is not None
-        assert any(
-            buf_prefix in ln and "= f32[" in ln and "select(" in ln
-            for ln in pos_ctrl_hlo.splitlines()
-        )
+        assert _while_body_whole_buf_selects(pos_ctrl_hlo, buf_prefix)
         vmap_hlo = (
             jax.jit(jax.vmap(lambda y_b: fwd_fn(y_b, ts).fields["y"]))
             .lower(jax.ShapeDtypeStruct((batch_sz, dim), jnp.float32))
@@ -1495,10 +1559,7 @@ class TestStepLoopControlsAndAnalyticalBounds:
             .as_text()
         )
         assert vmap_hlo is not None
-        whole_buf_selects = [
-            ln for ln in vmap_hlo.splitlines() if f"= {buf_prefix}" in ln and "select(" in ln
-        ]
-        assert not whole_buf_selects
+        assert not _while_body_whole_buf_selects(vmap_hlo, buf_prefix)
 
     def test_step_size_controls_dtmin_and_ulp_spacing_guard(self) -> None:
         """Both dtmin (force_dtmin=False) and 10 * spacing(t) return Status.STEP_TOO_SMALL;
