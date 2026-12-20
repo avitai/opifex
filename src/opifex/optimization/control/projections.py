@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
-from jax.typing import ArrayLike
+from jax.typing import ArrayLike, DTypeLike
 from substrax.control_flow import while_loop
 
 
@@ -44,7 +44,7 @@ def _clip_box(
 
 def _expand_anchored_box(
     seq_shape: tuple[int, ...],
-    dtype: jnp.dtype,
+    dtype: DTypeLike,
     prev_action: Array,
     bounds: tuple[ActionBoundValue, ActionBoundValue] | None,
     slew_bound: float | None,
@@ -122,7 +122,7 @@ def tighten_slew_reachability_tube(
 
 def is_box_and_slew_feasible(
     seq_shape: tuple[int, ...],
-    dtype: jnp.dtype,
+    dtype: DTypeLike,
     prev_action: ArrayLike,
     bounds: tuple[ActionBoundValue, ActionBoundValue] | None,
     slew_bound: float | None,

@@ -18,6 +18,8 @@ Validates:
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -51,13 +53,17 @@ from opifex.solvers.qp import (
 from opifex.solvers.qp._pdhg import _initial_primal_weight, run_pdhg
 
 
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
+
+
 class _DummyProblem(Problem):
     """Unrelated Problem subclass used to test ``IncompatibleProblemError``."""
 
     x: jax.Array
 
 
-def _empty_eq(n_vars: int, dtype: jnp.dtype = jnp.float64) -> tuple[jax.Array, jax.Array]:
+def _empty_eq(n_vars: int, dtype: DTypeLike = jnp.float64) -> tuple[jax.Array, jax.Array]:
     """Return empty ``(eq_matrix, eq_rhs)`` arrays of shapes ``(0, n_vars)`` and ``(0,)``."""
     return jnp.zeros((0, n_vars), dtype=dtype), jnp.zeros((0,), dtype=dtype)
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable  # noqa: TC003 — imported at runtime by design
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 import jax
 import jax.numpy as jnp
@@ -21,6 +21,10 @@ import pytest
 
 from opifex.core.solver import lsmr
 from opifex.core.solver.lsmr import solve_unit_lsmr_stopping
+
+
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
 
 
 # Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a
@@ -214,7 +218,7 @@ class TestAgainstTheReferenceImplementation:
 
     @staticmethod
     def _system(
-        rows: int, columns: int, *, condition: float = 1.0, dtype: jnp.dtype = jnp.float32
+        rows: int, columns: int, *, condition: float = 1.0, dtype: DTypeLike = jnp.float32
     ) -> tuple[jax.Array, jax.Array]:
         left = jax.random.normal(jax.random.key(0), (rows, columns), dtype)
         scale = jnp.logspace(0.0, -jnp.log10(condition), columns, dtype=dtype)

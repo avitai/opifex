@@ -149,6 +149,6 @@ class MultilevelAdam:
         # Update self.opt_state
         # opt_state is a tuple (ScaleByAdamState, EmptyState)
         # We assume index 0 is Adam.
-        new_opt_state_list = list(self.opt_state)  # type: ignore # noqa: PGH003
+        new_opt_state_list: list[Any] = list(self.opt_state)  # type: ignore # noqa: PGH003
         new_opt_state_list[0] = new_adam_state
         self.opt_state = tuple(new_opt_state_list)

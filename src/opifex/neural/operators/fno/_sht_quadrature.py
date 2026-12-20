@@ -35,12 +35,17 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Complex, Float  # noqa: TC002 — kept eager per opifex convention
 from scipy.special import roots_legendre
+
+
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
 
 
 # Supported exact rectangular-grid latitude quadrature rules.
@@ -332,7 +337,7 @@ class RealSphericalHarmonicTransform:
         self,
         coeffs: Complex[Array, "*batch lmax mmax"],
         *,
-        out_dtype: jnp.dtype | None = None,
+        out_dtype: DTypeLike | None = None,
     ) -> Float[Array, "*batch nlat nlon"]:
         """Inverse (synthesis) real SHT producing a field on the last two axes.
 

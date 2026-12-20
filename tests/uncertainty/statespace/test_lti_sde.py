@@ -20,6 +20,8 @@ The discretisation is the exponential-and-Gramian doubling of Stillfjord & Trona
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -29,6 +31,10 @@ from scipy.linalg import expm as scipy_expm
 from opifex.uncertainty.statespace import discretize_lti_sde, matern52_kernel
 from tests.uncertainty.statespace._accuracy import scaled_error, transition_error
 from tests.uncertainty.statespace._process_noise_references import REFERENCES
+
+
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
 
 
 _PRECISIONS = ("float32", "float64")
@@ -44,7 +50,7 @@ _TRANSITION_TOLERANCE = {"float32": 1e-4, "float64": 1e-12}
 _UNREPRESENTABLE = {("iwp4", 1e-4, "float32")}
 
 
-def _dtype_for(request: pytest.FixtureRequest, precision: str) -> jnp.dtype:
+def _dtype_for(request: pytest.FixtureRequest, precision: str) -> DTypeLike:
     """Enable x64 for the float64 cases and return the dtype under test."""
     if precision == "float64":
         request.getfixturevalue("float64")

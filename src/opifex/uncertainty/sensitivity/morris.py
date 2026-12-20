@@ -30,6 +30,8 @@ from substrax.math import safe_sqrt
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from jax.typing import DTypeLike
+
 
 @struct.dataclass(slots=True, kw_only=True)
 class MorrisResult:
@@ -55,7 +57,7 @@ def _build_trajectory(
     dim: int,
     num_levels: int,
     *,
-    dtype: jnp.dtype = jnp.float32,
+    dtype: DTypeLike = jnp.float32,
 ) -> tuple[jax.Array, jax.Array]:
     """Draw a single Morris trajectory of length ``dim + 1`` in ``[0, 1]^d``.
 

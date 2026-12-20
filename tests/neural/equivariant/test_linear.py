@@ -12,6 +12,8 @@ irreps, learnability and ``jit``/``grad``/``vmap`` are also checked.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
 from flax import nnx
@@ -19,6 +21,10 @@ from flax import nnx
 from opifex.geometry.algebra import SO3Group
 from opifex.geometry.algebra.wigner import wigner_d
 from opifex.neural.equivariant import EquivariantLinear, Irreps, IrrepsArray
+
+
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
 
 
 _RNG = SO3Group()
@@ -34,7 +40,7 @@ def _rotate(x: IrrepsArray, rotation: jax.Array) -> IrrepsArray:
     return IrrepsArray(x.irreps, jnp.concatenate(flat, axis=-1))
 
 
-def _random_input(irreps: Irreps, seed: int, dtype: jnp.dtype = jnp.float32) -> IrrepsArray:
+def _random_input(irreps: Irreps, seed: int, dtype: DTypeLike = jnp.float32) -> IrrepsArray:
     array = jax.random.normal(jax.random.PRNGKey(seed), (irreps.dim,), dtype=dtype)
     return IrrepsArray(irreps, array)
 

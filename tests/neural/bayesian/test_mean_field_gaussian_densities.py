@@ -8,6 +8,7 @@ Each bound is the mixed condition number of the closed form times the unit round
 from __future__ import annotations
 
 from collections.abc import Callable  # noqa: TC003 — imported at runtime by design
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -19,6 +20,10 @@ from substrax.testing.accuracy import assert_forward_error, mixed_condition_numb
 from opifex.neural.bayesian.variational_framework import MeanFieldGaussian
 
 
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
+
+
 NUM_PARAMS = 6
 MEAN = np.linspace(-1.5, 2.0, NUM_PARAMS)
 LOG_STD = np.linspace(-2.0, 0.5, NUM_PARAMS)
@@ -26,7 +31,7 @@ SAMPLES = np.random.default_rng(0).normal(size=(4, NUM_PARAMS)) + MEAN
 PRIORS = [(0.0, 1.0), (2.0, 3.0), (-0.5, 0.1)]
 
 
-def _posterior(dtype: jnp.dtype) -> MeanFieldGaussian:
+def _posterior(dtype: DTypeLike) -> MeanFieldGaussian:
     posterior = MeanFieldGaussian(num_params=NUM_PARAMS, rngs=nnx.Rngs(0))
     posterior.mean = nnx.Param(jnp.asarray(MEAN, dtype))
     posterior.log_std = nnx.Param(jnp.asarray(LOG_STD, dtype))

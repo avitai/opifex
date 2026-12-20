@@ -31,6 +31,7 @@ from calibrax.analysis import scaling_fit
 from calibrax.profiling import FlopsCounter, time_calls
 from flax import nnx
 from jax.test_util import check_grads
+from jax.typing import DTypeLike
 from substrax.solver import Status
 from substrax.testing.compiles import expect_compiles
 from substrax.testing.gradients import check_input_gradients, check_parameter_gradients
@@ -145,7 +146,7 @@ def test_invalid_schedule_rejected_eagerly(
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
-def test_steady_state_preserved_bit_exactly(dtype: jnp.dtype, factory: type) -> None:
+def test_steady_state_preserved_bit_exactly(dtype: DTypeLike, factory: type) -> None:
     """Zero vector field preserves any initial pytree bit-for-bit across steps."""
     with jax.enable_x64(dtype == jnp.float64):
         y0 = {"fast": jnp.array([1.25, -3.5], dtype=dtype), "slow": jnp.array([0.75], dtype=dtype)}
@@ -317,7 +318,7 @@ def test_rodas4_nonautonomous_manufactured_order_and_rounding_admission() -> Non
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
 def test_robertson_mass_conservation_and_nonnegativity(
-    dtype: jnp.dtype,
+    dtype: DTypeLike,
     factory: type,
 ) -> None:
     """Robertson stiff benchmark conserves exact invariant sum(y_i) == 1 in float32 & float64."""
@@ -439,7 +440,7 @@ def test_robertson_mazzia_magherini_published_endpoint_convergence(factory: type
 def _stiff_linear_propagator_oracles(
     factory: type,
     hs_actual: jax.Array,
-    dtype: jnp.dtype,
+    dtype: DTypeLike,
 ) -> dict[str, jax.Array | float]:
     """Evaluate exact discrete stability propagator and continuous expm reference in float64."""
     with jax.enable_x64(True):
@@ -528,7 +529,7 @@ def _stiff_linear_propagator_oracles(
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
 def test_stiff_linear_system_exact_expm_values_and_analytical_gradients(
-    dtype: jnp.dtype,
+    dtype: DTypeLike,
     factory: type,
 ) -> None:
     r"""Verify coupled stiff linear IVP ``y' = Q diag(-rates) Q^T y`` against both its
@@ -755,7 +756,7 @@ def test_float32_value_and_gradient_accuracy_against_float64_oracle(factory: typ
     """float32 Robertson state and rate gradients match float64 AD reference cleanly."""
     weights_np = np.array([0.8, 1e3, 1.2], dtype=np.float64)
 
-    def make_loss(dtype: jnp.dtype):
+    def make_loss(dtype: DTypeLike):
         y0 = jnp.array([1.0, 0.0, 0.0], dtype=dtype)
         base_rates = jnp.array([0.04, 3e7, 1e4], dtype=dtype)
         w = jnp.asarray(weights_np, dtype=dtype)
@@ -795,7 +796,7 @@ def test_float32_value_and_gradient_accuracy_against_float64_oracle(factory: typ
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 @pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
-def test_jit_and_vmap_gradient_ulp_agreement(dtype: jnp.dtype, factory: type) -> None:
+def test_jit_and_vmap_gradient_ulp_agreement(dtype: DTypeLike, factory: type) -> None:
     """jit(grad) vs eager grad and vmap(grad) vs loop grad agree within ULP budgets."""
     with jax.enable_x64(dtype == jnp.float64):
         y0 = jnp.array([1.0, 1e-4, 0.05], dtype=dtype)

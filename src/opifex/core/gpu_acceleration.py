@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 from calibrax.profiling import resolve_hardware_spec, time_calls
 from jax import Array
+from jax.typing import DTypeLike
 from substrax.devices import detect_devices, DeviceKind
 
 
@@ -295,7 +296,7 @@ class MemoryPoolManager:
         self.allocation_count = 0
         self.reuse_count = 0
 
-    def get_buffer(self, shape: tuple, dtype: jnp.dtype) -> Array:
+    def get_buffer(self, shape: tuple, dtype: DTypeLike) -> Array:
         """Get buffer from pool or create new one."""
         # Normalize dtype to ensure consistent key matching
         normalized_dtype = jnp.dtype(dtype)
