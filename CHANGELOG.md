@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.core.solver.implicit`: replace `guard_unconverged_tangents(sol_flat, jnp.all(jnp.isfinite(sol_flat)))` with `substrax.solver.guard_nonfinite_tangents(sol_flat)` in `dense_tangent_solve`, `lsmr_tangent_solve`, and `gmres_tangent_solve` so all three tangent solvers keep strictly linear primal traces under `jax.lax.custom_root` deferred reverse-mode transposition (JAX 0.12+) while preserving refused-primal derivative poisoning.
 - `opifex.geometry.algebra.groups`: sanitized zero-weighted `NaN` coordinates and all-zero weight masks in `principal_axis_rotations`, stabilized degenerate-eigenvalue forward/reverse AD via a custom-JVP symmetric eigendecomposition helper, and enforced `jax.lax.Precision.HIGHEST` across `SO2Group`, `SE2Group`, `SO3Group`, and `SE3Group` contractions.
 - `MeanFieldGaussian.kl_divergence` raises `ValueError` for a non-positive `prior_std`. It returned
   a finite value for a negative one and NaN for zero.

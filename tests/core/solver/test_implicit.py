@@ -20,6 +20,7 @@ from opifex.core.solver import (
     infer_inexact_dtype,
     lsmr_tangent_solve,
     solve_custom_root_with_aux,
+    TangentSolverFn,
 )
 from opifex.neural.quantum.dft._fixed_point import (
     anderson_fixed_point,
@@ -1174,3 +1175,61 @@ def test_a_chunked_dense_solve_does_not_grow_with_the_parameter_count() -> None:
     256 x 64 inner values whatever n is; built at once it is n of them (the control)."""
     assert _hessian_operator_largest_value(4, 2) == _hessian_operator_largest_value(8, 2)
     assert _hessian_operator_largest_value(8, None) > _hessian_operator_largest_value(4, None)
+
+
+@pytest.mark.parametrize(
+    "tangent_solver",
+    [dense_tangent_solve, lsmr_tangent_solve, gmres_tangent_solve],
+    ids=["dense", "lsmr", "gmres"],
+)
+def test_all_tangent_solvers_transpose_linearly_under_custom_root(
+    tangent_solver: TangentSolverFn,
+) -> None:
+    """All three tangent solvers stay linear in RHS for custom_root VJP and higher-order AD."""
+    mat = jnp.array([[2.0, 0.5], [0.0, 4.0]], dtype=jnp.float32)
+    theta = jnp.array([1.0, 2.0], dtype=jnp.float32)
+    weights = jnp.array([1.0, -1.0], dtype=jnp.float32)
+
+    jaxpr = jax.make_jaxpr(lambda b: tangent_solver(lambda v: mat @ v, b))(theta)
+    top_level_prims = {eqn.primitive.name for eqn in jaxpr.jaxpr.eqns}
+    assert "reduce_and" not in top_level_prims
+    assert "is_finite" not in top_level_prims
+
+    def root_fn(rhs: jax.Array) -> jax.Array:
+        return jax.lax.custom_root(
+            lambda y: mat @ y - rhs,
+            jnp.zeros_like(rhs),
+            lambda _f, _x0: jnp.linalg.solve(mat, rhs),
+            tangent_solver,
+        )
+
+    # Exact inverse of [[2, 0.5], [0, 4]] is [[0.5, -0.0625], [0, 0.25]];
+    # cond_1(mat) = 4.5 * 0.5625 = 2.53125.
+    inv_mat = np.array([[0.5, -0.0625], [0.0, 0.25]], dtype=np.float64)
+    cond_1 = float(np.linalg.cond(np.asarray(mat, dtype=np.float64), 1))
+    u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+
+    expected_grad = inv_mat.T @ np.asarray(weights, dtype=np.float64)
+    grad_val = np.asarray(
+        jax.jit(jax.grad(lambda r: jnp.dot(root_fn(r), weights)))(theta), dtype=np.float64
+    )
+    grad_err = float(np.linalg.norm(grad_val - expected_grad, 1)) / (
+        cond_1 * float(np.linalg.norm(expected_grad, 1)) * u_32
+    )
+    assert grad_err < _LAPACK_C
+
+    jac_rev = np.asarray(jax.jit(jax.jacrev(root_fn))(theta), dtype=np.float64)
+    jac_err = float(np.linalg.norm(jac_rev - inv_mat, 1)) / (
+        cond_1 * float(np.linalg.norm(inv_mat, 1)) * u_32
+    )
+    assert jac_err < _LAPACK_C
+
+    hess = np.asarray(
+        jax.jit(jax.hessian(lambda r: 0.5 * jnp.sum(root_fn(r) ** 2)))(theta),
+        dtype=np.float64,
+    )
+    expected_hess = inv_mat.T @ inv_mat
+    hess_err = float(np.linalg.norm(hess - expected_hess, 1)) / (
+        cond_1**2 * float(np.linalg.norm(expected_hess, 1)) * u_32
+    )
+    assert hess_err < _LAPACK_C
