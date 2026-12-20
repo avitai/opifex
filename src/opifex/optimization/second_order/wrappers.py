@@ -25,6 +25,7 @@ import jax.numpy as jnp
 import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from substrax.control_flow.unvmap import unvmap_any
 from substrax.solver import Status
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
@@ -152,10 +153,7 @@ def _run_bfgs_loop(
     dim = theta0.shape[0]
     eye = jnp.eye(dim, dtype=dtype)
     val_and_grad = jax.value_and_grad(loss_vec_fn)
-
-    val0, grad0 = val_and_grad(theta0)
-    nonfinite0 = ~jnp.isfinite(val0) | ~jnp.all(jnp.isfinite(grad0))
-    conv0 = (~nonfinite0) & (dim == 0)
+    conv0 = dim == 0
 
     def cond_fn(carry: _BFGSCarry) -> jax.Array:
         """Check whether the outer BFGS loop should continue."""
@@ -168,30 +166,48 @@ def _run_bfgs_loop(
 
     def body_fn(carry: _BFGSCarry) -> _BFGSCarry:
         """Execute one BFGS search-direction, Strong Wolfe zoom, and rank-2 update step."""
-        grad_zero = jnp.all(carry.grad == 0.0)
-        raw_dir = -(carry.inv_hess @ carry.grad)
-        not_descent = (~grad_zero) & (jnp.dot(raw_dir, carry.grad) >= 0.0)
-        search_dir = jnp.where(not_descent, -carry.grad, raw_dir)
+        # Evaluate the initial value and gradient inside the compiled loop on step 0 so
+        # carry.value and run_zoom_linesearch share identical compilation/FMA semantics
+        # (matching optimistix AbstractQuasiNewton and preventing eager-vs-compiled ULP
+        # mismatches at stationary starting points).
+        cur_val, cur_grad = jax.lax.cond(
+            unvmap_any(carry.step_count == 0),
+            lambda _: val_and_grad(carry.theta),
+            lambda _: (carry.value, carry.grad),
+            None,
+        )
+        init_nonfinite = (carry.step_count == 0) & (
+            ~jnp.isfinite(cur_val) | ~jnp.all(jnp.isfinite(cur_grad))
+        )
+        safe_val = jnp.where(init_nonfinite, jnp.zeros((), dtype=dtype), cur_val)
+        safe_grad = jnp.where(init_nonfinite, jnp.zeros_like(cur_grad), cur_grad)
+
+        grad_zero = jnp.all(safe_grad == 0.0)
+        raw_dir = -(carry.inv_hess @ safe_grad)
+        not_descent = (~grad_zero) & (jnp.dot(raw_dir, safe_grad) >= 0.0)
+        search_dir = jnp.where(not_descent, -safe_grad, raw_dir)
         active_h = jnp.where(not_descent, eye, carry.inv_hess)
 
         alpha, eval_val, eval_grad, dec_err = run_zoom_linesearch(
             val_and_grad,
             carry.theta,
             search_dir,
-            carry.value,
-            carry.grad,
+            safe_val,
+            safe_grad,
             max_linesearch_steps=max_linesearch_steps,
             adjoint=adjoint,
         )
         ls_accepted = grad_zero | ((dec_err <= 0.0) & (alpha > 0.0))
 
         cand_theta = jnp.where(ls_accepted, carry.theta + alpha * search_dir, carry.theta)
-        cand_val = jnp.where(ls_accepted, eval_val, carry.value)
-        cand_grad = jnp.where(ls_accepted, eval_grad, carry.grad)
-        step_nonfinite = ~jnp.isfinite(eval_val) | ~jnp.all(jnp.isfinite(eval_grad))
+        cand_val = jnp.where(ls_accepted, eval_val, safe_val)
+        cand_grad = jnp.where(ls_accepted, eval_grad, safe_grad)
+        step_nonfinite = (
+            init_nonfinite | (~jnp.isfinite(eval_val)) | (~jnp.all(jnp.isfinite(eval_grad)))
+        )
 
         eff_step = cand_theta - carry.theta
-        eff_f_diff = cand_val - carry.value
+        eff_f_diff = cand_val - safe_val
         cauchy_ok = _cauchy_termination(rtol, atol, cand_theta, eff_step, cand_val, eff_f_diff)
         # Require at least one inverse-Hessian update (step_count > 0) and an accepted
         # line-search step before declaring Cauchy convergence.
@@ -202,34 +218,37 @@ def _run_bfgs_loop(
         )
 
         ls_rejected = (~step_nonfinite) & (~ls_accepted)
-        ranked_h = _bfgs_rank2_update(active_h, eff_step, cand_grad - carry.grad, carry.step_count)
+        ranked_h = _bfgs_rank2_update(active_h, eff_step, cand_grad - safe_grad, carry.step_count)
         next_h = jnp.where(ls_rejected, eye, ranked_h)
         next_reset = jnp.where(ls_rejected, jnp.asarray(False), jnp.asarray(True))
         next_stalled = ls_rejected & (~carry.reset_available)
 
         next_theta = jnp.where(step_nonfinite, carry.theta, cand_theta)
+        next_step_count = carry.step_count + jnp.where(
+            init_nonfinite, jnp.asarray(0, dtype=jnp.int32), jnp.asarray(1, dtype=jnp.int32)
+        )
         return _BFGSCarry(
             theta=next_theta,
-            value=cand_val,
-            grad=cand_grad,
-            inv_hess=next_h,
-            step_count=carry.step_count + jnp.asarray(1, dtype=jnp.int32),
+            value=jnp.where(init_nonfinite, cur_val, cand_val),
+            grad=jnp.where(init_nonfinite, cur_grad, cand_grad),
+            inv_hess=jnp.where(init_nonfinite, carry.inv_hess, next_h),
+            step_count=next_step_count,
             converged=terminate,
             stalled=next_stalled,
-            reset_available=next_reset,
+            reset_available=jnp.where(init_nonfinite, carry.reset_available, next_reset),
             has_nonfinite=carry.has_nonfinite | step_nonfinite,
         )
 
     init_carry = _BFGSCarry(
         theta=theta0,
-        value=val0,
-        grad=grad0,
+        value=jnp.zeros((), dtype=dtype),
+        grad=jnp.zeros_like(theta0),
         inv_hess=eye,
         step_count=jnp.asarray(0, dtype=jnp.int32),
         converged=jnp.asarray(conv0, dtype=jnp.bool_),
         stalled=jnp.asarray(False, dtype=jnp.bool_),
         reset_available=jnp.asarray(True, dtype=jnp.bool_),
-        has_nonfinite=jnp.asarray(nonfinite0, dtype=jnp.bool_),
+        has_nonfinite=jnp.asarray(False, dtype=jnp.bool_),
     )
     final = adjoint.while_loop(cond_fn, body_fn, init_carry, max_steps=max_iterations)
 
