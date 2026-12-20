@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated sibling dependency pins to `substrax>=0.1.46,<0.1.47`,
+  `calibrax[publication]>=0.1.34,<0.1.35`, `datarax>=0.1.22,<0.1.23`,
+  `avitai-artifex>=0.1.24,<0.1.25`, and `flax>=0.12.11`, and promoted locked `jax`/`jaxlib`
+  from `0.11.1` to `0.12.1` (with `flax` `0.12.12`).
 - `opifex.uncertainty.layers.{HeteroscedasticHead,QuantileHead}`: accept optional `param_dtype` and `precision` arguments forwarded to underlying `nnx.Linear` projections.
 - `MeanFieldGaussian.kl_divergence` returns
   `opifex.uncertainty.kernels.bayesian.diagonal_gaussian_kl`, the divergence the Bayesian layers
@@ -26,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `opifex.core.solver.implicit`: replace `guard_unconverged_tangents(sol_flat, jnp.all(jnp.isfinite(sol_flat)))` with `substrax.solver.guard_nonfinite_tangents(sol_flat)` in `dense_tangent_solve`, `lsmr_tangent_solve`, and `gmres_tangent_solve` so all three tangent solvers keep strictly linear primal traces under `jax.lax.custom_root` deferred reverse-mode transposition (JAX 0.12+) while preserving refused-primal derivative poisoning.
+- Updated `dtype` annotations to `jax.typing.DTypeLike`, broadened `fit_linear_multi_fidelity_gp` sequence scale annotations to accept scalar `jax.Array` elements, and typed the mutable optimizer-state list in `MultiLevelAdam` for JAX 0.12 strict type-checking.
 - `opifex.geometry.algebra.groups`: sanitized zero-weighted `NaN` coordinates and all-zero weight masks in `principal_axis_rotations`, stabilized degenerate-eigenvalue forward/reverse AD via a custom-JVP symmetric eigendecomposition helper, and enforced `jax.lax.Precision.HIGHEST` across `SO2Group`, `SE2Group`, `SO3Group`, and `SE3Group` contractions.
 - `MeanFieldGaussian.kl_divergence` raises `ValueError` for a non-positive `prior_std`. It returned
   a finite value for a negative one and NaN for zero.
