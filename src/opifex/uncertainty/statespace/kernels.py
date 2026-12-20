@@ -253,6 +253,26 @@ class StateSpaceKernel:
             return jnp.zeros_like(transitions)
         if family is _TransitionFamily.STATE_TRANSITION or _is_float64(self.feedback, steps):
             return _stationary_identity(transitions, self.stationary_cov)
+        if family in (
+            _TransitionFamily.MATERN32,
+            _TransitionFamily.MATERN52,
+            _TransitionFamily.MATERN72,
+        ):
+            # Balance companion-form Matérn coordinates by D = diag(1, lam, ..., lam^(n-1))
+            # (Parlett & Reinsch 1969; Krämer & Hennig 2024) so the scaled drift D^{-1} F D
+            # and dispersion D^{-1} B stay lengthscale-independent during float32 QR doubling.
+            dtype = jnp.result_type(self.feedback, steps)
+            lam = jnp.asarray(self.transition_parameters[0], dtype=dtype)
+            scales = lam ** jnp.arange(self.state_dim, dtype=dtype)
+            inv_scales = 1.0 / scales
+            balanced_drift = inv_scales[:, None] * self.feedback * scales[None, :]
+            balanced_dispersion = inv_scales[:, None] * diffusion_factor(
+                self.noise_effect, self.diffusion
+            )
+            _, balanced_gramians = exponential_and_gramian(
+                balanced_drift, balanced_dispersion, steps
+            )
+            return scales[None, :, None] * balanced_gramians * scales[None, None, :]
         _, gramians = exponential_and_gramian(
             self.feedback, diffusion_factor(self.noise_effect, self.diffusion), steps
         )
