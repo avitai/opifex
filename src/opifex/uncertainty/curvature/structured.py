@@ -39,10 +39,14 @@ References:
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable, TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
+
+
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
 
 
 @runtime_checkable
@@ -91,7 +95,7 @@ class IdentityOperator:
         dtype: Element dtype used by :meth:`to_dense` and :meth:`logdet`.
     """
 
-    def __init__(self, dimension: int, *, dtype: jnp.dtype = jnp.float32) -> None:
+    def __init__(self, dimension: int, *, dtype: DTypeLike = jnp.float32) -> None:
         """Store the side length and element dtype."""
         self._dimension = int(dimension)
         self._dtype = jnp.dtype(dtype)

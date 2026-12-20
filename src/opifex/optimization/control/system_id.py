@@ -18,6 +18,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -60,7 +61,7 @@ class SystemIdentifier(nnx.Module):
         activation: Callable = nnx.gelu,
         *,
         rngs: nnx.Rngs,
-        dtype: jnp.dtype = jnp.float32,
+        dtype: DTypeLike = jnp.float32,
     ) -> None:
         self.state_dim = state_dim
         self.input_dim = input_dim
@@ -164,7 +165,7 @@ class PhysicsConstrainedSystemID(SystemIdentifier):
         hidden_dim: int = 64,
         *,
         rngs: nnx.Rngs,
-        dtype: jnp.dtype = jnp.float32,
+        dtype: DTypeLike = jnp.float32,
     ) -> None:
         super().__init__(
             state_dim=state_dim,
@@ -260,7 +261,7 @@ class OnlineSystemLearner(SystemIdentifier):
         adaptive_lr: bool = False,
         *,
         rngs: nnx.Rngs,
-        dtype: jnp.dtype = jnp.float32,
+        dtype: DTypeLike = jnp.float32,
     ) -> None:
         super().__init__(
             state_dim=state_dim,
@@ -379,7 +380,7 @@ class ControlIntegratedSystemID(SystemIdentifier):
         hidden_dim: int = 64,
         *,
         rngs: nnx.Rngs,
-        dtype: jnp.dtype = jnp.float32,
+        dtype: DTypeLike = jnp.float32,
     ) -> None:
         super().__init__(
             state_dim=state_dim,
@@ -599,7 +600,7 @@ class SystemDynamicsModel(nnx.Module):
         hidden_dims: Sequence[int] | None = None,
         *,
         rngs: nnx.Rngs,
-        dtype: jnp.dtype = jnp.float32,
+        dtype: DTypeLike = jnp.float32,
     ) -> None:
         self.model_type = model_type
         self.state_dim = state_dim

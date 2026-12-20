@@ -13,6 +13,7 @@ the conftest defaults ``jax_enable_x64`` to ``False``; random rotations use
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -24,6 +25,10 @@ from opifex.core.quantum.protocols import Backbone, RadiusNeighborList
 from opifex.geometry.algebra import SO3Group
 from opifex.neural.atomistic import AtomisticModel
 from opifex.neural.atomistic.heads import EnergyHead, ForcesHead
+
+
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
 
 
 _CUTOFF = 5.0
@@ -70,7 +75,7 @@ def water(positions: Array | None = None) -> MolecularSystem:
     return MolecularSystem(atomic_numbers=jnp.asarray([8, 1, 1]), positions=positions)
 
 
-def random_rotation(dtype: jnp.dtype = jnp.float64) -> Array:
+def random_rotation(dtype: DTypeLike = jnp.float64) -> Array:
     """Return a uniformly random SO(3) rotation matrix of the given dtype."""
     return SO3Group().random_element(_ROTATION_KEY).astype(dtype)
 

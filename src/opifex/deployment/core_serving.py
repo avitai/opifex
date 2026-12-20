@@ -21,6 +21,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 
 from opifex.core.training.components.checkpoint_store import OrbaxCheckpointStore
 from opifex.deployment.servable_registry import ServableModelRegistry
@@ -66,7 +67,7 @@ class DeploymentConfig:
         if self.precision not in ["float16", "float32", "float64"]:
             raise ValueError("Precision must be one of: float16, float32, float64")
 
-    def get_jax_dtype(self) -> jnp.dtype:
+    def get_jax_dtype(self) -> DTypeLike:
         """Get JAX dtype from precision string."""
         dtype_map = {
             "float16": jnp.float16,

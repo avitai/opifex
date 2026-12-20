@@ -75,9 +75,9 @@ def linear_multi_fidelity_kernel(
     x1: jax.Array,
     x2: jax.Array,
     *,
-    lengthscales: Sequence[float] | jax.Array,
-    output_scales: Sequence[float] | jax.Array,
-    scaling_factors: Sequence[float] | jax.Array,
+    lengthscales: Sequence[float | jax.Array] | jax.Array,
+    output_scales: Sequence[float | jax.Array] | jax.Array,
+    scaling_factors: Sequence[float | jax.Array] | jax.Array,
     base_kernel_fn: KernelFn = rbf_kernel,
 ) -> jax.Array:
     r"""Kennedy & O'Hagan AR(1) joint kernel block matrix.
@@ -193,9 +193,9 @@ def fit_linear_multi_fidelity_gp(
     *,
     x_train_per_level: Sequence[jax.Array],
     y_train_per_level: Sequence[jax.Array],
-    lengthscales: Sequence[float] | jax.Array,
-    output_scales: Sequence[float] | jax.Array,
-    scaling_factors: Sequence[float] | jax.Array,
+    lengthscales: Sequence[float | jax.Array] | jax.Array,
+    output_scales: Sequence[float | jax.Array] | jax.Array,
+    scaling_factors: Sequence[float | jax.Array] | jax.Array,
     noise_std: float | jax.Array,
     base_kernel_fn: KernelFn = rbf_kernel,
 ) -> LinearMultiFidelityGPState:
@@ -261,9 +261,9 @@ def _linear_mf_diagonal(
     x_test: jax.Array,
     *,
     target_level: int,
-    lengthscales: Sequence[float] | jax.Array,
-    output_scales: Sequence[float] | jax.Array,
-    scaling_factors: Sequence[float] | jax.Array,
+    lengthscales: Sequence[float | jax.Array] | jax.Array,
+    output_scales: Sequence[float | jax.Array] | jax.Array,
+    scaling_factors: Sequence[float | jax.Array] | jax.Array,
     base_kernel_fn: KernelFn,
 ) -> jax.Array:
     """Evaluate marginal prior variances ``K_{ii}(x_q, x_q)`` in ``O(m * L)`` without ``(m, m)``."""

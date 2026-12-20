@@ -22,6 +22,8 @@ defaults ``jax_enable_x64`` to ``False``).
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
 from flax import nnx
@@ -36,6 +38,10 @@ from opifex.neural.atomistic.heads.direct_forces import (
 )
 
 
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
+
+
 _FEATURE_DIM = 8
 _N_ATOMS = 3
 _GRAPH: tuple[Array, Array] = (jnp.asarray([0, 1, 2]), jnp.asarray([1, 2, 0]))
@@ -44,7 +50,7 @@ _FEATURE_KEY = jax.random.PRNGKey(3)
 _ROTATION_KEY = jax.random.PRNGKey(11)
 
 
-def _positions(dtype: jnp.dtype = jnp.float32) -> Array:
+def _positions(dtype: DTypeLike = jnp.float32) -> Array:
     """Return a non-symmetric 3-atom geometry."""
     return jnp.asarray([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=dtype)
 
