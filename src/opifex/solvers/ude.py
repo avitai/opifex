@@ -141,6 +141,24 @@ class _Tsit5Carry(struct.PyTreeNode):
     has_nonfinite: Array
     step_too_small: Array
     ys: Array
+    dt_buf: Any = None
+    accept_buf: Any = None
+
+
+class _StepTapeCarry(struct.PyTreeNode):
+    """Lightweight carry for recording accepted adaptive step sizes prior to replay."""
+
+    t: Array
+    y: Array
+    f: Array
+    dt: Array
+    at_dtmin: Array
+    step_attempts: Array
+    accepted_steps: Array
+    done: Array
+    has_nonfinite: Array
+    step_too_small: Array
+    dt_tape: Any
 
 
 def _validate_ude_config(config: UDEConfig) -> None:
@@ -295,7 +313,7 @@ def _i_controller_adapt_step(
 
 
 def _update_step_size(
-    carry: _Tsit5Carry,
+    carry: _Tsit5Carry | _StepTapeCarry,
     step_dt: Array,
     factor: Array,
     accept: Array,
@@ -328,7 +346,7 @@ def _update_step_size(
     return direction * dt_next_abs, next_at_dtmin, hit_dtmin_err | hit_spacing
 
 
-def _lane_is_active(carry: _Tsit5Carry, max_steps: int) -> Array:
+def _lane_is_active(carry: _Tsit5Carry | _StepTapeCarry, max_steps: int) -> Array:
     """Return ``True`` while a trajectory lane still has integration steps to take."""
     return (
         (~carry.done)
@@ -383,6 +401,125 @@ def _advance_saved_points_in_step(
     )
 
 
+def _record_adaptive_step_tape(
+    rhs_fn: Callable[[Array, Array], Array],
+    init_tape: _StepTapeCarry,
+    t1: Array,
+    direction: Array,
+    cfg: UDEConfig,
+) -> tuple[Array, Array, Array, Array, Array]:
+    """Record accepted adaptive step sizes in an undifferentiated ``lax.while_loop``.
+
+    Separating adaptive step selection from rematerialized differentiation (Zhang et al.
+    2022, PETSc TSAdjoint; Zhuang et al. 2020, ACA) prevents compiler floating-point
+    contraction differences between forward and recomputed passes from drifting the step grid.
+    """
+    dtype = init_tape.y.dtype
+    eps = float(jnp.finfo(dtype).eps)
+
+    def tape_body(c: _StepTapeCarry) -> _StepTapeCarry:
+        """Advance one adaptive step and store accepted ``step_dt`` into ``dt_tape``."""
+        active = _lane_is_active(c, cfg.max_steps)
+        rem = t1 - c.t
+        rem_abs = jnp.abs(rem)
+        dt_abs = jnp.abs(c.dt)
+        hitting_end = dt_abs >= rem_abs * (1.0 - 10.0 * eps)
+        step_dt = jnp.where(hitting_end, rem, c.dt)
+        t_cand = jnp.where(hitting_end, t1, c.t + step_dt)
+
+        y_cand, f7, y_err, _ks = _tsit5_single_step(rhs_fn, c.t, c.y, c.f, step_dt)
+        nonfinite_step = ~jnp.all(jnp.isfinite(y_cand)) | ~jnp.all(jnp.isfinite(f7))
+        accept, factor = _i_controller_adapt_step(
+            c.y, y_cand, y_err, c.at_dtmin, rtol=cfg.rtol, atol=cfg.atol
+        )
+        next_t = jnp.where(accept, t_cand, c.t)
+        next_y = jnp.where(accept, y_cand, c.y)
+        next_f = jnp.where(accept, f7, c.f)
+        next_done = accept & hitting_end
+        next_dt, next_at_dtmin, hit_small = _update_step_size(
+            c, step_dt, factor, accept, next_done, next_t, direction, cfg
+        )
+        write_idx = jnp.minimum(c.accepted_steps, cfg.max_steps - 1)
+        next_tape = c.dt_tape.at[write_idx].set(step_dt, pred=active & accept)
+        return _StepTapeCarry(
+            t=next_t,
+            y=next_y,
+            f=next_f,
+            dt=next_dt,
+            at_dtmin=next_at_dtmin,
+            step_attempts=c.step_attempts + active.astype(jnp.int32),
+            accepted_steps=c.accepted_steps + (active & accept).astype(jnp.int32),
+            done=c.done | (active & next_done),
+            has_nonfinite=c.has_nonfinite | (active & nonfinite_step & c.at_dtmin),
+            step_too_small=c.step_too_small | (active & hit_small),
+            dt_tape=next_tape,
+        )
+
+    final_tape = ForwardMode().while_loop(
+        lambda c: _lane_is_active(c, cfg.max_steps),
+        tape_body,
+        init_tape,
+        max_steps=cfg.max_steps,
+        buffers=lambda c: c.dt_tape,
+    )
+    return (
+        jax.lax.stop_gradient(final_tape.dt_tape),
+        jax.lax.stop_gradient(final_tape.accepted_steps),
+        jax.lax.stop_gradient(final_tape.done),
+        jax.lax.stop_gradient(final_tape.has_nonfinite),
+        jax.lax.stop_gradient(final_tape.step_too_small),
+    )
+
+
+def _make_tsit5_replay_body(
+    rhs_fn: Callable[[Array, Array], Array],
+    ts_f: Array,
+    t1: Array,
+    direction: Array,
+    dt_tape: Array,
+    n_accepted: Array,
+    tape_done: Array,
+    cfg: UDEConfig,
+) -> Callable[[_Tsit5Carry], _Tsit5Carry]:
+    """Build a fixed-grid Tsit5 replay step body following a recorded adaptive ``dt_tape``."""
+
+    def body_fn(c: _Tsit5Carry) -> _Tsit5Carry:
+        """Advance one recorded accepted step, preserving exact endpoint derivatives."""
+        active = _lane_is_active(c, cfg.max_steps) & (c.step_attempts < n_accepted)
+        safe_idx = jnp.minimum(c.step_attempts, cfg.max_steps - 1)
+        hitting_end = tape_done & (c.step_attempts == n_accepted - 1)
+        step_dt = jnp.where(hitting_end, t1 - c.t, dt_tape[safe_idx])
+        t_cand = jnp.where(hitting_end, t1, c.t + step_dt)
+
+        y_cand, f7, _y_err, ks = _tsit5_single_step(rhs_fn, c.t, c.y, c.f, step_dt)
+        nonfinite_step = ~jnp.all(jnp.isfinite(y_cand)) | ~jnp.all(jnp.isfinite(f7))
+        accept = ~nonfinite_step
+        next_t = jnp.where(accept, t_cand, c.t)
+        next_y = jnp.where(accept, y_cand, c.y)
+        next_f = jnp.where(accept, f7, c.f)
+        next_done = accept & hitting_end
+
+        next_save_idx, cand_ys = _advance_saved_points_in_step(
+            c, t_cand, ks, ts_f, direction, active & accept, cfg
+        )
+        return _Tsit5Carry(
+            t=next_t,
+            y=next_y,
+            f=next_f,
+            dt=c.dt,
+            at_dtmin=c.at_dtmin,
+            step_attempts=c.step_attempts + active.astype(jnp.int32),
+            accepted_steps=c.accepted_steps + (active & accept).astype(jnp.int32),
+            save_idx=next_save_idx,
+            done=c.done | (active & next_done),
+            has_nonfinite=c.has_nonfinite | (active & nonfinite_step),
+            step_too_small=c.step_too_small,
+            ys=cand_ys,
+        )
+
+    return body_fn
+
+
 def _make_tsit5_step_body(
     rhs_fn: Callable[[Array, Array], Array],
     ts_f: Array,
@@ -405,8 +542,10 @@ def _make_tsit5_step_body(
 
         y_cand, f7, y_err, ks = _tsit5_single_step(rhs_fn, c.t, c.y, c.f, step_dt)
         nonfinite_step = ~jnp.all(jnp.isfinite(y_cand)) | ~jnp.all(jnp.isfinite(f7))
+        next_dt_buf = c.dt_buf
+        next_acc_buf = c.accept_buf
         if cfg.adaptive:
-            accept, factor = _i_controller_adapt_step(
+            calc_accept, factor = _i_controller_adapt_step(
                 c.y,
                 y_cand,
                 y_err,
@@ -414,20 +553,42 @@ def _make_tsit5_step_body(
                 rtol=cfg.rtol,
                 atol=cfg.atol,
             )
+            calc_next_t = jnp.where(calc_accept, t_cand, c.t)
+            calc_next_done = calc_accept & hitting_end
+            calc_next_dt, next_at_dtmin, hit_small = _update_step_size(
+                c,
+                step_dt,
+                factor,
+                calc_accept,
+                calc_next_done,
+                calc_next_t,
+                direction,
+                cfg,
+            )
+            if c.dt_buf is not None and c.accept_buf is not None:
+                # Record (next_dt, accept) once during the forward pass; during checkpointed
+                # reverse-mode recomputation, filled_buffers provides the exact forward decisions
+                # so compiler FMA contraction differences cannot drift the step sequence.
+                k_idx = jnp.minimum(c.step_attempts, cfg.max_steps - 1)
+                rec_dt = jax.lax.stop_gradient(c.dt_buf[k_idx])
+                rec_acc_code = jax.lax.stop_gradient(c.accept_buf[k_idx])
+                has_rec = jnp.isfinite(rec_dt)
+                accept = jnp.where(has_rec, rec_acc_code > 0, calc_accept)
+                next_dt = jnp.where(has_rec, rec_dt, calc_next_dt)
+                write_pred = active & (~has_rec)
+                next_dt_buf = c.dt_buf.at[k_idx].set(
+                    jax.lax.stop_gradient(next_dt), pred=write_pred
+                )
+                next_acc_buf = c.accept_buf.at[k_idx].set(
+                    jnp.where(accept, jnp.int8(1), jnp.int8(-1)), pred=write_pred
+                )
+            else:
+                accept = calc_accept
+                next_dt = calc_next_dt
             next_t = jnp.where(accept, t_cand, c.t)
             next_y = jnp.where(accept, y_cand, c.y)
             next_f = jnp.where(accept, f7, c.f)
             next_done = accept & hitting_end
-            next_dt, next_at_dtmin, hit_small = _update_step_size(
-                c,
-                step_dt,
-                factor,
-                accept,
-                next_done,
-                next_t,
-                direction,
-                cfg,
-            )
             terminal_nonfinite = nonfinite_step & c.at_dtmin
         else:
             accept = ~nonfinite_step
@@ -457,9 +618,74 @@ def _make_tsit5_step_body(
             has_nonfinite=c.has_nonfinite | (active & terminal_nonfinite),
             step_too_small=c.step_too_small | (active & hit_small),
             ys=cand_ys,
+            dt_buf=next_dt_buf,
+            accept_buf=next_acc_buf,
         )
 
     return body_fn
+
+
+def _run_tsit5_integration(
+    rhs_fn: Callable[[Array, Array], Array],
+    init_carry: _Tsit5Carry,
+    ts_f: Array,
+    direction: Array,
+    cfg: UDEConfig,
+) -> tuple[_Tsit5Carry, Array, Array, Array]:
+    """Dispatch the Tsit5 step loop according to ``cfg.adaptive`` and ``cfg.adjoint``."""
+    t1 = ts_f[-1]
+    dtype = ts_f.dtype
+    if cfg.adaptive and isinstance(cfg.adjoint, DirectAdjoint):
+        init_tape = _StepTapeCarry(
+            t=jax.lax.stop_gradient(init_carry.t),
+            y=jax.lax.stop_gradient(init_carry.y),
+            f=jax.lax.stop_gradient(init_carry.f),
+            dt=jax.lax.stop_gradient(init_carry.dt),
+            at_dtmin=jnp.asarray(False),
+            step_attempts=jnp.asarray(0, dtype=jnp.int32),
+            accepted_steps=jnp.asarray(0, dtype=jnp.int32),
+            done=jax.lax.stop_gradient(init_carry.done),
+            has_nonfinite=jax.lax.stop_gradient(init_carry.has_nonfinite),
+            step_too_small=jnp.asarray(False),
+            dt_tape=jnp.zeros((cfg.max_steps,), dtype=dtype),
+        )
+        dt_tape, n_accepted, tape_done, tape_nonfinite, tape_step_too_small = (
+            _record_adaptive_step_tape(rhs_fn, init_tape, t1, direction, cfg)
+        )
+        replay_body = _make_tsit5_replay_body(
+            rhs_fn, ts_f, t1, direction, dt_tape, n_accepted, tape_done, cfg
+        )
+        final_carry = cfg.adjoint.while_loop(
+            lambda c: _lane_is_active(c, cfg.max_steps) & (c.step_attempts < n_accepted),
+            replay_body,
+            init_carry,
+            max_steps=cfg.max_steps,
+            buffers=lambda c: c.ys,
+        )
+        return (
+            final_carry,
+            final_carry.done | (init_carry.done & tape_done),
+            final_carry.has_nonfinite | tape_nonfinite,
+            final_carry.step_too_small | tape_step_too_small,
+        )
+
+    record_in_buffers = cfg.adaptive and isinstance(cfg.adjoint, RecursiveCheckpointAdjoint)
+    if record_in_buffers:
+        init_carry = init_carry.replace(
+            dt_buf=jnp.full((cfg.max_steps,), jnp.nan, dtype=dtype),
+            accept_buf=jnp.zeros((cfg.max_steps,), dtype=jnp.int8),
+        )
+    step_body = _make_tsit5_step_body(rhs_fn, ts_f, t1, direction, cfg)
+    final_carry = cfg.adjoint.while_loop(
+        lambda c: _lane_is_active(c, cfg.max_steps),
+        step_body,
+        init_carry,
+        max_steps=cfg.max_steps,
+        buffers=(
+            (lambda c: (c.ys, c.dt_buf, c.accept_buf)) if record_in_buffers else (lambda c: c.ys)
+        ),
+    )
+    return final_carry, final_carry.done, final_carry.has_nonfinite, final_carry.step_too_small
 
 
 def _is_monotone_ts(ts: Array) -> Array:
@@ -557,8 +783,6 @@ def tsit5_solve(
     # are never written by the loop and keep y0's derivative.
     written_by_loop = (jnp.arange(ts_f.shape[0]) >= init_save_idx) & ~trivial_span
     init_ys = jnp.where(written_by_loop[:, None], jax.lax.stop_gradient(init_ys), init_ys)
-    step_body = _make_tsit5_step_body(rhs_fn, ts_f, t1, direction, cfg)
-
     init_carry = _Tsit5Carry(
         t=t0,
         y=y0_f,
@@ -573,23 +797,19 @@ def tsit5_solve(
         step_too_small=jnp.asarray(False),
         ys=init_ys,
     )
-    final_carry = cfg.adjoint.while_loop(
-        lambda c: _lane_is_active(c, cfg.max_steps),
-        step_body,
-        init_carry,
-        max_steps=cfg.max_steps,
-        buffers=lambda c: c.ys,
+    final_carry, final_done, final_has_nonfinite, final_step_too_small = _run_tsit5_integration(
+        rhs_fn, init_carry, ts_f, direction, cfg
     )
     raw_ys = final_carry.ys
-    has_bad_output = final_carry.has_nonfinite | ~jnp.all(jnp.isfinite(raw_ys))
+    has_bad_output = final_has_nonfinite | ~jnp.all(jnp.isfinite(raw_ys))
     valid_ts_status = jnp.where(
         has_bad_output,
         jnp.asarray(int(Status.NONFINITE), dtype=jnp.int32),
         jnp.where(
-            final_carry.done,
+            final_done,
             jnp.asarray(int(Status.SUCCESS), dtype=jnp.int32),
             jnp.where(
-                final_carry.step_too_small,
+                final_step_too_small,
                 jnp.asarray(int(Status.STEP_TOO_SMALL), dtype=jnp.int32),
                 jnp.asarray(int(Status.MAX_ITERS), dtype=jnp.int32),
             ),
