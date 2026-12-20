@@ -81,7 +81,7 @@ license = {file = "LICENSE"}
 name = "opifex"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
-version = "0.2.26"
+version = "0.2.27"
 
 [project.optional-dependencies]
 all = ["opifex[cuda12,dev,docs,mlflow,platform,profiling,scientific-data,test]"]
