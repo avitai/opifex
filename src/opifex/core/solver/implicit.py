@@ -36,10 +36,11 @@ solvers for :func:`jax.lax.custom_root`, all wrapped in
    :math:`\|\hat{x} - x\|_2 / \|x\|_2 \le \|A\|_2\,\|A^{-1}\|_2\,\|A\hat{x} - b\|_2 /
    \|b\|_2 = \kappa_2(A)\,\|A\hat{x} - b\|_2 / \|b\|_2` (Higham 2002, Ch. 7).
 
-All three tangent solvers apply :func:`substrax.solver.guard_unconverged_tangents` around
+All three tangent solvers apply :func:`substrax.solver.guard_nonfinite_tangents` around
 :func:`jax.lax.custom_linear_solve`, establishing Opifex's ``jit``-safe ``NaN`` convention:
 whenever a primal solve is refused (``NaN``), forward and reverse derivatives through that
-solve also evaluate to ``NaN`` rather than propagating partial coordinate derivatives.
+solve also evaluate to ``NaN`` rather than propagating partial coordinate derivatives, while
+keeping the primal trace strictly linear for :func:`jax.lax.custom_root` transposition.
 
 References:
     * Rigal, J. L., & Gaches, J. (1967). "On the compatibility of a given solution with
@@ -73,7 +74,12 @@ import jax.scipy.linalg as jsp_linalg
 import numpy as np
 from jax.flatten_util import ravel_pytree
 from substrax.jacobians import materialize_linear_map
-from substrax.solver import guard_unconverged_tangents, is_successful, Status
+from substrax.solver import (
+    guard_nonfinite_tangents,
+    guard_unconverged_tangents,
+    is_successful,
+    Status,
+)
 
 from opifex.core.solver.lsmr import solve_unit_lsmr_stopping, validate_reorthogonalize
 
@@ -357,8 +363,9 @@ def _wrap_iterative_tangent_solve(
     )
     # Poison tangents/cotangents at refused primal solves so jacfwd/jacrev/jvp/vjp cannot
     # return finite coordinate derivatives along directions orthogonal to ker(A) when the
-    # primal solve at (A, b) itself failed and returned NaN.
-    sol_flat = guard_unconverged_tangents(sol_flat, jnp.all(jnp.isfinite(sol_flat)))
+    # primal solve at (A, b) itself failed and returned NaN, while keeping the primal trace
+    # strictly linear for jax.lax.custom_root transposition.
+    sol_flat = guard_nonfinite_tangents(sol_flat)
     return unravel(sol_flat)
 
 
@@ -462,7 +469,7 @@ def dense_tangent_solve(
         solve=_solve_lu_one,
         transpose_solve=_solve_lu_one,
     )
-    sol_flat = guard_unconverged_tangents(sol_flat, jnp.all(jnp.isfinite(sol_flat)))
+    sol_flat = guard_nonfinite_tangents(sol_flat)
     return unravel(sol_flat)
 
 
