@@ -1,0 +1,193 @@
+r"""High-order Summation-By-Parts (SBP) and symmetric finite-difference Laplacians.
+
+Provides strictly domain-agnostic, JAX-native 4th-order 2D discrete Laplacian
+operators and diagonal quadrature norm weights:
+
+* :func:`sbp4_norm_weights` — diagonal quadrature norm :math:`H` for the
+  Mattsson & Nordström (2004) 4th-order diagonal-norm SBP-4-2 operator.
+* :func:`laplacian_sbp4` — 4th-order diagonal-norm SBP-4-2 homogeneous Neumann
+  2D Laplacian :math:`L = -H^{-1} M / h^2` per dimension, implemented with a
+  fused :math:`4 \times 6` boundary matrix-multiply and 3-way concatenation
+  avoiding XLA CPU multi-way concat fusion overhead while preserving exact
+  :math:`H`-self-adjointness (:math:`H L = (H L)^\top \le 0`), constant
+  nullspace, and spectral radius :math:`\le 16 / 3` per dimension.
+* :func:`laplacian_4th` — 4th-order central 2D Laplacian with symmetric 2-cell
+  half-cell Neumann reflection, Euclidean self-adjoint (:math:`L = L^\top \le 0`)
+  and constant-nullspace.
+
+All operators preserve working precision under ``jax.numpy_dtype_promotion("strict")``,
+remain clean under ``jax.debug_nans(True)``, and compose with ``jax.jit``,
+``jax.vmap``, ``jax.grad``, and ``jax.jvp``.
+
+References:
+    * Mattsson, K., & Nordström, J. (2004). "Summation by parts operators for
+      finite difference approximations of second derivatives." *J. Comput. Phys.*
+      199(2), 503-540.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING
+
+import jax.numpy as jnp
+
+
+if TYPE_CHECKING:
+    from jax import Array
+    from jax.typing import DTypeLike
+
+
+# Mattsson & Nordström (2004) SBP-4-2 homogeneous Neumann boundary rows (4x6),
+# stored as exact host-precision tuples and cast once to u.dtype during tracing.
+_SBP4_LEFT_ROWS: tuple[tuple[float, ...], ...] = (
+    (-54.0 / 17.0, 59.0 / 17.0, -4.0 / 17.0, -1.0 / 17.0, 0.0, 0.0),
+    (1.0, -2.0, 1.0, 0.0, 0.0, 0.0),
+    (-4.0 / 43.0, 59.0 / 43.0, -110.0 / 43.0, 59.0 / 43.0, -4.0 / 43.0, 0.0),
+    (-1.0 / 49.0, 0.0, 59.0 / 49.0, -118.0 / 49.0, 64.0 / 49.0, -4.0 / 49.0),
+)
+
+# 4th-order half-cell symmetric Neumann boundary rows (2x4, scaled by 1/12).
+_SYM4_LEFT_ROWS: tuple[tuple[float, ...], ...] = (
+    (-14.0, 15.0, -1.0, 0.0),
+    (15.0, -30.0, 16.0, -1.0),
+)
+
+
+def _validate_positive_spacing(name: str, spacing: float) -> None:
+    """Validate that a grid spacing scalar is finite and strictly positive."""
+    if not (math.isfinite(spacing) and spacing > 0.0):
+        raise ValueError(f"{name} must be finite and > 0; got {spacing}.")
+
+
+def sbp4_norm_weights(n: int, h: float, *, dtype: DTypeLike = jnp.float32) -> Array:
+    """Return the 1D diagonal quadrature norm ``H`` for the Mattsson–Nordström SBP-4-2 operator.
+
+    Weights are ``h * (17/48, 59/48, 43/48, 49/48, 1, ..., 1, 49/48, 43/48, 59/48, 17/48)``.
+
+    Args:
+        n: Number of grid nodes along the axis (must satisfy ``n >= 8``).
+        h: Uniform positive grid spacing along the axis.
+        dtype: Output real floating-point dtype.
+
+    Returns:
+        1D array of diagonal quadrature weights of shape ``(n,)``.
+
+    Raises:
+        TypeError: If ``dtype`` is not a real floating-point dtype.
+        ValueError: If ``n < 8`` or ``h`` is non-positive/non-finite.
+    """
+    if isinstance(n, bool) or n < 8:
+        raise ValueError(f"SBP-4-2 norm requires n >= 8 grid points; got {n}.")
+    _validate_positive_spacing("h", h)
+    target_dtype = jnp.dtype(dtype)
+    if not jnp.issubdtype(target_dtype, jnp.floating):
+        raise TypeError(f"sbp4_norm_weights requires a floating dtype, got {target_dtype}.")
+    weights = jnp.ones((n,), dtype=target_dtype)
+    edge = jnp.asarray(
+        (17.0 / 48.0, 59.0 / 48.0, 43.0 / 48.0, 49.0 / 48.0),
+        dtype=target_dtype,
+    )
+    weights = weights.at[:4].set(edge)
+    weights = weights.at[-4:].set(edge[::-1])
+    return weights * jnp.asarray(h, dtype=target_dtype)
+
+
+def _d2_sbp4_axis0(u: Array, h: float) -> Array:
+    """Apply Mattsson–Nordström (2004) SBP-4-2 Neumann 1D second derivative along axis 0."""
+    dtype = u.dtype
+    inv_h2 = jnp.asarray(1.0 / (h * h), dtype=dtype)
+    inv_12 = jnp.asarray(1.0 / 12.0, dtype=dtype)
+    c16 = jnp.asarray(16.0, dtype=dtype)
+    c30 = jnp.asarray(30.0, dtype=dtype)
+    b_left = jnp.asarray(_SBP4_LEFT_ROWS, dtype=dtype)
+    b_right = b_left[::-1, ::-1]
+
+    top = b_left @ u[:6, :]
+    interior = (-u[2:-6] + c16 * u[3:-5] - c30 * u[4:-4] + c16 * u[5:-3] - u[6:-2]) * inv_12
+    bottom = b_right @ u[-6:, :]
+    return jnp.concatenate((top, interior, bottom), axis=0) * inv_h2
+
+
+def laplacian_sbp4(u: Array, dx: float, dz: float) -> Array:
+    """Compute the 4th-order Mattsson–Nordström (2004) SBP-4-2 Neumann 2D Laplacian.
+
+    Uses fused ``4 x 6`` boundary matrix multiplies and a 3-way concatenation per
+    dimension to avoid multi-way concat overhead on XLA CPU while preserving exact
+    ``H``-self-adjointness (``H L = (H L)^T <= 0`` for ``H`` from
+    :func:`sbp4_norm_weights`), constant nullspace, spectral radius ``<= 16/3`` per
+    axis, and 4th-order global convergence even when ``u'''(x_b) != 0``.
+
+    Args:
+        u: 2D array of shape ``(nx, nz)`` with ``nx >= 8`` and ``nz >= 8``.
+        dx: Positive grid spacing along axis 0.
+        dz: Positive grid spacing along axis 1.
+
+    Returns:
+        Discrete SBP-4-2 Neumann Laplacian with the same shape and dtype as ``u``.
+
+    Raises:
+        TypeError: If ``u`` does not have a floating or complex dtype.
+        ValueError: If ``u`` is not 2D, has any dimension ``< 8``, or ``dx``/``dz`` <= 0.
+    """
+    if not jnp.issubdtype(u.dtype, jnp.inexact):
+        raise TypeError(f"laplacian_sbp4 requires a floating or complex dtype, got {u.dtype}.")
+    if u.ndim != 2:
+        raise ValueError(f"laplacian_sbp4 expects a 2D array, got shape {u.shape}.")
+    if u.shape[0] < 8 or u.shape[1] < 8:
+        raise ValueError(f"laplacian_sbp4 requires shape >= (8, 8); got {u.shape}.")
+    _validate_positive_spacing("dx", dx)
+    _validate_positive_spacing("dz", dz)
+    return _d2_sbp4_axis0(u, dx) + _d2_sbp4_axis0(u.T, dz).T
+
+
+def _d2_symmetric_axis0(u: Array, h: float) -> Array:
+    """Apply 4th-order central 1D second derivative with symmetric 2-cell ghosts along axis 0."""
+    dtype = u.dtype
+    inv_12h2 = jnp.asarray(1.0 / (12.0 * h * h), dtype=dtype)
+    c16 = jnp.asarray(16.0, dtype=dtype)
+    c30 = jnp.asarray(30.0, dtype=dtype)
+    b_left = jnp.asarray(_SYM4_LEFT_ROWS, dtype=dtype)
+    b_right = b_left[::-1, ::-1]
+
+    top = b_left @ u[:4, :]
+    interior = -u[:-4] + c16 * u[1:-3] - c30 * u[2:-2] + c16 * u[3:-1] - u[4:]
+    bottom = b_right @ u[-4:, :]
+    return jnp.concatenate((top, interior, bottom), axis=0) * inv_12h2
+
+
+def laplacian_4th(u: Array, dx: float, dz: float) -> Array:
+    """Compute the 4th-order central 2D Laplacian with symmetric 2-cell rim ghosts.
+
+    Uses half-cell homogeneous Neumann reflection (``u[-1] = u[0]``,
+    ``u[-2] = u[1]``) via fused ``2 x 4`` boundary matrix multiplies, keeping the
+    discrete operator Euclidean self-adjoint (``L = L^T <= 0``) and constant-nullspace.
+
+    Args:
+        u: 2D array of shape ``(nx, nz)`` with ``nx >= 5`` and ``nz >= 5``.
+        dx: Positive grid spacing along axis 0.
+        dz: Positive grid spacing along axis 1.
+
+    Returns:
+        Discrete 4th-order Laplacian with the same shape and dtype as ``u``.
+
+    Raises:
+        TypeError: If ``u`` does not have a floating or complex dtype.
+        ValueError: If ``u`` is not 2D, has any dimension ``< 5``, or ``dx``/``dz`` <= 0.
+    """
+    if not jnp.issubdtype(u.dtype, jnp.inexact):
+        raise TypeError(f"laplacian_4th requires a floating or complex dtype, got {u.dtype}.")
+    if u.ndim != 2:
+        raise ValueError(f"laplacian_4th expects a 2D array, got shape {u.shape}.")
+    if u.shape[0] < 5 or u.shape[1] < 5:
+        raise ValueError(f"laplacian_4th requires shape >= (5, 5); got {u.shape}.")
+    _validate_positive_spacing("dx", dx)
+    _validate_positive_spacing("dz", dz)
+    return _d2_symmetric_axis0(u, dx) + _d2_symmetric_axis0(u.T, dz).T
+
+
+__all__ = [
+    "laplacian_4th",
+    "laplacian_sbp4",
+    "sbp4_norm_weights",
+]

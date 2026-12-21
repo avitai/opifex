@@ -9,14 +9,29 @@ Reference:
 
 from opifex.fields.advection import maccormack, semi_lagrangian
 from opifex.fields.field import Box, CenteredGrid, Extrapolation
+from opifex.fields.interpolation import (
+    bilinear_gather,
+    bilinear_gather_stencil,
+    bilinear_splat,
+    bilinear_splat_stencil,
+    bilinear_stencil,
+    BilinearStencil,
+    scale_bilinear_stencil,
+)
 from opifex.fields.operations import curl_2d, divergence, gradient, laplacian
 from opifex.fields.pressure import pressure_solve_lsmr, pressure_solve_spectral
 
 
 __all__ = [
+    "BilinearStencil",
     "Box",
     "CenteredGrid",
     "Extrapolation",
+    "bilinear_gather",
+    "bilinear_gather_stencil",
+    "bilinear_splat",
+    "bilinear_splat_stencil",
+    "bilinear_stencil",
     "curl_2d",
     "divergence",
     "gradient",
@@ -24,5 +39,6 @@ __all__ = [
     "maccormack",
     "pressure_solve_lsmr",
     "pressure_solve_spectral",
+    "scale_bilinear_stencil",
     "semi_lagrangian",
 ]

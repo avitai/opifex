@@ -22,6 +22,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (real degree-only weights shared across azimuthal orders per Bonev et al. 2023, Section 3.3)
   and `param_dtype: DTypeLike = jnp.float32` to `SphericalHarmonicConvolution` and
   `SphericalFourierNeuralOperator`.
+- `opifex.solvers.projections`: added dtype-strict, scale-safe Euclidean and metric-weighted
+  projections (`projection_simplex`, `projection_weighted_simplex`, `projection_metric_simplex`,
+  `projection_weighted_mean`, `projection_l1_ball`, `projection_l2_ball`,
+  `projection_hyperplane`, `projection_halfspace`, plus re-exported `projection_box`),
+  re-exported from `opifex.solvers`.
+- `opifex.fields.interpolation`: added reciprocal 2D bilinear grid operators
+  (`BilinearStencil`, `bilinear_stencil`, `scale_bilinear_stencil`, `bilinear_gather`,
+  `bilinear_gather_stencil`, `bilinear_splat`, `bilinear_splat_stencil`) with exact algebraic
+  Euclidean and diagonal-norm $H$-adjoint reciprocity (`inv_cell_weights`), re-exported from
+  `opifex.fields`.
+- `opifex.physics.absorbing` and `opifex.physics.finite_difference`: added `cerjan_sponge_profile`,
+  `telegrapher_sponge_profile`, clean-room unsplit CFS-PML (`CFSPMLConfig`, `CFSPMLCoefficients`,
+  `build_cfs_pml_coefficients`, `cfs_pml_update_memory`, `cfs_pml_scaled_derivative`;
+  Komatitsch & Martin 2007), and fused `4x6` boundary-matmul Mattsson–Nordström (2004) SBP-4-2 /
+  symmetric 4th-order Laplacians (`sbp4_norm_weights`, `laplacian_sbp4`, `laplacian_4th`),
+  re-exported from `opifex.physics`.
 
 ### Changed
 
