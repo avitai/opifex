@@ -233,7 +233,7 @@ ufno = UFourierNeuralOperator(
 
 #### Spherical FNO (SFNO)
 
-For global climate and planetary science applications:
+For spherical manifold operator learning:
 
 ```python
 from opifex.neural.operators.fno.spherical import SphericalFourierNeuralOperator

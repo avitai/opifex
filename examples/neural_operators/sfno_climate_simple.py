@@ -24,12 +24,12 @@ modeling using the Opifex framework. The SFNO operates on spherical domains usin
 spherical harmonic transforms, making it well-suited for global climate and weather
 prediction tasks.
 
-We use Opifex's `create_climate_sfno` factory to build the model, the
+We use Opifex's `SphericalFourierNeuralOperator` directly, the
 `create_shallow_water_loader` for streaming data via datarax, and the
 `Trainer` with `TrainingConfig` for the training loop.
 
 ## Learning Goals
-1. Create an SFNO with `create_climate_sfno` factory
+1. Create a `SphericalFourierNeuralOperator` model
 2. Load climate data with `create_shallow_water_loader` (datarax-based)
 3. Train with Opifex's `Trainer.fit()` API
 4. Evaluate and visualize climate predictions on a spherical domain
@@ -58,7 +58,7 @@ from substrax.artifacts import resolve_output_dir
 # Opifex framework imports
 from opifex.core.training import OptimizationConfig, Trainer, TrainingConfig
 from opifex.data.loaders import create_shallow_water_loader
-from opifex.neural.operators.fno.spherical import create_climate_sfno
+from opifex.neural.operators.fno.spherical import SphericalFourierNeuralOperator
 
 
 # %% [markdown]
@@ -136,10 +136,13 @@ def main() -> dict[str, float | int]:
     in_channels = x_train.shape[1]
     out_channels = y_train.shape[1]
 
-    model = create_climate_sfno(
+    model = SphericalFourierNeuralOperator(
         in_channels=in_channels,
         out_channels=out_channels,
+        hidden_channels=128,
         lmax=8,
+        mmax=8,
+        num_layers=6,
         rngs=nnx.Rngs(SEED),
     )
 

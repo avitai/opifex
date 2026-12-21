@@ -41,7 +41,7 @@ this workflow:
 | `TFNO(n_modes, hidden_channels, factorization)` | `create_tucker_fno(modes=, hidden_channels=, rank=, rngs=)` / `create_cp_fno(...)` |
 | Local FNO with manual conv branches | `LocalFourierNeuralOperator(modes=, hidden_channels=, num_layers=, rngs=)` |
 | `UNO(...)` with manual U-Net wiring | `UFourierNeuralOperator(modes=, hidden_channels=, num_levels=, rngs=)` |
-| No built-in operator factory | `create_operator("SFNO", ...)` and `recommend_operator("global_climate")` |
+| No built-in operator factory | `create_operator("SFNO", ...)` and `recommend_operator("spherical_domains")` |
 | `torch.optim.Adam(model.parameters(), lr)` | `optax.adam(lr)` (handled internally by `Trainer`) |
 
 **Key differences:**
@@ -164,7 +164,7 @@ for category, operators in list_operators().items():
     print(f"  {category}: {', '.join(operators)}")
 
 applications = [
-    "turbulent_flow", "global_climate", "molecular_dynamics",
+    "turbulent_flow", "spherical_domains", "molecular_dynamics",
     "cad_geometry", "safety_critical", "parameter_efficient",
 ]
 for app in applications:
@@ -188,7 +188,7 @@ Available operators by category:
 
 Recommendations by application:
   turbulent_flow      : UFNO - Multi-scale encoder-decoder for turbulent structures
-  global_climate      : SFNO - Spherical harmonics for global atmospheric modeling
+  spherical_domains   : SFNO - Spherical harmonics for PDEs on spherical manifolds
   molecular_dynamics  : MGNO - Multipole expansion for long-range molecular interactions
   cad_geometry        : GINO - Geometry-aware processing for complex CAD shapes
   safety_critical     : UQNO - Uncertainty quantification for safety-critical decisions

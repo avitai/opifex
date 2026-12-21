@@ -13,13 +13,13 @@
 
 This example demonstrates full Spherical Fourier Neural Operator (SFNO) functionality for climate modeling using the Opifex framework with JAX/Flax NNX. The SFNO extends the standard FNO to spherical geometries by replacing Fourier transforms with spherical harmonic transforms, making it the natural architecture for global climate and weather prediction tasks where data lives on the surface of a sphere.
 
-The example covers the full pipeline: creating an SFNO model with `create_climate_sfno`, loading shallow water equation data via `create_shallow_water_loader` (datarax), training with conservation-aware physics loss through `ConservationConfig`, evaluating energy and mass conservation, and performing spherical harmonic spectral analysis of predictions.
+The example covers the full pipeline: creating an SFNO model with `SphericalFourierNeuralOperator`, loading shallow water equation data via `create_shallow_water_loader` (datarax), training with conservation-aware physics loss through `ConservationConfig`, evaluating energy and mass conservation, and performing spherical harmonic spectral analysis of predictions.
 
 Conservation-aware training is a key feature of this example. By configuring `ConservationConfig` with energy and mass conservation laws, the `Trainer` adds physics-informed loss terms that penalize violations of fundamental physical invariants -- ensuring the learned operator respects the underlying physics of climate dynamics.
 
 ## What You'll Learn
 
-1. **Build** an SFNO model with `create_climate_sfno` for spherical domain climate data
+1. **Build** an SFNO model with `SphericalFourierNeuralOperator` for spherical domain climate data
 2. **Configure** conservation-aware training with `ConservationConfig` for energy and mass conservation
 3. **Analyze** spherical harmonic power spectra to evaluate spectral fidelity of predictions
 4. **Evaluate** energy and mass conservation metrics for physics-informed model quality
@@ -29,7 +29,7 @@ Conservation-aware training is a key feature of this example. By configuring `Co
 
 | NeuralOperator (PyTorch) | Opifex (JAX) |
 |--------------------------|--------------|
-| `SFNO(spectral_transform, ...)` | `create_climate_sfno(in_channels=, out_channels=, lmax=, rngs=)` |
+| `SFNO(spectral_transform, ...)` | `SphericalFourierNeuralOperator(in_channels=, out_channels=, hidden_channels=, lmax=, mmax=, num_layers=, rngs=)` |
 | `SphericalConv(in_ch, out_ch, modes)` | Spherical spectral convolution via `lmax` parameter |
 | Manual conservation loss implementation | `ConservationConfig(laws=["energy", "mass"])` built into `Trainer` |
 | `trainer.train(epochs=100)` | `Trainer(model, config).fit(train_data, val_data)` |
@@ -38,7 +38,7 @@ Conservation-aware training is a key feature of this example. By configuring `Co
 **Key differences:**
 
 1. **Built-in conservation**: Opifex integrates energy and mass conservation directly into the training loop via `ConservationConfig`, eliminating manual loss implementation
-2. **Factory functions**: `create_climate_sfno` handles architecture configuration for climate applications
+2. **Unified constructor**: `SphericalFourierNeuralOperator` configures spherical harmonic layers directly with optional `so3_equivariant` and Shardy `mesh` execution
 3. **Explicit PRNG**: JAX's `rngs=nnx.Rngs(42)` ensures reproducible model initialization
 4. **XLA compilation**: Automatic JIT compilation provides training speedups on GPU/TPU
 
@@ -46,7 +46,7 @@ Conservation-aware training is a key feature of this example. By configuring `Co
 
 | PhysicsNeMo | Opifex (JAX) |
 |-------------|--------------|
-| `FourierNeuralOperatorNet(cfg)` | `create_climate_sfno(in_channels=, out_channels=, lmax=, rngs=)` |
+| `FourierNeuralOperatorNet(cfg)` | `SphericalFourierNeuralOperator(in_channels=, out_channels=, hidden_channels=, lmax=, mmax=, num_layers=, rngs=)` |
 | Hydra YAML for conservation config | `ConservationConfig(laws=["energy", "mass"])` (pure Python) |
 | `Solver(cfg)` | `Trainer(model, config)` |
 | `DistributedManager()` | `jax.devices()`, automatic device management |
@@ -112,7 +112,7 @@ Climate models must respect fundamental physical conservation laws. Opifex's `Co
 ```mermaid
 flowchart TD
     subgraph Forward["Forward Pass"]
-        A["Input Climate Field<br/>(shallow water data)"] --> B["SFNO Model<br/>create_climate_sfno()"]
+        A["Input Climate Field<br/>(shallow water data)"] --> B["SFNO Model<br/>SphericalFourierNeuralOperator"]
     end
 
     subgraph Loss["Conservation-Aware Loss"]
@@ -166,7 +166,7 @@ from flax import nnx
 
 from opifex.core.training import ConservationConfig, Trainer, TrainingConfig
 from opifex.data.loaders import create_shallow_water_loader
-from opifex.neural.operators.fno.spherical import create_climate_sfno
+from opifex.neural.operators.fno.spherical import SphericalFourierNeuralOperator
 ```
 
 **Terminal Output:**
@@ -259,12 +259,12 @@ Test:  X=(40, 3, 32, 32), Y=(40, 3, 32, 32)
 
 ### Step 4: Model Creation
 
-Create the SFNO model using the `create_climate_sfno` factory function:
+Create the SFNO model directly with `SphericalFourierNeuralOperator`:
 
 ```python
-model = create_climate_sfno(
+model = SphericalFourierNeuralOperator(
     in_channels=IN_CHANNELS, out_channels=OUT_CHANNELS,
-    lmax=LMAX, rngs=nnx.Rngs(SEED))
+    hidden_channels=128, lmax=LMAX, mmax=LMAX, num_layers=6, rngs=nnx.Rngs(SEED))
 ```
 
 **Terminal Output:**
@@ -429,7 +429,7 @@ Results saved to: docs/assets/examples/sfno_climate_comprehensive
 
 ### API Reference
 
-- [`create_climate_sfno`](../../api/neural.md) - SFNO factory function for climate applications
+- [`SphericalFourierNeuralOperator`](../../api/neural.md) - Spherical Fourier Neural Operator
 - [`ConservationConfig`](../../api/training.md) - Conservation law configuration for physics-aware training
 - [`Trainer`](../../api/training.md) - Training orchestration with conservation support
 - [`TrainingConfig`](../../api/training.md) - Training hyperparameter configuration
@@ -489,9 +489,9 @@ config = TrainingConfig(
     ))
 
 # Or increase model capacity
-model = create_climate_sfno(
-    in_channels=3, out_channels=3,
-    lmax=16,  # More spectral modes
+model = SphericalFourierNeuralOperator(
+    in_channels=3, out_channels=3, hidden_channels=128,
+    lmax=16, mmax=16, num_layers=6,  # More spectral modes
     rngs=nnx.Rngs(42))
 ```
 

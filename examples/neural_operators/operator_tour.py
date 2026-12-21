@@ -289,7 +289,7 @@ def main() -> dict[str, float | int]:
     print("Recommendations by application:")
     applications = [
         "turbulent_flow",
-        "global_climate",
+        "spherical_domains",
         "molecular_dynamics",
         "cad_geometry",
         "safety_critical",

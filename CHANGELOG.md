@@ -14,13 +14,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SphericalFourierNeuralOperator` via optional `mesh`, `lat_axis`, `lon_axis`, `batch_axis`,
   `pad_to_mesh`, and `strategy: SHTCollectiveStrategy` (`"auto"`, `"reduce_scatter"`,
   `"all_to_all"`), supporting single-device (`mesh=None`), 1D latitude-slab, and 2D lat/lon
-  pencil sharding with zero-redundancy `all_to_all` longitudinal FFTs and sharded Legendre
-  tables. Re-exported `SHTCollectiveStrategy` from `opifex.neural.operators.fno` and
+  pencil sharding with zero-redundancy `all_to_all` longitudinal FFTs, sharded Legendre
+  tables, automatic `batch_axis` sharding for rank `>= 4` tensors, and explicit `shard_batch=True`
+  support for batched 2D inputs. Re-exported `SHTCollectiveStrategy` from `opifex.neural.operators.fno` and
   `opifex.neural.operators`.
 - `opifex.neural.operators.fno.spherical`: added optional `so3_equivariant: bool = False`
   (real degree-only weights shared across azimuthal orders per Bonev et al. 2023, Section 3.3)
   and `param_dtype: DTypeLike = jnp.float32` to `SphericalHarmonicConvolution` and
   `SphericalFourierNeuralOperator`.
+
+### Changed
+
+- `opifex.neural.operators`: renamed the `"global_climate"` recommendation key to
+  `"spherical_domains"` and generalized SFNO documentation and metadata to domain-agnostic
+  spherical PDE terminology.
+
+### Fixed
+
+- `opifex.neural.operators.fno.spherical`: added optional `dtype: DTypeLike | None = None` and
+  explicit strict-safe parameter casting on `SphericalFourierNeuralOperator` linear layers so
+  mixed-precision inputs (e.g., `bfloat16` or `float64` with `float32` parameters) execute cleanly
+  under `jax.numpy_dtype_promotion("strict")`.
+
+### Removed
+
+- `opifex.neural.operators.fno.spherical` (and re-exports in `opifex.neural.operators.fno` and
+  `opifex.neural.operators`): retired domain-named SFNO convenience factories
+  `create_climate_sfno`, `create_weather_sfno`, `create_ocean_sfno`, and
+  `create_planetary_sfno`; construct `SphericalFourierNeuralOperator` directly with explicit
+  spectral and channel parameters.
 
 ## [0.2.28] - 2026-12-21
 

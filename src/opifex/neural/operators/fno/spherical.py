@@ -1,8 +1,7 @@
 """Spherical Fourier Neural Operator (SFNO) implementation.
 
-This module provides FNO variants for data naturally defined on spherical
-domains using spherical harmonic decompositions. Ideal for global climate
-modeling, atmospheric science, and planetary-scale phenomena.
+This module provides FNO variants for fields defined on spherical domains
+using spherical harmonic decompositions.
 
 The spectral transform is a genuine orthonormalized real spherical harmonic
 transform (SHT) provided by :mod:`opifex.neural.operators.fno._sht_quadrature`
@@ -14,7 +13,7 @@ convolution applies a learnable complex channel weight per ``(l, m)`` mode.
 import math
 from collections.abc import Callable, Sequence
 from functools import cache
-from typing import Any
+from typing import Any, TypeVar
 
 import jax
 import jax.numpy as jnp
@@ -357,16 +356,33 @@ class SphericalHarmonicConvolution(nnx.Module):
         )
 
 
-class SphericalFourierNeuralOperator(nnx.Module):
-    """
-    Spherical Fourier Neural Operator for data on spherical domains.
+_TupleArg = TypeVar("_TupleArg", bound=tuple[Any, ...])
 
-    Uses spherical harmonic transforms instead of regular FFTs,
-    making it ideal for:
-    - Global atmospheric modeling
-    - Ocean circulation
-    - Planetary science
-    - Any data naturally defined on spheres
+
+def _strict_promote_dtype(
+    args: _TupleArg,
+    /,
+    *,
+    dtype: Any = None,
+    inexact: bool = True,
+) -> _TupleArg:
+    """Cast linear inputs and parameters explicitly under strict JAX dtype promotion."""
+    first = next((arg for arg in args if arg is not None), None)
+    if first is None:
+        return args
+    target = jnp.dtype(dtype) if dtype is not None else jnp.asarray(first).dtype
+    if inexact and not jnp.issubdtype(target, jnp.inexact):
+        target = jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))
+    return tuple(  # type: ignore[return-value]
+        None if arg is None else jnp.asarray(arg, dtype=target) for arg in args
+    )
+
+
+class SphericalFourierNeuralOperator(nnx.Module):
+    """Spherical Fourier Neural Operator for fields on spherical domains.
+
+    Uses orthonormalized real spherical harmonic transforms instead of planar
+    FFTs for operator learning on the 2-sphere.
 
     Supports optional ``SO(3)``-equivariant degree-only spectral weights
     (``so3_equivariant=True``) and unified single-device / 1D-slab / 2D-pencil
@@ -393,6 +409,7 @@ class SphericalFourierNeuralOperator(nnx.Module):
         batch_axis: str | None = None,
         pad_to_mesh: bool = False,
         strategy: SHTCollectiveStrategy = "reduce_scatter",
+        dtype: DTypeLike | None = None,
         param_dtype: DTypeLike = jnp.float32,
         rngs: nnx.Rngs,
     ) -> None:
@@ -417,6 +434,9 @@ class SphericalFourierNeuralOperator(nnx.Module):
             batch_axis: Optional mesh axis name partitioning the leading batch axis.
             pad_to_mesh: Whether to zero-pad spectral dimensions to mesh multiples.
             strategy: Collective strategy for 1D latitude-slab transforms.
+            dtype: Optional compute dtype for linear layers; when ``None``, linear
+                parameters are explicitly cast to the input dtype so mixed-precision
+                calls remain safe under ``jax.numpy_dtype_promotion("strict")``.
             param_dtype: Floating-point dtype for all learnable parameters.
             rngs: Random number generator state.
 
@@ -446,9 +466,17 @@ class SphericalFourierNeuralOperator(nnx.Module):
         self.batch_axis = batch_axis
         self.pad_to_mesh = pad_to_mesh
         self.strategy = strategy
+        self.dtype = dtype
 
         # Lifting layer
-        self.lifting = nnx.Linear(in_channels, hidden_channels, param_dtype=param_dtype, rngs=rngs)
+        self.lifting = nnx.Linear(
+            in_channels,
+            hidden_channels,
+            dtype=dtype,
+            param_dtype=param_dtype,
+            promote_dtype=_strict_promote_dtype,
+            rngs=rngs,
+        )
 
         # Spherical convolution and pointwise skip layers stored in nnx.List.
         self.convs = nnx.List(
@@ -472,14 +500,26 @@ class SphericalFourierNeuralOperator(nnx.Module):
         )
         self.skips = nnx.List(
             [
-                nnx.Linear(hidden_channels, hidden_channels, param_dtype=param_dtype, rngs=rngs)
+                nnx.Linear(
+                    hidden_channels,
+                    hidden_channels,
+                    dtype=dtype,
+                    param_dtype=param_dtype,
+                    promote_dtype=_strict_promote_dtype,
+                    rngs=rngs,
+                )
                 for _ in range(num_layers)
             ]
         )
 
         # Projection layer
         self.projection = nnx.Linear(
-            hidden_channels, out_channels, param_dtype=param_dtype, rngs=rngs
+            hidden_channels,
+            out_channels,
+            dtype=dtype,
+            param_dtype=param_dtype,
+            promote_dtype=_strict_promote_dtype,
+            rngs=rngs,
         )
 
         if mesh is not None:
@@ -659,87 +699,10 @@ class SphericalFourierNeuralOperator(nnx.Module):
         return jnp.sum(squared * order_weights, axis=-1)
 
 
-# Utility functions for climate/atmospheric applications
-def create_climate_sfno(
-    in_channels: int = 5,  # T, P, humidity, u_wind, v_wind
-    out_channels: int = 5,  # Next state
-    lmax: int = 32,
-    **kwargs: Any,
-) -> SphericalFourierNeuralOperator:
-    """Create SFNO optimized for global climate modeling."""
-    return SphericalFourierNeuralOperator(
-        in_channels=in_channels,
-        out_channels=out_channels,
-        hidden_channels=128,
-        lmax=lmax,
-        mmax=lmax,
-        num_layers=6,
-        **kwargs,
-    )
-
-
-def create_weather_sfno(
-    in_channels: int = 7,  # Extended meteorological variables
-    out_channels: int = 7,
-    lmax: int = 64,  # Higher resolution for weather
-    **kwargs: Any,
-) -> SphericalFourierNeuralOperator:
-    """Create SFNO for high-resolution weather prediction."""
-    return SphericalFourierNeuralOperator(
-        in_channels=in_channels,
-        out_channels=out_channels,
-        hidden_channels=256,
-        lmax=lmax,
-        mmax=lmax,
-        num_layers=8,
-        **kwargs,
-    )
-
-
-def create_ocean_sfno(
-    in_channels: int = 4,  # Temperature, salinity, u_current, v_current
-    out_channels: int = 4,
-    lmax: int = 48,
-    **kwargs: Any,
-) -> SphericalFourierNeuralOperator:
-    """Create SFNO for global ocean circulation modeling."""
-    return SphericalFourierNeuralOperator(
-        in_channels=in_channels,
-        out_channels=out_channels,
-        hidden_channels=160,
-        lmax=lmax,
-        mmax=lmax,
-        num_layers=6,
-        **kwargs,
-    )
-
-
-def create_planetary_sfno(
-    in_channels: int = 3,  # Generic planetary variables
-    out_channels: int = 3,
-    lmax: int = 16,  # Lower resolution for planetary scale
-    **kwargs: Any,
-) -> SphericalFourierNeuralOperator:
-    """Create SFNO for planetary-scale phenomena."""
-    return SphericalFourierNeuralOperator(
-        in_channels=in_channels,
-        out_channels=out_channels,
-        hidden_channels=96,
-        lmax=lmax,
-        mmax=lmax,
-        num_layers=4,
-        **kwargs,
-    )
-
-
 __all__ = [
     "RealSphericalHarmonicTransform",
     "SHTCollectiveStrategy",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
-    "create_climate_sfno",
-    "create_ocean_sfno",
-    "create_planetary_sfno",
-    "create_weather_sfno",
     "quadrature_nodes_and_weights",
 ]

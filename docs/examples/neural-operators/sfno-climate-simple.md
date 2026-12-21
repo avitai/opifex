@@ -16,14 +16,14 @@ the natural architecture for global climate and weather prediction, where data l
 the surface of a sphere rather than a flat 2D grid.
 
 This example demonstrates training a simple SFNO on synthetic shallow water equation
-data using Opifex's `create_climate_sfno` factory, the `create_shallow_water_loader`
+data using Opifex's `SphericalFourierNeuralOperator`, the `create_shallow_water_loader`
 for building datarax data loaders, and the `Trainer` with `TrainingConfig` for the
 training loop. In under 50 lines of configuration code, you build, train, and evaluate
 a spherical neural operator.
 
 ## What You'll Learn
 
-1. **Create** an SFNO with the `create_climate_sfno` factory
+1. **Create** a `SphericalFourierNeuralOperator` model
 2. **Load** climate data with `create_shallow_water_loader` (datarax loaders)
 3. **Train** with Opifex's `Trainer.fit()` API and `TrainingConfig`
 4. **Evaluate** and visualize climate predictions on a spherical domain
@@ -32,7 +32,7 @@ a spherical neural operator.
 
 | NeuralOperator (PyTorch) | Opifex (JAX) |
 |--------------------------|--------------|
-| `SFNO(spectral_transform, ...)` | `create_climate_sfno(in_channels=, out_channels=, lmax=, rngs=)` |
+| `SFNO(spectral_transform, ...)` | `SphericalFourierNeuralOperator(in_channels=, out_channels=, hidden_channels=, lmax=, mmax=, num_layers=, rngs=)` |
 | Manual spherical harmonics setup | Built-in SHT with configurable `lmax` |
 | `torch.DataLoader(dataset)` | `create_shallow_water_loader(seed=)` (datarax) |
 | `trainer.train(epochs=N)` | `Trainer(model, config).fit(train_data)` |
@@ -41,7 +41,7 @@ a spherical neural operator.
 
 **Key differences:**
 
-1. **Factory function**: `create_climate_sfno` pre-configures spherical harmonic layers, reducing boilerplate
+1. **Unified constructor**: `SphericalFourierNeuralOperator` configures spherical harmonic layers directly with explicit `lmax`, `mmax`, and optional Shardy `mesh` / `so3_equivariant` flags
 2. **Explicit PRNG**: Opifex uses JAX's explicit `rngs=nnx.Rngs(42)` instead of global random state
 3. **XLA compilation**: Automatic JIT compilation of training steps for faster throughput
 4. **datarax data loading**: Data loaders with built-in batching and train/val splitting
@@ -131,7 +131,7 @@ from flax import nnx
 
 from opifex.core.training import Trainer, TrainingConfig
 from opifex.data.loaders import create_shallow_water_loader
-from opifex.neural.operators.fno.spherical import create_climate_sfno
+from opifex.neural.operators.fno.spherical import SphericalFourierNeuralOperator
 
 print(f"JAX backend: {jax.default_backend()}")
 print(f"JAX devices: {jax.devices()}")
@@ -214,18 +214,20 @@ Test data:     X=(12, 3, 32, 32), Y=(12, 3, 32, 32)
 
 ### Step 4: Create the SFNO Model
 
-The `create_climate_sfno` factory creates a Spherical FNO pre-configured for climate
-modeling. It sets up spherical harmonic convolution layers with the specified maximum
-degree `lmax`.
+`SphericalFourierNeuralOperator` sets up spherical harmonic convolution layers with the
+specified maximum degree `lmax`.
 
 ```python
 in_channels = x_train.shape[1]
 out_channels = y_train.shape[1]
 
-model = create_climate_sfno(
+model = SphericalFourierNeuralOperator(
     in_channels=in_channels,
     out_channels=out_channels,
+    hidden_channels=128,
     lmax=8,
+    mmax=8,
+    num_layers=6,
     rngs=nnx.Rngs(SEED),
 )
 ```
@@ -369,8 +371,8 @@ Visualization saved to docs/assets/examples/sfno_climate_simple/sfno_results.png
 
 - Trained a Spherical FNO on synthetic shallow water equation data in under 3 seconds
 - Achieved a relative L2 error of ~0.031 with only 5 epochs and 52 training samples
-- Demonstrated the full pipeline: data loading (datarax), model creation (factory), training (Trainer), evaluation, and visualization
-- Used `create_climate_sfno` factory to set up spherical harmonic layers with minimal configuration
+- Demonstrated the full pipeline: data loading (datarax), direct model construction, training (Trainer), evaluation, and visualization
+- Constructed `SphericalFourierNeuralOperator` directly with explicit spectral degree and layer count
 
 ### Interpretation
 
@@ -402,7 +404,7 @@ Increasing epochs, training samples, and `lmax` will improve accuracy further.
 
 ### API Reference
 
-- [`create_climate_sfno`](../../api/neural.md) - SFNO factory for climate modeling
+- [`SphericalFourierNeuralOperator`](../../api/neural.md) - Spherical Fourier Neural Operator
 - [`create_shallow_water_loader`](../../api/data.md) - datarax shallow water data loader
 - [`Trainer`](../../api/training.md) - Training orchestration
 - [`TrainingConfig`](../../api/training.md) - Training hyperparameters
