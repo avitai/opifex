@@ -307,18 +307,28 @@ def _precision_observation_quad(
     zero = jnp.zeros((), dtype=dtype)
     half = jnp.asarray(0.5, dtype=dtype)
     one = jnp.ones((), dtype=dtype)
-    raw_var = jnp.broadcast_to(jnp.asarray(obs_variance, dtype=dtype), predicted.shape)
     if mask is None:
+        raw_var = jnp.broadcast_to(jnp.asarray(obs_variance, dtype=dtype), predicted.shape)
+        obs = jnp.asarray(observations, dtype=dtype)
         var_ok = jnp.isfinite(raw_var) & (raw_var > zero)
         safe_var = jnp.where(var_ok, raw_var, jnp.ones_like(raw_var))
         inv_var = nan_when_false(var_ok, one / safe_var)
-        diff = predicted - observations
+        diff = predicted - obs
         return half * jnp.sum(inv_var * diff * diff)
-    valid = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), observations.shape)
+    obs_arr = jnp.asarray(observations)
+    valid = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), obs_arr.shape)
+    var_arr = jnp.broadcast_to(jnp.asarray(obs_variance), predicted.shape)
+    # Mask both variance and observations before dtype cast so masked-out NaNs do not trip
+    # convert_element_type under jax.debug_nans(True).
+    safe_var_raw = jnp.where(valid, var_arr, jnp.ones_like(var_arr))
+    raw_var = jnp.asarray(safe_var_raw, dtype=dtype)
     var_ok = (~valid) | (jnp.isfinite(raw_var) & (raw_var > zero))
     safe_var = jnp.where(valid & var_ok, raw_var, jnp.ones_like(raw_var))
     inv_var = nan_when_false(var_ok, one / safe_var)
-    safe_obs = jnp.where(valid, observations, jax.lax.stop_gradient(predicted))
+    safe_obs_raw = jnp.where(valid, obs_arr, jnp.zeros_like(obs_arr))
+    safe_obs = jnp.where(
+        valid, jnp.asarray(safe_obs_raw, dtype=dtype), jax.lax.stop_gradient(predicted)
+    )
     diff = jnp.where(valid, predicted - safe_obs, zero)
     active_inv_var = jnp.where(valid, inv_var, zero)
     return half * jnp.sum(active_inv_var * diff * diff)

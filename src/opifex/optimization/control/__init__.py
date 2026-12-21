@@ -11,6 +11,7 @@ from opifex.optimization.control.projections import (
     tighten_slew_reachability_tube,
 )
 from opifex.optimization.control.pytree_mpc import (
+    project_cbf_action,
     PyTreeMPCConfig,
     PyTreeMPCResult,
     rollout_pytree_dynamics,
@@ -40,6 +41,7 @@ __all__ = [
     "SystemIdentifier",
     "is_box_and_slew_feasible",
     "project_box_and_slew",
+    "project_cbf_action",
     "rollout_pytree_dynamics",
     "solve_pytree_mpc",
     "tighten_slew_reachability_tube",

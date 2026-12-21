@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
 from jax.flatten_util import ravel_pytree
+from substrax.math import safe_sqrt
 
 
 class BoxBounds(NamedTuple):
@@ -188,7 +189,7 @@ def coleman_li_scaling(
     )
     jv_diag = jnp.where(use_upper, -one, jnp.where(use_lower, one, zero))
     curvature = jnp.maximum(grad * jv_diag, zero)
-    return jnp.sqrt(v), curvature
+    return safe_sqrt(v), curvature
 
 
 def solve_scaled_qr_step(
@@ -202,7 +203,7 @@ def solve_scaled_qr_step(
     """Solve Coleman-Li affine-scaled damped least-squares step via thin Householder QR."""
     num_obs = res_w.shape[0]
     scaled_jac = jac_w * d_scale[None, :]
-    reg_diag = jnp.sqrt(damping * (col_scale * col_scale) + curvature)
+    reg_diag = safe_sqrt(damping * (col_scale * col_scale) + curvature)
     aug_jac = jnp.concatenate([scaled_jac, jnp.diag(reg_diag)], axis=0)
     q_mat, r_tri = jsp_linalg.qr(aug_jac, mode="economic")
     rhs_proj = -(q_mat[:num_obs, :].T @ res_w)

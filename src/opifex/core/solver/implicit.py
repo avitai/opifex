@@ -162,7 +162,8 @@ def solve_custom_root_with_aux(
     """
     # Floor auxiliary packing precision to float32 so low-precision solves (float16/bfloat16)
     # do not truncate integer step counts above 256 while preserving float64 when active.
-    aux_dtype = jnp.promote_types(jnp.finfo(init_vec.dtype).dtype, jnp.float32)
+    real_dtype = jnp.finfo(init_vec.dtype).dtype
+    aux_dtype = real_dtype if real_dtype.itemsize >= 4 else jnp.dtype(jnp.float32)
 
     def _root_solver(
         _: Callable[[jax.Array], jax.Array],
@@ -237,7 +238,10 @@ def infer_inexact_dtype(*pytrees: Any) -> jnp.dtype:
     inexact_leaves = [leaf for leaf in jax.tree.leaves(pytrees) if _is_inexact_leaf(leaf)]
     if not inexact_leaves:
         return jnp.dtype(jnp.float32)
-    return jnp.promote_types(jnp.result_type(*inexact_leaves), jnp.float32)
+    res_dtype = jnp.dtype(jnp.result_type(*inexact_leaves))
+    if jnp.issubdtype(res_dtype, jnp.complexfloating):
+        return res_dtype
+    return res_dtype if res_dtype.itemsize >= 4 else jnp.dtype(jnp.float32)
 
 
 def cast_inexact_pytree(pytree: Any, dtype: jnp.dtype) -> Any:

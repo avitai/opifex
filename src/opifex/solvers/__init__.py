@@ -13,6 +13,13 @@ from opifex.solvers.nonlinear_least_squares import (
     NonlinearLeastSquaresProblem,
     ScalingKind,
 )
+from opifex.solvers.panoc import (
+    augmented_lagrangian,
+    AugmentedLagrangian,
+    ConstrainedOptimizationProblem,
+    panoc_plus,
+    PANOCPlus,
+)
 from opifex.solvers.pinn import (
     heat_residual,
     helmholtz_residual,
@@ -69,7 +76,9 @@ from opifex.solvers.ude import (
 
 __all__ = [
     "SOLVER_CAPABILITIES",
+    "AugmentedLagrangian",
     "CompositeOptimizationProblem",
+    "ConstrainedOptimizationProblem",
     "EventSchedule",
     "GridKind",
     "InitialValueProblem",
@@ -79,6 +88,7 @@ __all__ = [
     "NeuralODE",
     "NeuralOperatorSolver",
     "NonlinearLeastSquaresProblem",
+    "PANOCPlus",
     "PINNConfig",
     "PINNResult",
     "PINNSolver",
@@ -92,12 +102,14 @@ __all__ = [
     "UDEConfig",
     "UDESolver",
     "additive_hybrid",
+    "augmented_lagrangian",
     "create_ude",
     "fit_fractional_logit",
     "fractional_logit_smooth_loss",
     "heat_residual",
     "helmholtz_residual",
     "levenberg_marquardt",
+    "panoc_plus",
     "poisson_residual",
     "projection_box",
     "projection_halfspace",

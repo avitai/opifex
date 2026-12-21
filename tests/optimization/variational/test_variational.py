@@ -595,3 +595,47 @@ class TestVariationalAssimilation:
                 condition=1.0,
                 what="weak 4D-Var trajectory[0] == initial_analysis",
             )
+
+    def test_three_dvar_mixed_precision_observations_under_strict_promotion(self) -> None:
+        """_precision_observation_quad casts observations to predicted.dtype under strict mode."""
+        with jax.enable_x64(True):
+            obs_masked = ObservationData(
+                values=jnp.array([1.0, jnp.nan], dtype=jnp.float64),
+                variance=jnp.array([1.0, jnp.nan], dtype=jnp.float64),
+                mask=jnp.array([True, False]),
+            )
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            bg = jnp.zeros(2, dtype=jnp.float32)
+            obs_unmasked = ObservationData(
+                values=jnp.ones(2, dtype=jnp.float64),
+                variance=jnp.ones(2, dtype=jnp.float64),
+            )
+            res_u = three_dvar(
+                bg,
+                obs_unmasked,
+                lambda x: x,
+                background_covariance=DiagonalCovariance(std=jnp.ones(2, dtype=jnp.float32)),
+                config=VarConfig(num_steps=20, gtol=1e-5),
+            )
+            assert res_u.dtype == jnp.float32
+            assert_forward_error(
+                res_u,
+                jnp.full(2, 0.5, dtype=jnp.float32),
+                condition=10.0,
+                what="3D-Var mixed f32/f64 strict unmasked",
+            )
+
+            res_m = three_dvar(
+                bg,
+                obs_masked,
+                lambda x: x,
+                background_covariance=DiagonalCovariance(std=jnp.ones(2, dtype=jnp.float32)),
+                config=VarConfig(num_steps=20, gtol=1e-5),
+            )
+            assert res_m.dtype == jnp.float32
+            assert_forward_error(
+                res_m,
+                jnp.array([0.5, 0.0], dtype=jnp.float32),
+                condition=10.0,
+                what="3D-Var mixed f32/f64 strict masked",
+            )
