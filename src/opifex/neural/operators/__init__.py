@@ -85,6 +85,8 @@ from opifex.neural.operators.fno.spherical import (
     create_ocean_sfno,
     create_planetary_sfno,
     create_weather_sfno,
+    quadrature_nodes_and_weights,
+    RealSphericalHarmonicTransform,
     SphericalFourierNeuralOperator,
     SphericalHarmonicConvolution,
 )
@@ -501,6 +503,7 @@ __all__ = [
     "PhysicsCrossAttention",
     "PhysicsInformedOperator",
     # FNO components
+    "RealSphericalHarmonicTransform",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
     "TensorizedFourierNeuralOperator",
@@ -539,5 +542,6 @@ __all__ = [
     "create_weather_sfno",
     "get_operator_info",
     "list_operators",
+    "quadrature_nodes_and_weights",
     "recommend_operator",
 ]

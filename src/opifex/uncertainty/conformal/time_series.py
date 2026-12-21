@@ -17,9 +17,12 @@ transformations and trace cleanly under ``jax.jit``.
 from __future__ import annotations
 
 import dataclasses as dc
+import math
+from fractions import Fraction
 
 import jax
 import jax.numpy as jnp
+from calibrax.statistics import decimal_fraction
 from flax import struct
 
 from opifex.uncertainty.types import (
@@ -55,12 +58,29 @@ def enbpi_update(*, state: EnbPIState, new_residual: jax.Array) -> EnbPIState:
 def enbpi_predict(*, state: EnbPIState, predictions: jax.Array) -> PredictionInterval:
     """Compute an EnbPI prediction interval ``predictions ± quantile(|residuals|, 1 - alpha)``.
 
-    Matches Xu, Xie 2021 (EnbPI, arXiv:2010.09107, Algorithm 1, line 8):
-    ``β̂ = ⌈(1-α)(T+1)⌉/T``-th smallest ``|ε̂_t|``. The ``'higher'`` rule
-    on ``jnp.quantile`` follows the conformal interpolation convention of
-    Angelopoulos & Bates 2021 (arXiv:2107.07511).
+    Matches Xu & Xie 2021 (EnbPI, arXiv:2010.09107, Algorithm 1): the
+    empirical ``(1 - alpha)``-quantile of the sliding window of ``T``
+    absolute residuals ``|ε̂_t|`` using conservative ``'higher'`` order
+    selection.
     """
-    threshold = jnp.quantile(jnp.abs(state.residual_window), 1.0 - state.alpha, method="higher")
+    residuals = jnp.abs(state.residual_window)
+    n_residuals = residuals.shape[0]
+    if n_residuals < 1:
+        raise ValueError("EnbPI residual_window must be non-empty.")
+    # Compute the exact 'higher' order-statistic index on host in exact rationals so
+    # integer windows work and float32/float64 never drift on 1 - alpha.
+    rank = math.ceil((Fraction(1) - decimal_fraction(state.alpha)) * (n_residuals - 1))
+    idx = min(max(rank, 0), n_residuals - 1)
+    sorted_residuals = jnp.sort(residuals)
+    if jnp.issubdtype(residuals.dtype, jnp.floating):
+        raw_threshold = jnp.where(
+            jnp.isnan(sorted_residuals[-1]),
+            sorted_residuals[-1],
+            sorted_residuals[idx],
+        )
+    else:
+        raw_threshold = sorted_residuals[idx]
+    threshold = raw_threshold.astype(predictions.dtype)
     metadata: MetadataItems = (
         ("method", "enbpi"),
         ("alpha", float(state.alpha)),
@@ -118,9 +138,12 @@ def aci_update(
         ``current_alpha``.
 
     """
-    covered_int = jnp.asarray(was_covered, dtype=jnp.float32)
-    uncovered_indicator = 1.0 - covered_int
-    update_step = state.learning_rate * (state.target_alpha - uncovered_indicator)
+    dtype = state.current_alpha.dtype
+    covered_int = jnp.asarray(was_covered, dtype=dtype)
+    uncovered_indicator = jnp.ones((), dtype=dtype) - covered_int
+    lr = jnp.asarray(state.learning_rate, dtype=dtype)
+    target = jnp.asarray(state.target_alpha, dtype=dtype)
+    update_step = lr * (target - uncovered_indicator)
     return dc.replace(state, current_alpha=state.current_alpha + update_step)
 
 
