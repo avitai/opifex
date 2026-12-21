@@ -17,11 +17,14 @@ References:
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable, TYPE_CHECKING
+import dataclasses
+from typing import Any, Protocol, runtime_checkable, TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from flax import nnx
+from jax import core as jax_core
 
 
 if TYPE_CHECKING:
@@ -29,33 +32,61 @@ if TYPE_CHECKING:
 
 
 _HIGHEST = jax.lax.Precision.HIGHEST
+_NUMERIC_INPUT_TYPES = (int, float, np.number, np.ndarray, list, tuple)
 
 
-def validate_channel_cholesky(channel_cholesky: ArrayLike | None) -> np.ndarray | None:
+def _coerce_numeric_leaf(value: Any, *, name: str = "value") -> Any:
+    """Coerce concrete numeric inputs to floating JAX arrays while preserving PyTree sentinels."""
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be numeric, not bool")
+    if isinstance(value, jax.Array):
+        if jnp.issubdtype(value.dtype, jnp.floating):
+            return value
+        return value.astype(jnp.float32)
+    if isinstance(value, _NUMERIC_INPUT_TYPES):
+        arr = jnp.asarray(value)
+        return arr if jnp.issubdtype(arr.dtype, jnp.floating) else arr.astype(jnp.float32)
+    return value
+
+
+def _validate_concrete_positive_finite(arr: jax.Array, *, name: str) -> None:
+    """Validate finite strictly-positive entries on concrete arrays without tracing jnp ops."""
+    if isinstance(arr, jax_core.Tracer):
+        return
+    arr_np = np.asarray(arr)
+    if not np.all(np.isfinite(arr_np)) or bool(np.any(arr_np <= 0.0)):
+        raise ValueError(f"{name} must be finite and strictly positive")
+
+
+def validate_channel_cholesky(channel_cholesky: Any) -> Any:
     """Validate optional ``(C, C)`` cross-channel Cholesky factor.
 
     Args:
         channel_cholesky: Optional square 2D cross-channel mixing matrix.
 
     Returns:
-        Validated ``np.ndarray`` or ``None``.
+        Validated floating :class:`jax.Array`, ``None``, or PyTree sentinel.
 
     Raises:
         ValueError: When ``channel_cholesky`` is not a finite non-empty square 2D array.
     """
     if channel_cholesky is None:
         return None
-    arr = np.asarray(channel_cholesky, dtype=np.float64)
+    arr = _coerce_numeric_leaf(channel_cholesky, name="channel_cholesky")
+    if not isinstance(arr, jax.Array):
+        return arr
     if arr.ndim != 2 or arr.shape[0] != arr.shape[1] or arr.shape[0] < 1:
         raise ValueError(f"channel_cholesky must be a non-empty square 2D array, got {arr.shape}")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError("channel_cholesky must contain only finite entries")
+    if not isinstance(arr, jax_core.Tracer):
+        arr_np = np.asarray(arr)
+        if not np.all(np.isfinite(arr_np)):
+            raise ValueError("channel_cholesky must contain only finite entries")
     return arr
 
 
 def apply_channel_factor(
     state: jax.Array,
-    factor: np.ndarray | None,
+    factor: ArrayLike | None,
     *,
     transpose: bool,
     channel_axis: int = 1,
@@ -83,14 +114,15 @@ def apply_channel_factor(
         raise ValueError(
             f"channel_axis {channel_axis} is out of bounds for state shape {state.shape}"
         )
-    if state.shape[axis] != factor.shape[0]:
+    mat = jnp.asarray(factor, dtype=state.dtype)
+    if state.shape[axis] != mat.shape[0]:
         raise ValueError(
             f"State channel axis {axis} (size {state.shape[axis]}) must match "
-            f"channel_cholesky ({factor.shape[0]})"
+            f"channel_cholesky ({mat.shape[0]})"
         )
-    mat = jnp.asarray(factor.T if transpose else factor, dtype=state.dtype)
+    mat_eff = mat.T if transpose else mat
     moved = jnp.moveaxis(state, axis, -1)
-    contracted = jnp.matmul(moved, mat.T, precision=_HIGHEST)
+    contracted = jnp.matmul(moved, mat_eff.T, precision=_HIGHEST)
     return jnp.moveaxis(contracted, -1, axis)
 
 
@@ -111,41 +143,58 @@ class BackgroundCovariance(Protocol):
         ...
 
 
+@nnx.register_data_type
+@jax.tree_util.register_pytree_node_class
+@dataclasses.dataclass(frozen=True)
 class DiagonalCovariance:
     """Pointwise diagonal standard deviation with optional cross-channel Cholesky factor.
 
-    Supports arbitrary state ranks (1D state vectors, 2D batched vectors, or N-D spatial
-    fields) via ``channel_axis`` (default ``1`` for ``(B, C, *spatial)`` layouts).
+    Registered as both a JAX PyTree and a Flax NNX data type (with ``tree_unflatten``
+    bypassing eager value validation so cotangents, Jacobians, vmapped batches, and
+    NNX transform sentinels compose cleanly under ``jax.jit``, ``jax.vmap``,
+    ``jax.grad``, ``jax.eval_shape``, and ``nnx.jit``).
+
+    Attributes:
+        std: Positive scalar or array broadcastable to the state tensor (coerced to
+            a floating :class:`jax.Array`).
+        channel_cholesky: Optional ``(C, C)`` matrix ``L_C`` coupling channels along
+            ``channel_axis`` so ``B^{1/2} z = L_C (std * z)``.
+        channel_axis: Static axis along which ``channel_cholesky`` acts (default ``1``).
     """
 
-    def __init__(
-        self,
-        std: float | ArrayLike = 1.0,
-        *,
-        channel_cholesky: ArrayLike | None = None,
-        channel_axis: int = 1,
-    ) -> None:
-        """Initialise diagonal standard deviation, channel factor, and channel axis.
+    std: Any = 1.0
+    channel_cholesky: Any = dataclasses.field(default=None, kw_only=True)
+    channel_axis: int = dataclasses.field(default=1, kw_only=True)
 
-        Args:
-            std: Positive scalar or array broadcastable to the state tensor.
-            channel_cholesky: Optional ``(C, C)`` matrix ``L_C`` coupling channels along
-                ``channel_axis`` so ``B^{1/2} z = L_C (std * z)``.
-            channel_axis: Axis along which ``channel_cholesky`` acts (default ``1``).
+    def __post_init__(self) -> None:
+        """Coerce dynamic fields to JAX arrays and validate concrete bounds.
 
         Raises:
             TypeError: When ``channel_axis`` is a boolean.
-            ValueError: When ``std`` is non-finite or non-positive, or ``channel_cholesky``
-                is invalid.
         """
-        std_np = np.asarray(std, dtype=np.float64)
-        if not np.all(np.isfinite(std_np)) or bool(np.any(std_np <= 0.0)):
-            raise ValueError("std must be finite and strictly positive")
-        if isinstance(channel_axis, bool):
-            raise TypeError(f"channel_axis must be an int, got {channel_axis!r}")
-        self._std = std_np
-        self._chol = validate_channel_cholesky(channel_cholesky)
-        self._channel_axis = int(channel_axis)
+        if isinstance(self.channel_axis, bool):
+            raise TypeError(f"channel_axis must be an int, got {self.channel_axis!r}")
+        std_arr = _coerce_numeric_leaf(self.std, name="std")
+        if isinstance(std_arr, jax.Array):
+            _validate_concrete_positive_finite(std_arr, name="std")
+        chol_arr = validate_channel_cholesky(self.channel_cholesky)
+        object.__setattr__(self, "std", std_arr)
+        object.__setattr__(self, "channel_cholesky", chol_arr)
+        object.__setattr__(self, "channel_axis", int(self.channel_axis))
+
+    def tree_flatten(self) -> tuple[tuple[Any, Any], int]:
+        """Flatten dynamic arrays and static ``channel_axis`` for JAX PyTree transforms."""
+        return (self.std, self.channel_cholesky), self.channel_axis
+
+    @classmethod
+    def tree_unflatten(cls, aux_data: int, children: tuple[Any, Any]) -> DiagonalCovariance:
+        """Reconstruct without re-running eager positivity/rank checks on transform leaves."""
+        std, channel_cholesky = children
+        obj = object.__new__(cls)
+        object.__setattr__(obj, "std", std)
+        object.__setattr__(obj, "channel_cholesky", channel_cholesky)
+        object.__setattr__(obj, "channel_axis", aux_data)
+        return obj
 
     def zeros_control(self, reference: jax.Array) -> jax.Array:
         """Return a zero control array with the same shape and dtype as ``reference``.
@@ -167,10 +216,10 @@ class DiagonalCovariance:
         Returns:
             State increment ``B^{1/2} z``.
         """
-        std_arr = jnp.asarray(self._std, dtype=control.dtype)
+        std_arr = jnp.asarray(self.std, dtype=control.dtype)
         scaled = std_arr * control
         return apply_channel_factor(
-            scaled, self._chol, transpose=False, channel_axis=self._channel_axis
+            scaled, self.channel_cholesky, transpose=False, channel_axis=self.channel_axis
         )
 
     def apply_sqrt_transpose(self, cotangent: jax.Array) -> jax.Array:
@@ -183,9 +232,9 @@ class DiagonalCovariance:
             Control-space adjoint ``(B^{1/2})^T cotangent``.
         """
         unmixed = apply_channel_factor(
-            cotangent, self._chol, transpose=True, channel_axis=self._channel_axis
+            cotangent, self.channel_cholesky, transpose=True, channel_axis=self.channel_axis
         )
-        std_arr = jnp.asarray(self._std, dtype=cotangent.dtype)
+        std_arr = jnp.asarray(self.std, dtype=cotangent.dtype)
         return std_arr * unmixed
 
 

@@ -9,12 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `opifex.optimization.variational.VarConfig`: added `remat_policy`, `carry_checkpoint_name`,
+  and `observe_initial` options for custom 4D-Var checkpointing policies and initial-time
+  observation assimilation (`observations[0]` scored against `x_0`).
 - `opifex.neural.operators`: re-exported `RealSphericalHarmonicTransform` and
   `quadrature_nodes_and_weights`, and added read-only `.forward_weights` and `.legendre`
   properties on `RealSphericalHarmonicTransform`.
 
 ### Breaking
 
+- `opifex.optimization.variational`: replaced string-literal `VarConfig.adjoint` (`"implicit"` /
+  `"checkpoint"`) and `VarConfig.tangent_solver` (`"lsmr"` / `"gmres"`) with structured adjoint
+  instances (`ImplicitAdjoint | RecursiveCheckpointAdjoint | DirectAdjoint`, defaulting to
+  `ImplicitAdjoint(linear_solver=lsmr_tangent_solve)`), matching `LBFGSSolver`. Tangent poisoning
+  on unconverged inner solves is now gated strictly to `ImplicitAdjoint`, preserving exact
+  finite-step unrolled gradients under `RecursiveCheckpointAdjoint` and `DirectAdjoint`.
 - `opifex.neural.operators.fno.RealSphericalHarmonicTransform`: added `grid: str` as a frozen
   dataclass field and excluded the precomputed NumPy tables (`_forward_weights`, `_legendre`)
   from equality and hashing (`compare=False, hash=False`) so transforms are hashable static
@@ -35,8 +44,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[tool.uv] exclude-newer` cooldown (exempting internal Avitai packages) with
   `required-version = ">=0.13.4"`, and bump `publish.yml`'s `setup-uv` pin to `0.13.4`.
 
+### Removed
+
+- `opifex.optimization.variational`: removed `VarTangentSolver` (configure the Krylov solver
+  directly via `ImplicitAdjoint(linear_solver=...)`).
+
 ### Fixed
 
+- `opifex.optimization.second_order`: enforced `jax.lax.Precision.HIGHEST` on directional
+  derivatives in `_zoom_linesearch.run_zoom_linesearch`, moved step-0 objective/gradient
+  evaluation inside the compiled `LBFGSSolver` loop via `unvmap_any`, and added
+  `Status.STALLED_SUCCESS` ULP-floor classification when steepest-descent line search stalls at
+  machine precision.
+- `opifex.optimization.variational`: registered `DiagonalCovariance` and `VarBCConfig` with
+  `@nnx.register_data_type` and `@jax.tree_util.register_pytree_node_class` (coercing numeric
+  fields to JAX arrays for single-compile `nnx.jit` and tracer safety), eliminated eager
+  `jnp.nan` allocation in `_precision_observation_quad` under `jax.debug_nans(True)`, and routed
+  `RecursiveCheckpointAdjoint` through checkpointed inner loops instead of `DirectAdjoint`.
 - `opifex.neural.operators.fno`: constructed complex spectral weights in
   `SphericalHarmonicConvolution` with `jax.lax.complex` (aligned to `x_modes.real.dtype`) and
   `jax.lax.Precision.HIGHEST`, made `RealSphericalHarmonicTransform` precomputed NumPy tables

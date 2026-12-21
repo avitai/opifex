@@ -355,14 +355,18 @@ def run_zoom_linesearch(
     dtype = params.dtype
     zero = jnp.zeros((), dtype=dtype)
     inf = jnp.asarray(jnp.inf, dtype=dtype)
-    slope_init = jnp.dot(direction, grad_init)
+    slope_init = jnp.dot(direction, grad_init, precision=jax.lax.Precision.HIGHEST)
 
     def eval_line(alpha: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Evaluate value, gradient, and directional derivative at step size ``alpha``."""
         val_s, grad_s = value_and_grad_fn(params + alpha * direction)
         val_typed = jnp.asarray(val_s, dtype=dtype)
         grad_typed = jnp.asarray(grad_s, dtype=dtype)
-        return val_typed, grad_typed, jnp.dot(grad_typed, direction)
+        return (
+            val_typed,
+            grad_typed,
+            jnp.dot(grad_typed, direction, precision=jax.lax.Precision.HIGHEST),
+        )
 
     def cond_fn(st: _ZoomSearchCarry) -> jax.Array:
         """Continue line search until strong Wolfe conditions hold or bracketing fails."""
