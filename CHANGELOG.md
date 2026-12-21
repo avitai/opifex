@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.neural.operators.fno`: unified single-class Shardy/SPMD execution on
+  `RealSphericalHarmonicTransform`, `SphericalHarmonicConvolution`, and
+  `SphericalFourierNeuralOperator` via optional `mesh`, `lat_axis`, `lon_axis`, `batch_axis`,
+  `pad_to_mesh`, and `strategy: SHTCollectiveStrategy` (`"auto"`, `"reduce_scatter"`,
+  `"all_to_all"`), supporting single-device (`mesh=None`), 1D latitude-slab, and 2D lat/lon
+  pencil sharding with zero-redundancy `all_to_all` longitudinal FFTs and sharded Legendre
+  tables. Re-exported `SHTCollectiveStrategy` from `opifex.neural.operators.fno` and
+  `opifex.neural.operators`.
+- `opifex.neural.operators.fno.spherical`: added optional `so3_equivariant: bool = False`
+  (real degree-only weights shared across azimuthal orders per Bonev et al. 2023, Section 3.3)
+  and `param_dtype: DTypeLike = jnp.float32` to `SphericalHarmonicConvolution` and
+  `SphericalFourierNeuralOperator`.
+
 ## [0.2.28] - 2026-12-21
 
 ### Added
