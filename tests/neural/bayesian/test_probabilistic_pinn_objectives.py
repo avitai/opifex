@@ -53,7 +53,11 @@ def _toy_batch(n: int = 8, dim: int = 2) -> dict:
         "x": jax.random.normal(x_key, (n, dim)),
         "y": jax.random.normal(y_key, (n, 1)),
         "pde_residual_fn": _poisson_residual,
-        "boundary_conditions": {"weight": 1.0, "value": 0.0},
+        "boundary_conditions": {
+            "weight": 1.0,
+            "value": 0.0,
+            "boundary_x": jnp.zeros((2, dim)),
+        },
     }
 
 
