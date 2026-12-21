@@ -81,10 +81,6 @@ from opifex.neural.operators.fno.multiscale import MultiScaleFourierNeuralOperat
 
 # Spherical FNO - For spherical domains
 from opifex.neural.operators.fno.spherical import (
-    create_climate_sfno,
-    create_ocean_sfno,
-    create_planetary_sfno,
-    create_weather_sfno,
     quadrature_nodes_and_weights,
     RealSphericalHarmonicTransform,
     SHTCollectiveStrategy,
@@ -231,10 +227,10 @@ APPLICATION_RECOMMENDATIONS: dict[str, dict[str, str | Sequence[str]]] = {
         "alternatives": ["LocalFNO", "LNO"],
         "reason": "Multi-scale encoder-decoder for turbulent structures",
     },
-    "global_climate": {
+    "spherical_domains": {
         "primary": "SFNO",
         "alternatives": ["FNO"],
-        "reason": "Spherical harmonics for global atmospheric modeling",
+        "reason": "Spherical harmonics for PDEs on spherical manifolds",
     },
     "molecular_dynamics": {
         "primary": "MGNO",
@@ -401,8 +397,8 @@ def get_operator_info(operator_type: str) -> dict[str, Any]:
             "computational_cost": "High",
         },
         "SFNO": {
-            "description": ("Spherical FNO using spherical harmonics for global domains"),
-            "best_for": ["climate modeling", "global problems", "spherical geometry"],
+            "description": ("Spherical FNO using spherical harmonics for spherical domains"),
+            "best_for": ["spherical PDEs", "global manifolds", "rotationally equivariant fields"],
             "parameters": "Medium",
             "computational_cost": "Medium",
         },
@@ -520,7 +516,6 @@ __all__ = [
     "create_3d_gino",
     "create_adaptive_mesh_gino",
     "create_cad_gino",
-    "create_climate_sfno",
     "create_cp_fno",
     "create_deep_ufno",
     "create_high_frequency_amfno",
@@ -528,10 +523,8 @@ __all__ = [
     "create_multiphysics_local_fno",
     "create_multiscale_gino",
     "create_nbody_mgno",
-    "create_ocean_sfno",
     # Factory and utility functions
     "create_operator",
-    "create_planetary_sfno",
     "create_plasma_mgno",
     "create_shallow_ufno",
     "create_shock_amfno",
@@ -541,7 +534,6 @@ __all__ = [
     "create_turbulence_ufno",
     "create_wave_amfno",
     "create_wave_local_fno",
-    "create_weather_sfno",
     "get_operator_info",
     "list_operators",
     "quadrature_nodes_and_weights",

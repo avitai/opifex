@@ -463,8 +463,11 @@ class RealSphericalHarmonicTransform:
             rank: Tensor rank (must be ``>= 2``).
             first_dim: Leading dimension size (used to validate ``batch_axis`` divisibility).
             shard_batch: Explicit override for sharding axis 0 on ``batch_axis``; when
-                ``None``, shards axis 0 whenever ``batch_axis`` is configured, ``rank >= 3``,
-                and ``first_dim`` divides the batch mesh axis.
+                ``None``, shards axis 0 whenever ``batch_axis`` is configured, ``rank >= 4``
+                (matching batched channel-first ``(B, C, nlat, nlon)`` conventions so unbatched
+                3D ``(C, nlat, nlon)`` channel tensors are not split on ``batch_axis``), and
+                ``first_dim`` divides the batch mesh axis. Pass ``shard_batch=True`` explicitly
+                for batched 2D ``(B, nlat, nlon)`` rank-3 inputs.
 
         Returns:
             Tuple ``(spatial_spec, spectral_spec)``.
@@ -486,7 +489,7 @@ class RealSphericalHarmonicTransform:
             if self.batch_axis is None or p_batch <= 1:
                 use_batch = False
             elif shard_batch is None:
-                use_batch = first_dim % p_batch == 0
+                use_batch = rank >= 4 and first_dim % p_batch == 0
             else:
                 use_batch = shard_batch
             if use_batch and first_dim % p_batch != 0:
@@ -521,7 +524,12 @@ class RealSphericalHarmonicTransform:
             return False
         p_batch = int(self.mesh.shape[self.batch_axis]) if self.batch_axis is not None else 1
         use_batch = (
-            (self.batch_axis is not None and p_batch > 1 and batch_shape[0] % p_batch == 0)
+            (
+                self.batch_axis is not None
+                and p_batch > 1
+                and len(batch_shape) >= 2
+                and batch_shape[0] % p_batch == 0
+            )
             if shard_batch is None
             else (shard_batch and self.batch_axis is not None and p_batch > 1)
         )

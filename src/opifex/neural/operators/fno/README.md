@@ -13,7 +13,7 @@ This module provides full FNO implementations for learning solution operators of
 
 - **`tensorized.py`**: `TensorizedFourierNeuralOperator` (TFNO) with tensor decomposition for 10-20x parameter reduction
 - **`ufno.py`**: `UFourierNeuralOperator` (U-FNO) with multi-scale encoder-decoder architecture
-- **`spherical.py`**: `SphericalFourierNeuralOperator` (SFNO) for global climate and planetary science
+- **`spherical.py`**: `SphericalFourierNeuralOperator` (SFNO) for PDEs on spherical domains
 - **`local.py`**: `LocalFourierNeuralOperator` combining global Fourier with local convolutions
 - **`amortized.py`**: `AmortizedFourierNeuralOperator` (AM-FNO) with neural kernel networks for high-frequency problems
 
@@ -66,14 +66,15 @@ ufno = UFourierNeuralOperator(
     rngs=rngs
 )
 
-# Spherical FNO for global climate modeling
+# Spherical FNO for PDEs on spherical domains
 from opifex.neural.operators.fno import SphericalFourierNeuralOperator
 
 sfno = SphericalFourierNeuralOperator(
-    in_channels=4,  # Temperature, pressure, humidity, wind
+    in_channels=4,
     out_channels=1,
     hidden_channels=128,
-    num_spectral_layers=6,
+    lmax=16,
+    num_layers=4,
     rngs=rngs
 )
 ```

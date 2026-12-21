@@ -23,7 +23,7 @@ This example demonstrates full Spherical FNO functionality for climate
 modeling using the Opifex framework with JAX/Flax NNX. Features include spherical
 harmonic analysis, conservation laws, and full climate data visualization.
 
-We use Opifex's `create_climate_sfno` factory, the `create_shallow_water_loader`
+We use Opifex's `SphericalFourierNeuralOperator`, the `create_shallow_water_loader`
 for streaming data via datarax, and the `Trainer` with `TrainingConfig`
 (including `ConservationConfig`) for physics-aware training.
 
@@ -55,7 +55,7 @@ from substrax.artifacts import resolve_output_dir
 
 from opifex.core.training import ConservationConfig, OptimizationConfig, Trainer, TrainingConfig
 from opifex.data.loaders import create_shallow_water_loader
-from opifex.neural.operators.fno.spherical import create_climate_sfno
+from opifex.neural.operators.fno.spherical import SphericalFourierNeuralOperator
 
 
 # %% [markdown]
@@ -137,8 +137,14 @@ def main() -> dict[str, float | int]:
 
     # Model creation
     print("\nCreating Spherical FNO model...")
-    model = create_climate_sfno(
-        in_channels=in_channels, out_channels=out_channels, lmax=lmax, rngs=nnx.Rngs(seed)
+    model = SphericalFourierNeuralOperator(
+        in_channels=in_channels,
+        out_channels=out_channels,
+        hidden_channels=128,
+        lmax=lmax,
+        mmax=lmax,
+        num_layers=6,
+        rngs=nnx.Rngs(seed),
     )
     print(f"Model: SFNO (lmax={lmax}), channels: {in_channels}->{out_channels}")
 

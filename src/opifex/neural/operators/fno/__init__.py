@@ -53,10 +53,6 @@ from opifex.neural.operators.fno.spectral import (
 
 # NEW: Spherical FNO for global domains
 from opifex.neural.operators.fno.spherical import (
-    create_climate_sfno,
-    create_ocean_sfno,
-    create_planetary_sfno,
-    create_weather_sfno,
     quadrature_nodes_and_weights,
     RealSphericalHarmonicTransform,
     SHTCollectiveStrategy,
@@ -116,13 +112,10 @@ __all__ = [
     "UFNODecoderBlock",
     "UFNOEncoderBlock",
     "UFourierNeuralOperator",
-    "create_climate_sfno",
     "create_cp_fno",
     "create_deep_ufno",
     "create_high_frequency_amfno",
     "create_multiphysics_local_fno",
-    "create_ocean_sfno",
-    "create_planetary_sfno",
     "create_shallow_ufno",
     "create_shock_amfno",
     "create_spectral_neural_operator",
@@ -132,7 +125,6 @@ __all__ = [
     "create_turbulence_ufno",
     "create_wave_amfno",
     "create_wave_local_fno",
-    "create_weather_sfno",
     "probabilistic_fno_negative_log_likelihood",
     "quadrature_nodes_and_weights",
 ]

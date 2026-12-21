@@ -667,6 +667,24 @@ with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(T
         )
         assert sfno_over(x_ov).shape == (2, 2, 16, 32)
 
+    # 8. Rank-3 resolve_specs alignment with SphericalHarmonicConvolution._spectral_spec:
+    #    auto-batch-sharding (shard_batch=None) only triggers for rank >= 4 so unbatched
+    #    3D (C, nlat, nlon) tensors keep axis 0 unsharded, while explicit shard_batch=True
+    #    still shards batched 2D (B, nlat, nlon) inputs on batch_axis.
+    mesh_b = jax.make_mesh((2, 2), ("batch", "lat"), axis_types=(AxisType.Auto, AxisType.Auto))
+    b_rank3 = RealSphericalHarmonicTransform(
+        nlat=nlat, nlon=nlon, lmax=8, mmax=8, mesh=mesh_b, lat_axis="lat", batch_axis="batch"
+    )
+    sp3_auto, sc3_auto = b_rank3.resolve_specs(3, 4)
+    assert sp3_auto == PartitionSpec(None, "lat", None)
+    assert sc3_auto == PartitionSpec(None, "lat", None)
+    sp3_exp, sc3_exp = b_rank3.resolve_specs(3, 4, shard_batch=True)
+    assert sp3_exp == PartitionSpec("batch", "lat", None)
+    assert sc3_exp == PartitionSpec("batch", "lat", None)
+    sp4_auto, sc4_auto = b_rank3.resolve_specs(4, 4)
+    assert sp4_auto == PartitionSpec("batch", None, "lat", None)
+    assert sc4_auto == PartitionSpec("batch", None, "lat", None)
+
     results["verified"] = True
 
 report(results)
@@ -688,3 +706,54 @@ class TestShardyMultiDevice:
         )
         payload = result.check().report_as(dict[str, bool])
         assert payload == {"verified": True}
+
+
+class TestSFNOStrictDtypePromotion:
+    """Verify mixed-precision SFNO execution under strict JAX dtype promotion."""
+
+    def test_sfno_bfloat16_and_float64_under_strict_promotion(self) -> None:
+        """SFNO executes cleanly with bfloat16/float64 inputs and float32 params under strict."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            # Default dtype=None with float32 params: bfloat16 and float64 inputs both preserve dtype.
+            model = SphericalFourierNeuralOperator(
+                in_channels=2,
+                out_channels=2,
+                hidden_channels=4,
+                lmax=4,
+                num_layers=1,
+                param_dtype=jnp.float32,
+                rngs=nnx.Rngs(0),
+            )
+            x_bf16 = jnp.ones((1, 2, 8, 16), dtype=jnp.bfloat16)
+            y_bf16 = model(x_bf16)
+            assert y_bf16.dtype == jnp.bfloat16
+            assert bool(jnp.all(jnp.isfinite(y_bf16)))
+
+            x_f64 = jnp.ones((1, 2, 8, 16), dtype=jnp.float64)
+            y_f64 = model(x_f64)
+            assert y_f64.dtype == jnp.float64
+            assert bool(jnp.all(jnp.isfinite(y_f64)))
+
+            # Explicit mixed-precision compute dtype=bfloat16 with float32 params and float32 input.
+            model_mp = SphericalFourierNeuralOperator(
+                in_channels=2,
+                out_channels=2,
+                hidden_channels=4,
+                lmax=4,
+                num_layers=1,
+                dtype=jnp.bfloat16,
+                param_dtype=jnp.float32,
+                rngs=nnx.Rngs(1),
+            )
+            y_mp = model_mp(jnp.ones((1, 2, 8, 16), dtype=jnp.float32))
+            assert y_mp.dtype == jnp.bfloat16
+            assert bool(jnp.all(jnp.isfinite(y_mp)))
+
+            # Gradients stay finite and keep param_dtype.
+            grads = nnx.grad(lambda m, inp: jnp.mean(m(inp).astype(jnp.float32) ** 2))(
+                model_mp, jnp.ones((1, 2, 8, 16), dtype=jnp.bfloat16)
+            )
+            assert all(
+                bool(jnp.all(jnp.isfinite(g))) and g.dtype == jnp.float32
+                for g in jax.tree.leaves(grads)
+            )
