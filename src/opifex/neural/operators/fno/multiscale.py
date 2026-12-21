@@ -9,7 +9,7 @@ weights (*Attention to Scale*, Chen et al., CVPR 2016, arXiv:1511.03339, Eq. 2;
 multi-scale channel fusion.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
@@ -138,8 +138,8 @@ class MultiScaleFourierNeuralOperator(nnx.Module):
         in_channels: int,
         out_channels: int,
         hidden_channels: int,
-        modes_per_scale: list[int],
-        num_layers_per_scale: list[int],
+        modes_per_scale: Sequence[int],
+        num_layers_per_scale: Sequence[int],
         *,
         spatial_dims: int = 2,
         activation: Callable[[jax.Array], jax.Array] = nnx.gelu,
@@ -182,9 +182,9 @@ class MultiScaleFourierNeuralOperator(nnx.Module):
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.hidden_channels = hidden_channels
-        self.modes_per_scale = modes_per_scale
-        self.num_layers_per_scale = num_layers_per_scale
-        self.num_scales = len(modes_per_scale)
+        self.modes_per_scale = tuple(modes_per_scale)
+        self.num_layers_per_scale = tuple(num_layers_per_scale)
+        self.num_scales = len(self.modes_per_scale)
         self.activation = activation
         self.use_cross_scale_attention = use_cross_scale_attention
         self.dropout_rate = dropout_rate

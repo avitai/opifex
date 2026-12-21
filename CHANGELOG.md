@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `opifex.neural.operators.fno.MultiScaleFourierNeuralOperator`: accept `Sequence[int]` for
+  `modes_per_scale` and `num_layers_per_scale` and store immutable `tuple[int, ...]` attributes so
+  `nnx.split(model)[0]` (`GraphDef`) is hashable.
+
 ### Added
 
 - `opifex.neural.operators.fno`: unified single-class Shardy/SPMD execution on
