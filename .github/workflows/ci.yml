@@ -16,7 +16,7 @@ concurrency:
 jobs:
   already_tested:
     name: Tree already tested
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     # The action reads the merged pull request and its checks; a private repository's token
     # reads them only with these, and naming them keeps a public one working if it turns private.
     permissions:
@@ -27,7 +27,7 @@ jobs:
     outputs:
       skip: ${{ steps.compare.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # A merge repeats the pull request; a schedule or a manual run re-measures on purpose. When
       # this step does not run the output is empty, which every consumer reads as "test it". The
@@ -36,7 +36,7 @@ jobs:
       - name: Compare this tree with the pull request that produced it
         id: compare
         if: github.event_name == 'push'
-        uses: avitai/substrax/.github/actions/already-tested@a61235ad7f851081efca508285b660a9d7f921ea
+        uses: avitai/substrax/.github/actions/already-tested@c085aa3ba397546bee6bcec9bd14f001a8b59360
 
   lint:
     name: Lint
@@ -45,14 +45,14 @@ jobs:
     if: needs.already_tested.outputs.skip != 'true'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
+          version: "0.13.4"
           prune-cache: true
           enable-cache: true
-          cache-suffix: "lint"
 
       - name: Set up Python
         run: uv python install 3.12
@@ -117,11 +117,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
+          version: "0.13.4"
           prune-cache: true
           enable-cache: true
-          cache-suffix: "test-${{ matrix.os }}-${{ matrix.python-version }}"
+          cache-suffix: "py${{ matrix.python-version }}"
 
       - name: Set up Python
         run: uv python install ${{ matrix.python-version }}
@@ -167,27 +168,20 @@ jobs:
     name: Coverage Report
     needs: [test, already_tested]
     if: needs.already_tested.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       actions: read
       contents: read
       id-token: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
-          prune-cache: true
-          enable-cache: true
-          cache-suffix: "coverage"
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install coverage
-        run: uv venv && uv pip install "coverage[toml]>=7"
+          version: "0.13.4"
+          enable-cache: false
 
       - name: Download shard coverage data
         uses: actions/download-artifact@v4
@@ -200,9 +194,9 @@ jobs:
         # Union of all shards == the full suite, so the aggregate threshold is
         # the real quality gate (each shard alone covers only ~1/12).
         run: |
-          uv run coverage combine covdata
-          uv run coverage xml
-          uv run coverage report --fail-under=80
+          uvx --from "coverage[toml]>=7" coverage combine covdata
+          uvx --from "coverage[toml]>=7" coverage xml
+          uvx --from "coverage[toml]>=7" coverage report --fail-under=80
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
@@ -222,11 +216,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
+          version: "0.13.4"
           prune-cache: true
           enable-cache: true
-          cache-suffix: "build"
 
       - name: Set up Python
         run: uv python install 3.12

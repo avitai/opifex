@@ -143,7 +143,8 @@ def test_every_uv_cache_is_pruned_before_it_is_saved() -> None:
     unpruned = [
         location
         for location, step in steps
-        if (step.get("with") or {}).get("prune-cache") is not True
+        if (step.get("with") or {}).get("enable-cache") is not False
+        and (step.get("with") or {}).get("prune-cache") is not True
     ]
     assert unpruned == [], f"setup-uv steps saving an unpruned cache: {unpruned}"
 

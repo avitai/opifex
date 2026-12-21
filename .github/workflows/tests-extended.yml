@@ -10,9 +10,32 @@ on:
     - cron: "0 3 * * *" # nightly at 03:00 UTC
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
 jobs:
+  main_moved:
+    name: Main moved since the last green night
+    runs-on: ubuntu-slim
+    outputs:
+      unchanged: ${{ steps.compare.outputs.unchanged }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - id: compare
+        uses: avitai/substrax/.github/actions/main-moved@c085aa3ba397546bee6bcec9bd14f001a8b59360
+        with:
+          workflow: tests-extended.yml
+
   macos-unit-tests:
     name: Unit Tests (macos-15, Python ${{ matrix.python-version }}, shard ${{ matrix.group }}/6)
+    needs: main_moved
+    if: needs.main_moved.outputs.unchanged != 'true'
     runs-on: macos-15
     env:
       # The tracked .python-version is every uv command's interpreter request, so the
@@ -34,11 +57,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
+          version: "0.13.4"
           prune-cache: true
           enable-cache: true
-          cache-suffix: "test-macos-15-${{ matrix.python-version }}"
+          cache-suffix: "py${{ matrix.python-version }}"
 
       - name: Set up Python
         run: uv python install ${{ matrix.python-version }}
@@ -66,6 +90,8 @@ jobs:
 
   extended-tests:
     name: Extended Tests (Python ${{ matrix.python-version }})
+    needs: main_moved
+    if: needs.main_moved.outputs.unchanged != 'true'
     runs-on: ubuntu-latest
     env:
       # The tracked .python-version is every uv command's interpreter request, so the
@@ -81,11 +107,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
+          version: "0.13.4"
           prune-cache: true
           enable-cache: true
-          cache-suffix: "extended-${{ matrix.python-version }}"
+          cache-suffix: "extended-py${{ matrix.python-version }}"
 
       - name: Set up Python
         run: uv python install ${{ matrix.python-version }}

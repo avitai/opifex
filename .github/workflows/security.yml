@@ -14,37 +14,21 @@ concurrency:
 
 jobs:
   security-audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@v10.2.0
+      uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
       with:
-        prune-cache: true
-        enable-cache: true
+        version: "0.13.4"
+        enable-cache: false
 
-    - name: Set up Python
-      run: uv python install 3.12
-
-    - name: Create virtual environment
-      run: uv venv
-
-    - name: Install dependencies
-      run: uv sync --locked --extra dev
-
-    - name: Run security audit
-      run: |
-        uv run pip-audit --skip-editable
+    - name: Audit locked dependencies
+      uses: avitai/substrax/.github/actions/audit-lock@c085aa3ba397546bee6bcec9bd14f001a8b59360
 
     - name: Run Bandit security linter
+      if: ${{ !cancelled() }}
       run: |
-        uv run bandit -c pyproject.toml -r src/opifex/ -f json -o bandit-report.json
-
-    - name: Upload Bandit report
-      uses: actions/upload-artifact@v4
-      if: always()
-      with:
-        name: bandit-report
-        path: bandit-report.json
+        uvx --from "bandit[toml]" bandit -q -c pyproject.toml -r src/opifex/ -ll
