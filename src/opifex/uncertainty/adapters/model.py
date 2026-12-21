@@ -110,7 +110,7 @@ from typing import Protocol, TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 from flax import nnx, struct
-from substrax.rng import key_from
+from substrax.rng import DROPOUT_STREAM, stream_key
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
 from opifex.uncertainty.adapters.base import compose_method_metadata
@@ -120,9 +120,6 @@ from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-
-_MCDROPOUT_STREAMS = ("dropout", "sample", "default")
 
 
 # ---------------------------------------------------------------------------
@@ -175,9 +172,7 @@ class _WrappedMCDropoutModel:
         # Caller-owned RNG: extract a single key and split into per-sample
         # keys. No hidden default — passing nothing raises TypeError at
         # the method boundary.
-        key = key_from(
-            rngs, streams=_MCDROPOUT_STREAMS, context="MCDropoutAdapter.predict_distribution"
-        )
+        key = stream_key(rngs, DROPOUT_STREAM)
         sample_keys = jax.random.split(key, self._state.num_samples)
 
         def _draw(_carry: None, sample_key: jax.Array) -> tuple[None, jax.Array]:

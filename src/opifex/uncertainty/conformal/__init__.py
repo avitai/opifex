@@ -24,8 +24,12 @@
   :class:`FieldSplitConformalRegressor` / :class:`FieldSplitConformalState`.
 * Risk control (`risk_control`):
   :class:`RiskControlConfig`, :class:`RiskControllerState`,
-  :func:`hoeffding_upper_bound`, :func:`rcps_threshold_kernel`,
-  :func:`select_threshold_rcps`, :func:`bootstrap_threshold_ci`.
+  :func:`hoeffding_upper_bound`, :func:`select_threshold_rcps`,
+  :func:`select_threshold_crc`, :func:`bootstrap_threshold_ci`.
+* Group guards (`guards`):
+  :class:`GroupSizes`, :class:`UnderfilledGroupError`,
+  :class:`UncalibratedGroupError`, :func:`measure_group_sizes`,
+  :func:`require_calibratable_groups`, :func:`require_calibrated_groups`.
 * Exchangeability diagnostic (`exchangeability`):
   :class:`ExchangeabilityReport`, :func:`check_exchangeability`,
   :func:`ks_two_sample_pvalue`.
@@ -73,6 +77,15 @@ from opifex.uncertainty.conformal.fields import (
     FieldSplitConformalRegressor,
     FieldSplitConformalState,
 )
+from opifex.uncertainty.conformal.guards import (
+    GroupSizes,
+    measure_group_sizes,
+    NAMED_GROUP_LIMIT,
+    require_calibratable_groups,
+    require_calibrated_groups,
+    UncalibratedGroupError,
+    UnderfilledGroupError,
+)
 from opifex.uncertainty.conformal.regression import (
     CensoredConformalState,
     CensoredSplitConformalRegressor,
@@ -88,9 +101,8 @@ from opifex.uncertainty.conformal.regression import (
 )
 from opifex.uncertainty.conformal.risk_control import (
     bootstrap_threshold_ci,
-    crc_threshold_kernel,
     hoeffding_upper_bound,
-    rcps_threshold_kernel,
+    RCPSBound,
     RiskControlConfig,
     RiskControllerState,
     select_threshold_crc,
@@ -124,6 +136,7 @@ from opifex.uncertainty.types import PredictionInterval, PredictionSet
 
 
 __all__ = [
+    "NAMED_GROUP_LIMIT",
     "AdaptiveConformalState",
     "CQRState",
     "CensoredConformalState",
@@ -138,6 +151,7 @@ __all__ = [
     "ExchangeabilityReport",
     "FieldSplitConformalRegressor",
     "FieldSplitConformalState",
+    "GroupSizes",
     "GroupedCQRState",
     "GroupedConformalizedQuantileRegressor",
     "GroupedSplitConformalRegressor",
@@ -147,10 +161,13 @@ __all__ = [
     "NullProportionRegime",
     "PredictionInterval",
     "PredictionSet",
+    "RCPSBound",
     "RiskControlConfig",
     "RiskControllerState",
     "SplitConformalRegressor",
     "SplitConformalState",
+    "UncalibratedGroupError",
+    "UnderfilledGroupError",
     "absolute_residual_score",
     "aci_metadata",
     "aci_update",
@@ -162,7 +179,6 @@ __all__ = [
     "conformal_fdr_selection",
     "conformal_quantile",
     "cqr_score",
-    "crc_threshold_kernel",
     "cv_plus_cqr_intervals",
     "cv_plus_intervals",
     "effective_sample_size",
@@ -180,9 +196,11 @@ __all__ = [
     "jomi_post_selection_lower_bound",
     "ks_two_sample_pvalue",
     "lac_score",
+    "measure_group_sizes",
     "minimum_calibration_size",
     "raps_score",
-    "rcps_threshold_kernel",
+    "require_calibratable_groups",
+    "require_calibrated_groups",
     "select_threshold_crc",
     "select_threshold_rcps",
     "signed_lower_residual_score",

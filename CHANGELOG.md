@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.28] - 2026-12-21
+
 ### Added
 
+- `opifex.uncertainty.conformal.guards`: added pre-flight group-conditional (Mondrian) conformal
+  calibration guards (`GroupSizes`, `UnderfilledGroupError`, `UncalibratedGroupError`,
+  `measure_group_sizes`, `require_calibratable_groups`, `require_calibrated_groups`,
+  `NAMED_GROUP_LIMIT`), re-exported from `opifex.uncertainty.conformal`.
+- `opifex.uncertainty.conformal.risk_control`: added `bound: RCPSBound` (`"hoeffding"`,
+  `"hoeffding_bentkus"`, `"wsr"`) to `select_threshold_rcps`, delegating Hoeffding-Bentkus and
+  Waudby-Smith-Ramdas upper confidence bounds to `calibrax.statistics.sequential`.
+- `opifex.uncertainty.conformal`: registered all eight conformal calibrators
+  (`SplitConformalRegressor`, `ConformalizedQuantileRegressor`,
+  `GroupedSplitConformalRegressor`, `GroupedConformalizedQuantileRegressor`,
+  `CensoredSplitConformalRegressor`, `LACConformalClassifier`, `FieldSplitConformalRegressor`,
+  `CrossConformalizedQuantileRegressor`) with `@nnx.register_data_type` and
+  `@jax.tree_util.register_dataclass` for single-compile `nnx.jit` / `jax.jit` compatibility.
 - `opifex.optimization.variational.VarConfig`: added `remat_policy`, `carry_checkpoint_name`,
   and `observe_initial` options for custom 4D-Var checkpointing policies and initial-time
   observation assimilation (`observations[0]` scored against `x_0`).
@@ -18,6 +33,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- `opifex.uncertainty.conformal.risk_control`: `bootstrap_threshold_ci` now takes a single JAX
+  PRNG key (`key: jax.Array`) guarded by `substrax.rng.require_key`, and infeasible finite inputs
+  to `select_threshold_rcps` / `select_threshold_crc` return `+inf` with `feasible=False`
+  (reserving `NaN` via `substrax.solver.nan_when_false` for non-finite inputs, keeping
+  `jax.debug_nans(True)` clean).
+- `opifex.benchmarking`, `opifex.discovery.sindy`, `opifex.neural.bayesian`, `opifex.training`,
+  `opifex.uncertainty`: migrated all RNG call sites off `substrax.rng.key_from` onto
+  `substrax.rng.stream_key` (stateful `nnx.Rngs` methods, raising `KeyError` on missing streams
+  and `TypeError` on bare keys) and `substrax.rng.require_key` (pure functions taking
+  `key: jax.Array`: `BenchmarkEvaluator.generate_summary_report`, `rbf_random_fourier_features`,
+  `fit_rff_gp`, `fit_galerkin_surrogate`, `batch_bald`, `batch_mc_expected_improvement`,
+  `q_expected_hypervolume_improvement`, `expected_information_gain`). Standardized
+  `BayesianLinear`, `BayesianSpectralConvolution`, and `LaplaceAdapterSpec` onto the canonical
+  `"sample"` stream, and removed dead unused `rngs` parameters from deterministic `bald`,
+  `acquire`, `bayesian_experimental_design_loop`, and `pinn_residual_acquisition`.
 - `opifex.optimization.variational`: replaced string-literal `VarConfig.adjoint` (`"implicit"` /
   `"checkpoint"`) and `VarConfig.tangent_solver` (`"lsmr"` / `"gmres"`) with structured adjoint
   instances (`ImplicitAdjoint | RecursiveCheckpointAdjoint | DirectAdjoint`, defaulting to
@@ -37,6 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `pyproject.toml`, `uv.lock`: updated foundation dependency constraints to `substrax>=0.1.47,<0.1.48`,
+  `calibrax[publication]>=0.1.35,<0.1.36`, `datarax>=0.1.23,<0.1.24`,
+  `avitai-artifex>=0.1.25,<0.1.26`, `jax>=0.12.1`, `optax>=0.2.9`, and
+  `orbax-checkpoint>=0.12.13`.
+- `opifex.optimization.control.projections`, `opifex.optimization.variational.assimilation`:
+  routed non-finite guard paths through `substrax.solver.nan_when_false`.
 - `.github/workflows/build-verification.yml`, `.github/workflows/upstream-compat.yml`,
   `.github/workflows/publish.yml`, `pyproject.toml`: constrain PR wheel verification to exported
   `uv.lock` constraints (`-c`), move unpinned fresh-PyPI and latest-JAX-stack checks to a weekly
@@ -46,10 +82,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `opifex.optimization.control`: removed the legacy `mpc.py` module and its 12 symbols
+  (`BatchMPCResult`, `ConstraintProjector`, `ControlBarrier`, `DifferentiableMPC`, `MPCConfig`,
+  `MPCObjective`, `MPCResult`, `OptimizationResult`, `PredictiveModel`, `RealTimeOptimizer`,
+  `RecedingHorizonController`, `SafetyCriticalMPC`); use `solve_pytree_mpc` and
+  `project_box_and_slew` instead.
+- `opifex.uncertainty.conformal.risk_control`: removed legacy `rcps_threshold_kernel` and
+  `crc_threshold_kernel` wrappers (use `select_threshold_rcps` / `select_threshold_crc` directly).
 - `opifex.optimization.variational`: removed `VarTangentSolver` (configure the Krylov solver
   directly via `ImplicitAdjoint(linear_solver=...)`).
 
 ### Fixed
+
+- `opifex.uncertainty.types.PredictionSet`: made `threshold` a dynamic `jax.Array` PyTree leaf
+  instead of a static Python `float`, fixing `ConcretizationTypeError` when calling
+  `LACConformalClassifier.predict` under `jax.jit` / `nnx.jit`.
 
 - `opifex.optimization.second_order`: enforced `jax.lax.Precision.HIGHEST` on directional
   derivatives in `_zoom_linesearch.run_zoom_linesearch`, moved step-0 objective/gradient

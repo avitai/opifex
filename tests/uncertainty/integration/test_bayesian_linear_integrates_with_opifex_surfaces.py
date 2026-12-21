@@ -51,7 +51,7 @@ def test_bayesian_linear_kl_divergence_composes_with_uq_loss_components() -> Non
     config = _make_objective_config()
     x = jnp.ones((8, 4))
     target = jnp.zeros((8, 3))
-    sample_rngs = nnx.Rngs(posterior=0)
+    sample_rngs = nnx.Rngs(sample=0)
 
     pred = layer(x, rngs=sample_rngs)
     data_loss = jnp.mean((pred - target) ** 2)

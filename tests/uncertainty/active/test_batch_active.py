@@ -19,7 +19,6 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
-from flax import nnx
 from jax.typing import DTypeLike
 
 from opifex.uncertainty.active import batch_active
@@ -83,18 +82,17 @@ def _redundant_predictive() -> PredictiveDistribution:
 class TestBatchBALD:
     def test_batch_bald_beats_top_k_on_redundant_pool(self) -> None:
         pd = _redundant_predictive()
-        rngs = nnx.Rngs(active_bald=0)
 
         # Naive top-k BALD: indices 0 and 1 have identical marginal BALD
         # (their ensemble samples coincide), and both exceed the BALD of
         # the diverse-but-still-disagreeing point 2. So top-2-by-marginal
         # would pick BOTH redundant points {0, 1}.
-        per_point = bald(pd, rngs=nnx.Rngs(active_bald=0))
+        per_point = bald(pd)
         # Marginal BALD: indices 0 and 1 are highest (tied); index 2 next.
         assert float(per_point[0]) == pytest.approx(float(per_point[1]), abs=1e-7)
         assert float(per_point[0]) >= float(per_point[2])
 
-        batch = batch_bald(pd, batch_size=2, rngs=rngs)
+        batch = batch_bald(pd, batch_size=2, key=jax.random.key(0))
 
         # batch-BALD must break the redundancy: the chosen pair must
         # include the diverse point 2 (which adds independent information
@@ -105,8 +103,8 @@ class TestBatchBALD:
 
     def test_batch_bald_deterministic_for_fixed_key(self) -> None:
         pd = _redundant_predictive()
-        a = batch_bald(pd, batch_size=2, rngs=nnx.Rngs(active_bald=7))
-        b = batch_bald(pd, batch_size=2, rngs=nnx.Rngs(active_bald=7))
+        a = batch_bald(pd, batch_size=2, key=jax.random.key(7))
+        b = batch_bald(pd, batch_size=2, key=jax.random.key(7))
         assert jnp.array_equal(a.indices, b.indices)
 
     def test_batch_bald_compiles_once_under_jit_and_supports_vmap(self) -> None:
@@ -125,7 +123,7 @@ class TestBatchBALD:
                 aleatoric=aleatoric,
                 total_uncertainty=epistemic + aleatoric,
             )
-            return batch_bald(pd, batch_size=2, rngs=key, num_mc_samples=256)
+            return batch_bald(pd, batch_size=2, key=key, num_mc_samples=256)
 
         counter = TraceCounter()
         jitted = jax.jit(counter.wrap(run_one))
@@ -183,7 +181,7 @@ class TestBatchBALD:
             variance=jnp.var(samples, axis=0) + aleatoric,
             aleatoric=aleatoric,
         )
-        batch = batch_bald(pd, batch_size=3, rngs=jax.random.key(2026), num_mc_samples=num_mc)
+        batch = batch_bald(pd, batch_size=3, key=jax.random.key(2026), num_mc_samples=num_mc)
         chosen_first_two = {int(batch.indices[0]), int(batch.indices[1])}
         assert 2 in chosen_first_two
         assert chosen_first_two in ({0, 2}, {1, 2})
@@ -203,7 +201,7 @@ class TestBatchBALD:
                 samples=samples,
                 aleatoric=aleatoric,
             )
-            batch = batch_bald(pd, batch_size=2, rngs=jax.random.key(3), num_mc_samples=128)
+            batch = batch_bald(pd, batch_size=2, key=jax.random.key(3), num_mc_samples=128)
             assert batch.indices.shape == (2,)
             assert int(batch.indices[0]) != int(batch.indices[1])
             assert bool(jnp.all(jnp.isfinite(batch.scores)))
@@ -214,22 +212,22 @@ class TestBatchBALD:
         """Invalid batch_size, num_mc_samples, or missing/non-2D samples raise ValueError."""
         pd = _redundant_predictive()
         with pytest.raises(ValueError, match="batch_size must be positive"):
-            batch_bald(pd, batch_size=0, rngs=jax.random.key(0))
+            batch_bald(pd, batch_size=0, key=jax.random.key(0))
         with pytest.raises(ValueError, match="exceeds num_candidates"):
-            batch_bald(pd, batch_size=5, rngs=jax.random.key(0))
+            batch_bald(pd, batch_size=5, key=jax.random.key(0))
         with pytest.raises(ValueError, match="num_mc_samples must be positive"):
-            batch_bald(pd, batch_size=2, rngs=jax.random.key(0), num_mc_samples=0)
+            batch_bald(pd, batch_size=2, key=jax.random.key(0), num_mc_samples=0)
         with pytest.raises(ValueError, match="samples"):
             batch_bald(
                 PredictiveDistribution(mean=jnp.zeros((3,))),
                 batch_size=1,
-                rngs=jax.random.key(0),
+                key=jax.random.key(0),
             )
         with pytest.raises(ValueError, match="scalar-output"):
             batch_bald(
                 PredictiveDistribution(mean=jnp.zeros((3, 2)), samples=jnp.zeros((4, 3, 2))),
                 batch_size=1,
-                rngs=jax.random.key(0),
+                key=jax.random.key(0),
             )
         hints = typing.get_type_hints(batch_bald)
         assert "predictive_dist" in hints
@@ -239,7 +237,6 @@ class TestBatchBALD:
 class TestBatchMCExpectedImprovement:
     def test_matches_mc_formula(self) -> None:
         """Matches the reparameterised Monte Carlo batch-EI estimator."""
-        rngs = nnx.Rngs(active_acquire=0)
         # candidate batch: shape (q, d) — here q=3, d=1 trivial domain.
         # The predictive over the joint batch is N(mean, cov).
         mean = jnp.array([0.5, 0.7, 0.9])
@@ -248,7 +245,7 @@ class TestBatchMCExpectedImprovement:
         eta = 1.0
         num_samples = 8192
         # Manual Monte-Carlo ground truth.
-        key = jax.random.PRNGKey(0)
+        key = jax.random.key(0)
         z = jax.random.normal(key, (num_samples, 3))
         samples = mean[None, :] + std[None, :] * z
         # per-batch best = min over batch dim.
@@ -260,7 +257,7 @@ class TestBatchMCExpectedImprovement:
             std=std,
             best_value=eta,
             num_samples=num_samples,
-            rngs=rngs,
+            key=key,
         )
         assert jnp.allclose(out, expected_ei, rtol=5e-2)
 
@@ -283,7 +280,6 @@ class TestQEHVI:
         the ``1e-2`` this assertion carried before, which admitted a 4% error in a
         quantity the indicator pins exactly.
         """
-        rngs = nnx.Rngs(active_acquire=0)
         pareto_front = jnp.array(
             [
                 [1.0, 3.0],
@@ -303,7 +299,7 @@ class TestQEHVI:
             pareto_front=pareto_front,
             reference_point=reference_point,
             num_samples=1024,
-            rngs=rngs,
+            key=jax.random.key(0),
         )
 
         exact = _hypervolume_increment(pareto_front, candidate_mean, reference_point)
@@ -327,7 +323,6 @@ class TestQEHVI:
         in a comment and is now taken from :func:`dominated_hypervolume`, whose own
         ``M = 3`` values are pinned against BoTorch's published 358.0.
         """
-        rngs = nnx.Rngs(active_acquire=0)
         pareto_front = jnp.array(
             [
                 [1.0, 1.0, 3.0],
@@ -346,7 +341,7 @@ class TestQEHVI:
             pareto_front=pareto_front,
             reference_point=reference_point,
             num_samples=512,
-            rngs=rngs,
+            key=jax.random.key(0),
         )
 
         exact = _hypervolume_increment(pareto_front, candidate_mean, reference_point)
@@ -370,8 +365,6 @@ class TestQEHVI:
         Both increments are exact: ``(4 - 1.9) ** 2 - 4 = 0.41`` and
         ``(4 - 0.5) ** 2 - 4 = 8.25``.
         """
-        rngs_a = nnx.Rngs(active_acquire=0)
-        rngs_b = nnx.Rngs(active_acquire=0)
         pareto_front = jnp.array([[2.0, 2.0]])
         reference_point = jnp.array([4.0, 4.0])
         standard_deviation = 1e-6
@@ -386,7 +379,7 @@ class TestQEHVI:
             pareto_front=pareto_front,
             reference_point=reference_point,
             num_samples=512,
-            rngs=rngs_a,
+            key=jax.random.key(0),
         )
         # Candidate near the ideal point dominates a much larger box.
         large = q_expected_hypervolume_improvement(
@@ -395,7 +388,7 @@ class TestQEHVI:
             pareto_front=pareto_front,
             reference_point=reference_point,
             num_samples=512,
-            rngs=rngs_b,
+            key=jax.random.key(0),
         )
         assert float(large) > float(small)
 
@@ -430,7 +423,7 @@ class TestQEHVI:
                 pareto_front=pareto_front,
                 reference_point=reference_point,
                 num_samples=64,
-                rngs=jax.random.PRNGKey(0),
+                key=jax.random.key(0),
             )
 
         jitted = jax.jit(acq)
@@ -997,7 +990,7 @@ class TestQEHVITransformsAgree:
             pareto_front=cls.FRONT,
             reference_point=cls.REFERENCE,
             num_samples=cls.NUM_SAMPLES,
-            rngs=jax.random.PRNGKey(0),
+            key=jax.random.key(0),
         )
 
     @classmethod

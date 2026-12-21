@@ -19,8 +19,7 @@ from calibrax.core.models import Metric
 from calibrax.metrics import calculate_all as calculate_all_metrics
 from calibrax.profiling import TimingCollector
 from calibrax.statistics import bootstrap_interval, summarize
-from flax import nnx
-from substrax.rng import key_from
+from substrax.rng import require_key
 
 from opifex.benchmarking._shared import resolve_benchmark_output_dir
 
@@ -273,15 +272,14 @@ class BenchmarkEvaluator:
 
         return results
 
-    def generate_summary_report(self, *, key: jax.Array | nnx.Rngs) -> dict[str, Any]:
+    def generate_summary_report(self, *, key: jax.Array) -> dict[str, Any]:
         """Generate complete summary report of all evaluations.
 
         Each model's average MSE carries a percentile bootstrap interval of the mean. The
         intervals depend only on ``key``: model ``i`` resamples with ``fold_in(key, i)``.
 
         Args:
-            key: The key the bootstrap intervals are drawn from, or an ``nnx.Rngs`` whose
-                ``sample`` or ``default`` stream supplies it.
+            key: Single JAX PRNG key from which the bootstrap intervals are drawn.
 
         Returns:
             Dictionary with summary statistics and analysis.
@@ -317,7 +315,7 @@ class BenchmarkEvaluator:
             "dataset_difficulty_rankings": {},
         }
 
-        base_key = key_from(key, streams=("sample", "default"), context="summary report bootstrap")
+        base_key = require_key(key, name="key")
         for index, (model_name, mse_values) in enumerate(model_performance.items()):
             interval = bootstrap_interval(
                 jnp.mean, jnp.asarray(mse_values), key=jax.random.fold_in(base_key, index)

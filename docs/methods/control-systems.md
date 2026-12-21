@@ -4,24 +4,21 @@
 
 The `opifex.optimization.control` module provides differentiable predictive control components for scientific machine learning. It is organized into two layers:
 
-- **Model Predictive Control (MPC)** — a differentiable, JAX/NNX-based receding-horizon controller with neural or user-supplied dynamics, constraint projection, real-time optimization, and a safety-critical variant with control barrier functions, emergency control, and backup policies.
+- **Model Predictive Control (MPC) & Projections** — PyTree-state differentiable MPC (`solve_pytree_mpc`, `PyTreeMPCConfig`, `PyTreeMPCResult`, `rollout_pytree_dynamics`) with implicit/unrolled differentiation plus exact active-face differentiable box-and-slew polytope projections (`project_box_and_slew`, `tighten_slew_reachability_tube`, `is_box_and_slew_feasible`).
 - **System identification** — neural networks that learn system dynamics from input/output data, with optional physics constraints, online adaptation, and joint control-policy learning.
 
-All components are built on `flax.nnx`, so they compose with `jax.jit`, `jax.grad`/`nnx.grad`, and `jax.vmap`.
+All components are built on JAX and `flax.nnx`, so they compose with `jax.jit`, `jax.grad`/`nnx.grad`, and `jax.vmap`.
 
 ```python
 from opifex.optimization.control import (
-    # MPC
-    MPCConfig,
-    MPCObjective,
-    MPCResult,
-    DifferentiableMPC,
-    RecedingHorizonController,
-    SafetyCriticalMPC,
-    ControlBarrier,
-    ConstraintProjector,
-    PredictiveModel,
-    RealTimeOptimizer,
+    # PyTree MPC & differentiable box/slew projections
+    PyTreeMPCConfig,
+    PyTreeMPCResult,
+    rollout_pytree_dynamics,
+    solve_pytree_mpc,
+    project_box_and_slew,
+    tighten_slew_reachability_tube,
+    is_box_and_slew_feasible,
     # System identification
     SystemIdentifier,
     PhysicsConstrainedSystemID,
@@ -59,229 +56,49 @@ Only the first control action of the optimized sequence is applied; the problem 
 
 ## Model Predictive Control
 
-### Configuration: `MPCConfig`
+### PyTree-State Differentiable MPC: `solve_pytree_mpc`
 
-`MPCConfig` is a frozen dataclass that captures the horizon, dimensions, objective weights, and optimizer settings. The `objective_weights` dictionary uses the keys `"state"`, `"control"`, and (optionally) `"terminal"`.
-
-```python
-from opifex.optimization.control import MPCConfig
-
-config = MPCConfig(
-    horizon=15,
-    control_dim=1,
-    state_dim=2,
-    objective_weights={"state": 1.0, "control": 0.1, "terminal": 10.0},
-)
-```
-
-Available fields (with defaults): `horizon=10`, `control_dim=2`, `state_dim=4`, `prediction_steps=None` (defaults to `horizon`), `objective_weights=None` (defaults to `{"state": 1.0, "control": 0.1, "terminal": 10.0}`), `max_iterations=50`, `tolerance=1e-4`, `time_limit=0.01`, `learning_rate=0.01`.
-
-### `DifferentiableMPC`
-
-`DifferentiableMPC` solves the receding-horizon problem. `compute_control` is `@nnx.jit`-compiled and returns an `MPCResult` whose first control action is applied to the plant. You can supply your own dynamics with `set_dynamics(fn)` (`fn(state, control) -> state_derivative`, integrated with a simple Euler step) or let it build a default neural `PredictiveModel`.
+`solve_pytree_mpc` solves finite-horizon optimal control problems over arbitrary PyTree state and control trajectories—delegating unconstrained smooth problems to `BFGSSolver` and box- or proximal-constrained problems to `ProximalGradient` (`PyTreeMPCConfig`)—and supports both implicit (`use_implicit_adjoint=True`, default) and unrolled differentiation.
 
 ```python
 import jax.numpy as jnp
-from flax import nnx
 
-from opifex.optimization.control import MPCConfig, DifferentiableMPC
-
-config = MPCConfig(
-    horizon=15,
-    control_dim=1,
-    state_dim=2,
-    objective_weights={"state": 1.0, "control": 0.1},
+from opifex.optimization.control import (
+    PyTreeMPCConfig,
+    project_box_and_slew,
+    solve_pytree_mpc,
 )
-mpc = DifferentiableMPC(config=config, rngs=nnx.Rngs(0))
 
-# Damped oscillator: x_dot = A x + B u
-A = jnp.array([[0.0, 1.0], [-1.0, -0.5]])
-B = jnp.array([[0.0], [1.0]])
-mpc.set_dynamics(lambda x, u: A @ x + B @ u)
+A = jnp.array([[1.0, 0.1], [-0.1, 0.95]])
+B = jnp.array([[0.0], [0.1]])
 
-state = jnp.array([1.0, 0.0])
-reference = jnp.zeros((15, 2))           # horizon x state_dim
-result = mpc.compute_control(state, reference)
-
-print(result.control_action.shape)       # (1,) — first action only
-print(result.predicted_trajectory.shape) # (15, 2)
-print(float(result.objective_value), bool(result.converged))
+result = solve_pytree_mpc(
+    initial_state=jnp.array([1.0, 0.0]),
+    initial_controls=jnp.zeros((15, 1)),
+    dynamics_step=lambda x, u: A @ x + B @ u,
+    cost_fn=lambda states, controls: (
+        jnp.sum(states[:-1] ** 2) + 0.1 * jnp.sum(controls**2) + 10.0 * jnp.sum(states[-1] ** 2)
+    ),
+    config=PyTreeMPCConfig(horizon=15, max_iterations=50),
+)
 ```
 
-`MPCResult` is a `NamedTuple` with fields `control_action`, `predicted_trajectory`, `objective_value`, `converged`, `iterations`, `emergency_activated`, `backup_used`, and `timeout_occurred`. It carries no wall-clock field: `compute_control` is `nnx.jit`-compiled, so a clock read inside it is evaluated once at trace time and every later call would report the cost of tracing. Time a controller step from the caller with `calibrax.profiling.time_calls`, which synchronises before reading the clock.
+`result` is a `PyTreeMPCResult` PyTree carrying `control_action`, `control_sequence`, `predicted_trajectory`, `objective_value`, `converged`, and `iterations`.
 
-Because `compute_control` is differentiable, you can take gradients of the objective with respect to the state or the controller parameters:
+### Differentiable Box and Slew-Rate Projections: `project_box_and_slew`
+
+`project_box_and_slew` computes the exact Euclidean projection of an action sequence of shape `(H, ...)` onto coupled amplitude box bounds and per-step slew-rate limits with exact active-face `@jax.custom_jvp` sensitivities:
 
 ```python
-from flax import nnx
-
-def loss_fn(mpc, state, reference):
-    return mpc.compute_control(state, reference).objective_value
-
-grad_fn = nnx.grad(loss_fn, argnums=1)   # gradient w.r.t. the state
-gradients = grad_fn(mpc, state, reference)
-```
-
-A batch of independent MPC problems can be solved at once with `compute_control_batch`, which returns a `BatchMPCResult` (`control_actions`, `predicted_trajectories`, `objective_values`).
-
-### Objective: `MPCObjective`
-
-`MPCObjective` wraps the weighted quadratic cost. It is callable as `objective(states, controls, reference)`:
-
-```python
-import jax.numpy as jnp
-from opifex.optimization.control import MPCObjective
-
-objective = MPCObjective({"state": 1.0, "control": 0.1, "terminal": 10.0})
-cost = objective(
-    states=jnp.ones((10, 4)),
-    controls=jnp.ones((10, 2)),
-    reference=jnp.zeros((10, 4)),
+projected = project_box_and_slew(
+    result.control_sequence,
+    bounds=(-1.0, 1.0),
+    slew_bound=0.25,
+    prev_action=jnp.zeros((1,)),
 )
 ```
 
-The objective is `state_cost + control_cost + terminal_cost`, where the terminal term is applied only to the last state when a `"terminal"` weight is present.
-
-### Neural dynamics: `PredictiveModel`
-
-When no custom dynamics are supplied, `DifferentiableMPC` constructs a `PredictiveModel`: an NNX network that predicts the next state via a residual connection (`x + Δx`). You can also build and pass one explicitly.
-
-```python
-import jax.numpy as jnp
-from flax import nnx
-from opifex.optimization.control import MPCConfig, DifferentiableMPC, PredictiveModel
-
-model = PredictiveModel(
-    state_dim=4,
-    control_dim=2,
-    hidden_dims=[64, 32],
-    prediction_horizon=10,
-    rngs=nnx.Rngs(0),
-)
-
-# Single-step and multi-step rollouts
-next_state = model.predict_step(jnp.zeros(4), jnp.zeros(2))      # (4,)
-trajectory = model.predict_trajectory(jnp.zeros(4), jnp.ones((10, 2)))  # (11, 4)
-
-mpc = DifferentiableMPC(
-    config=MPCConfig(horizon=10, control_dim=2, state_dim=4),
-    dynamics_model=model,
-    rngs=nnx.Rngs(0),
-)
-```
-
-`PredictiveModel` also supports physics-informed conservation terms via `physics_informed=True` and `conservation_laws=["energy", "momentum"]`.
-
-### Constraint projection: `ConstraintProjector`
-
-`ConstraintProjector` enforces box bounds on states and controls (and optional learned safety projections). It is an NNX module that can be passed to `DifferentiableMPC` to clip control sequences during optimization.
-
-```python
-import jax.numpy as jnp
-from flax import nnx
-from opifex.optimization.control import ConstraintProjector
-
-projector = ConstraintProjector(
-    state_dim=4,
-    control_dim=2,
-    state_bounds={"lower": [-2, -1, -jnp.pi, -5], "upper": [2, 1, jnp.pi, 5]},
-    control_bounds={"lower": [-1, -1], "upper": [1, 1]},
-    rngs=nnx.Rngs(0),
-)
-
-clipped = projector.project_control(jnp.array([2.0, -2.0]))   # -> [1., -1.]
-projected_state = projector.project_state(jnp.array([3.0, 2.0, 0.0, 0.0]))
-```
-
-Custom nonlinear constraints can be added with `add_custom_constraint(fn)`, where `fn(state)` returns a scalar that should be `<= 0` when feasible. The projector applies a gradient step toward feasibility for any violated custom constraint.
-
-### Real-time optimization: `RealTimeOptimizer`
-
-`RealTimeOptimizer` is the gradient-descent solver `DifferentiableMPC` uses internally. The JIT-compatible `optimize` runs a fixed number of iterations; `optimize_with_time_limit` adds wall-clock enforcement (and is therefore not JIT-compatible).
-
-```python
-import jax.numpy as jnp
-from opifex.optimization.control import RealTimeOptimizer
-
-optimizer = RealTimeOptimizer(max_iterations=50, tolerance=1e-4, learning_rate=0.1)
-result = optimizer.optimize(lambda x: jnp.sum((x - 1.0) ** 2), None, jnp.zeros(2))
-
-print(result.solution, bool(result.converged))   # -> ~[1., 1.] True
-```
-
-`optimize` returns an `OptimizationResult` (`solution`, `converged`, `iterations`, `timeout_occurred`). It accepts a `warm_start_solution` argument to seed from a previous solve.
-
-## Receding Horizon Control
-
-`RecedingHorizonController` wraps an MPC controller and drives it through a closed-loop simulation. It pads short reference windows automatically and exposes `compute_control` and `simulate_tracking`.
-
-```python
-import jax.numpy as jnp
-from flax import nnx
-
-from opifex.optimization.control import RecedingHorizonController
-
-controller = RecedingHorizonController(
-    mpc_horizon=10,
-    control_horizon=5,
-    state_dim=4,
-    control_dim=2,
-    sampling_time=0.1,
-    rngs=nnx.Rngs(0),
-)
-
-# One control step
-result = controller.compute_control(
-    jnp.array([1.0, 0.0, 0.0, 0.0]),
-    jnp.zeros((10, 4)),
-)
-print(result.control_action.shape)   # (2,)
-
-# Track a reference trajectory end-to-end
-t = jnp.linspace(0, 2 * jnp.pi, 50)
-reference = jnp.column_stack([jnp.sin(t), jnp.cos(t), jnp.zeros_like(t), jnp.zeros_like(t)])
-final_state = controller.simulate_tracking(reference[0], reference)
-```
-
-Passing `safety_critical=True` makes the controller use a `SafetyCriticalMPC` internally.
-
-## Safety and Constraints
-
-### `SafetyCriticalMPC` and `ControlBarrier`
-
-`SafetyCriticalMPC` extends `DifferentiableMPC` with three safety layers: control barrier functions, an emergency controller (engaged when the state leaves a safe region), and a backup policy (engaged when the MPC problem is judged infeasible). Use `compute_safe_control` instead of `compute_control` to activate these checks.
-
-```python
-import jax.numpy as jnp
-from flax import nnx
-
-from opifex.optimization.control import SafetyCriticalMPC, ControlBarrier
-
-safe_mpc = SafetyCriticalMPC(
-    horizon=8,
-    control_dim=2,
-    state_dim=4,
-    safety_barriers=True,
-    emergency_control=True,
-    backup_policy=True,
-    rngs=nnx.Rngs(0),
-)
-
-# A control barrier function returns a value that is >= 0 in the safe set.
-barrier = ControlBarrier(constraint=lambda state: 1.0 - jnp.sum(state**2))
-safe_mpc.add_barrier(barrier)
-
-# A dangerous state triggers the emergency controller.
-dangerous_state = jnp.array([1.5, 1.5, 0.0, 0.0])
-result = safe_mpc.compute_safe_control(dangerous_state, jnp.zeros((8, 4)))
-print(bool(result.emergency_activated))   # True
-
-# Barriers can also be queried directly.
-is_safe = barrier.is_safe_control(jnp.array([0.5, 0.5, 0.0, 0.0]), jnp.array([0.1, 0.1]))
-print(bool(is_safe))                       # True
-```
-
-The returned `MPCResult` exposes `emergency_activated` and `backup_used` flags so the caller can tell which path produced the action.
+Use `tighten_slew_reachability_tube` and `is_box_and_slew_feasible` to check feasibility and tighten reachability bounds across the horizon.
 
 ## System Identification
 
@@ -445,15 +262,9 @@ print(losses.keys())  # system_id_loss, control_loss, total_loss
 
 ### MPC Design
 
-- **Horizon selection**: balance tracking performance against per-step compute (`compute_control` is `@nnx.jit`-compiled).
-- **Objective weights**: tune the `"state"`, `"control"`, and `"terminal"` weights in `MPCConfig.objective_weights` to trade off tracking vs. control effort.
-- **Warm starting**: `DifferentiableMPC` caches the previous control sequence; `RealTimeOptimizer.optimize` accepts an explicit `warm_start_solution`.
-
-### Safety-Critical Applications
-
-- **Barriers**: register `ControlBarrier`s and call `compute_safe_control` so emergency/backup paths can engage.
-- **Graceful degradation**: inspect `result.emergency_activated` and `result.backup_used` to log and react to fallback activations.
-- **Constraints**: clip controls and states with `ConstraintProjector`, including custom nonlinear constraints.
+- **Horizon selection**: balance tracking performance against per-step compute (`solve_pytree_mpc` is `jax.jit`-compatible).
+- **Adjoint selection**: keep `PyTreeMPCConfig(use_implicit_adjoint=True)` when the inner `BFGSSolver` / `ProximalGradient` solve converges to stationarity, or set `use_implicit_adjoint=False` for fixed-budget unrolled sensitivities.
+- **Action constraints**: enforce coupled amplitude box bounds and slew-rate limits with `project_box_and_slew` and validate horizon feasibility with `is_box_and_slew_feasible`.
 
 ## See Also
 

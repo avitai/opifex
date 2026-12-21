@@ -47,14 +47,12 @@ def _zero_callable(x: jax.Array) -> jax.Array:
 class TestPINNResidualAcquisition:
     def test_high_residual_outranks_low_residual(self) -> None:
         candidates = jnp.linspace(0.0, 1.0, 11).reshape(-1, 1)
-        rngs = nnx.Rngs(active_acquire=0)
 
         result = pinn_residual_acquisition(
             model=_zero_callable,
             candidates=candidates,
             residual_fn=_residual_fn,
             batch_size=3,
-            rngs=rngs,
         )
 
         # Peak |sin(pi x)| occurs near x = 0.5 — i.e. index 5 of 11 evenly
@@ -66,13 +64,11 @@ class TestPINNResidualAcquisition:
 
     def test_exposes_residual_and_uncertainty_metadata(self) -> None:
         candidates = jnp.linspace(0.0, 1.0, 8).reshape(-1, 1)
-        rngs = nnx.Rngs(active_acquire=0)
         result = pinn_residual_acquisition(
             model=_zero_callable,
             candidates=candidates,
             residual_fn=_residual_fn,
             batch_size=2,
-            rngs=rngs,
         )
         metadata = result.metadata_dict()
         assert "residual_norm" in metadata
@@ -87,24 +83,20 @@ class TestPINNResidualAcquisition:
 
     def test_accepts_nnx_module(self) -> None:
         candidates = jnp.linspace(0.0, 1.0, 6).reshape(-1, 1)
-        rngs = nnx.Rngs(active_acquire=0)
         result = pinn_residual_acquisition(
             model=_ZeroModule(),
             candidates=candidates,
             residual_fn=_residual_fn,
             batch_size=2,
-            rngs=rngs,
         )
         assert result.indices.shape == (2,)
 
     def test_batch_size_must_be_positive(self) -> None:
         candidates = jnp.zeros((5, 1))
-        rngs = nnx.Rngs(active_acquire=0)
         with pytest.raises(ValueError, match="batch_size"):
             pinn_residual_acquisition(
                 model=_zero_callable,
                 candidates=candidates,
                 residual_fn=_residual_fn,
                 batch_size=0,
-                rngs=rngs,
             )

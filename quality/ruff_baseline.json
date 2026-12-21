@@ -236,11 +236,6 @@
     "src/opifex/neural/pinns/vpinn.py": {
       "D417": 1
     },
-    "src/opifex/optimization/control/mpc.py": {
-      "ANN001": 16,
-      "ANN003": 1,
-      "ANN202": 10
-    },
     "src/opifex/optimization/control/system_id.py": {
       "ANN001": 5,
       "ANN202": 3

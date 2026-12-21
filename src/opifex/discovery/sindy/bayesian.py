@@ -70,7 +70,7 @@ from flax import (
 )
 from jax.scipy.special import gammaln
 from jax.scipy.stats import norm as _norm
-from substrax.rng import key_from
+from substrax.rng import stream_key
 
 from opifex.discovery.sindy.library import CandidateLibrary  # noqa: TC001
 from opifex.uncertainty.types import PredictionInterval
@@ -79,9 +79,8 @@ from opifex.uncertainty.types import PredictionInterval
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-# RNG streams consulted (in order) when a caller passes ``nnx.Rngs``; mirrors
-# the platform-wide convention used by the inference backends.
-_POSTERIOR_STREAMS: tuple[str, ...] = ("sindy", "sample", "default")
+# RNG stream consulted on caller-owned ``nnx.Rngs`` (falls back to ``default``).
+_POSTERIOR_STREAM: str = "sindy"
 
 # Inclusion-probability threshold definition (see ``term_inclusion_probabilities``).
 # The horseshoe is a continuous shrinkage prior: posterior draws of ``beta`` are
@@ -253,9 +252,9 @@ class BayesianSINDy:
         Args:
             x: State data of shape ``(n_samples, n_features)``.
             x_dot: Target derivatives of shape ``(n_samples, n_targets)``.
-            rngs: Explicit RNG owner; a key is derived from the first present
-                of the ``sindy`` / ``sample`` / ``default`` streams (caller
-                owns the seed, so identical seeds reproduce identical draws).
+            rngs: Explicit RNG owner; a key is drawn from its ``sindy``
+                stream (falling back to ``default``; caller owns the seed,
+                so identical seeds reproduce identical draws).
 
         Returns:
             The fitted :class:`PosteriorOverTerms`.
@@ -263,7 +262,7 @@ class BayesianSINDy:
         log_density, init_position = self.build_log_density(x, x_dot)
         feature_names = tuple(self.library.get_feature_names())
 
-        key = key_from(rngs, streams=_POSTERIOR_STREAMS, context="BayesianSINDy.fit")
+        key = stream_key(rngs, _POSTERIOR_STREAM)
         warmup_key, sample_key = jax.random.split(key)
 
         warmup = blackjax.window_adaptation(blackjax.nuts, log_density)

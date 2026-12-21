@@ -365,12 +365,14 @@ class TestBenchmarkEvaluator:
 
         first = evaluator.generate_summary_report(key=jax.random.key(1))
         again = evaluator.generate_summary_report(key=jax.random.key(1))
-        from_rngs = evaluator.generate_summary_report(key=nnx.Rngs(sample=1))
+        from_stream = evaluator.generate_summary_report(key=nnx.Rngs(sample=1).sample())
 
         interval = first["model_rankings"]["fno"]["confidence_interval"]
         assert again["model_rankings"]["fno"]["confidence_interval"] == interval
         assert all(isinstance(bound, float) for bound in interval)
-        assert from_rngs["model_rankings"]["fno"]["num_evaluations"] == 6
+        assert from_stream["model_rankings"]["fno"]["num_evaluations"] == 6
+        with pytest.raises(TypeError, match="key must be one JAX key"):
+            evaluator.generate_summary_report(key=nnx.Rngs(sample=1))  # type: ignore[arg-type]
 
     def test_summary_report_without_results_reports_the_absence(self, tmp_path: Path) -> None:
         evaluator = BenchmarkEvaluator(output_dir=tmp_path)

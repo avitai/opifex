@@ -35,17 +35,17 @@ import jax
 import jax.numpy as jnp
 import optax
 from flax import nnx, struct
-from substrax.rng import key_from
+from substrax.rng import stream_key
 
 from opifex.uncertainty.sbi._base import (
     _DEFAULT_BACKEND_NAME,
     _mcmc_posterior_predictive,
     _resolve_sbi_backend,
-    _SAMPLE_STREAMS,
+    _SAMPLE_STREAM,
     _SBIFittedState,
     _simulate_training_data,
     _train_loop,
-    _TRAIN_STREAMS,
+    _TRAIN_STREAM,
 )
 from opifex.uncertainty.sbi.simulators import Simulator  # noqa: TC001 — eager per opifex convention
 from opifex.uncertainty.types import (
@@ -135,7 +135,7 @@ class NeuralRatioEstimator:
             backend=self.backend,
             rngs=rngs,
         )
-        train_key = key_from(rngs, streams=_TRAIN_STREAMS, context="NeuralRatioEstimator.fit")
+        train_key = stream_key(rngs, _TRAIN_STREAM)
         perm_key, init_key = jax.random.split(train_key)
         # Marginal pairs: shuffle theta against x to break the joint coupling.
         perm = jax.random.permutation(perm_key, num_simulations)
@@ -190,9 +190,7 @@ class NeuralRatioEstimator:
             log_ratio = jnp.squeeze(classifier(theta_batch, x_batch), axis=0)
             return log_ratio + log_prior(theta)
 
-        sample_key = key_from(
-            rngs, streams=_SAMPLE_STREAMS, context="NeuralRatioEstimator.predict_distribution"
-        )
+        sample_key = stream_key(rngs, _SAMPLE_STREAM)
         return _mcmc_posterior_predictive(
             log_posterior=log_posterior,
             theta_dim=self.theta_dim,

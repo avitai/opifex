@@ -20,10 +20,11 @@ downstream code consumes a single typed boolean-set value object.
 from __future__ import annotations
 
 import dataclasses as dc
+from functools import partial
 
 import jax
 import jax.numpy as jnp
-from flax import struct
+from flax import nnx, struct
 
 from opifex.uncertainty.conformal.scores import conformal_quantile
 from opifex.uncertainty.types import (
@@ -149,6 +150,8 @@ class LACConformalState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(jax.tree_util.register_dataclass, data_fields=("_state",), meta_fields=("alpha",))
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class LACConformalClassifier:
     """Split-conformal classifier using the LAC score.
@@ -188,7 +191,7 @@ class LACConformalClassifier:
         return PredictionSet(
             values=values,
             scores=per_class_scores,
-            threshold=float(state.threshold),
+            threshold=state.threshold,
             method="lac",
             metadata=state.metadata,
         )

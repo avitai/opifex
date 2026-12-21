@@ -26,10 +26,9 @@ Implements:
 import jax
 import jax.numpy as jnp
 import optax
-from flax import nnx
 from jax.scipy.special import erfc
 from jax.typing import DTypeLike
-from substrax.rng import key_from
+from substrax.rng import require_key
 
 from opifex.uncertainty.active.acquisition import (
     AcquiredBatch,
@@ -101,7 +100,7 @@ def batch_bald(
     predictive_dist: PredictiveDistribution,
     *,
     batch_size: int,
-    rngs: nnx.Rngs | jax.Array,
+    key: jax.Array,
     num_mc_samples: int = 1024,
 ) -> AcquiredBatch:
     r"""Greedy BatchBALD acquisition via traced incremental log-probability caching.
@@ -127,7 +126,7 @@ def batch_bald(
             ``(num_members, num_candidates)`` and optional ``aleatoric``
             variance of shape ``(num_candidates,)``.
         batch_size: Number of candidates to acquire.
-        rngs: Caller-owned ``nnx.Rngs`` or JAX PRNG key.
+        key: Single JAX PRNG key for the Monte-Carlo draws.
         num_mc_samples: Monte-Carlo sample count ``M`` for the joint
             Gaussian-mixture entropy estimator.
 
@@ -140,12 +139,8 @@ def batch_bald(
     samples = _validate_batch_bald_inputs(
         predictive_dist, batch_size=batch_size, num_mc_samples=num_mc_samples
     )
-    key = key_from(
-        rngs,
-        streams=("active_bald", "active_acquire", "default"),
-        context="batch_bald",
-    )
-    key_marginal, key_members, key_eps = jax.random.split(key, 3)
+    key = require_key(key, name="key")
+    key_members, key_eps = jax.random.split(key, 2)
 
     num_members, num_candidates = samples.shape
     dtype = jnp.promote_types(samples.dtype, jnp.float32)
@@ -157,7 +152,7 @@ def batch_bald(
         else jnp.full((num_candidates,), floor, dtype=dtype)
     )
 
-    marginal = bald(predictive_dist, rngs=key_marginal)
+    marginal = bald(predictive_dist)
     h_cond = 0.5 * jnp.log(2.0 * jnp.pi * jnp.e * aleatoric)
     log_k = jnp.log(jnp.asarray(num_members, dtype=dtype))
 
@@ -217,7 +212,7 @@ def batch_mc_expected_improvement(
     std: jax.Array,
     best_value: float,
     num_samples: int,
-    rngs: nnx.Rngs | jax.Array,
+    key: jax.Array,
 ) -> jax.Array:
     r"""Reparameterised Monte-Carlo batch Expected Improvement.
 
@@ -238,11 +233,7 @@ def batch_mc_expected_improvement(
     """
     if num_samples <= 0:
         raise ValueError(f"num_samples must be positive; got {num_samples!r}")
-    key = key_from(
-        rngs,
-        streams=("active_acquire", "default"),
-        context="batch_mc_expected_improvement",
-    )
+    key = require_key(key, name="key")
     eps = jax.random.normal(key, (num_samples, mean.shape[0]))
     samples = mean[None, :] + std[None, :] * eps  # (S, B)
     min_per_sample = jnp.min(samples, axis=-1)
@@ -513,7 +504,7 @@ def q_expected_hypervolume_improvement(
     pareto_front: jax.Array,
     reference_point: jax.Array,
     num_samples: int,
-    rngs: nnx.Rngs | jax.Array,
+    key: jax.Array,
 ) -> jax.Array:
     r"""Monte-Carlo q-EHVI multi-objective acquisition (general ``M``).
 
@@ -556,8 +547,7 @@ def q_expected_hypervolume_improvement(
         pareto_front: Shape ``(P, M)`` current non-dominated set.
         reference_point: Shape ``(M,)`` reference point.
         num_samples: Monte-Carlo sample count.
-        rngs: Caller-owned ``nnx.Rngs`` bundle or a raw ``jax.Array``
-            PRNG key used for the reparameterisation draws.
+        key: Single JAX PRNG key used for the reparameterisation draws.
 
     Returns:
         Scalar Monte-Carlo estimate of the q-EHVI (non-negative).
@@ -569,11 +559,7 @@ def q_expected_hypervolume_improvement(
     if candidate_mean.ndim != 2:
         raise ValueError(f"q-EHVI expects candidate_mean shape (q, M); got {candidate_mean.shape}")
 
-    key = key_from(
-        rngs,
-        streams=("active_acquire", "default"),
-        context="q_expected_hypervolume_improvement",
-    )
+    key = require_key(key, name="key")
     q, m = candidate_mean.shape
     eps = jax.random.normal(key, (num_samples, q, m))
     samples = candidate_mean[None, ...] + candidate_std[None, ...] * eps  # (S, q, M)

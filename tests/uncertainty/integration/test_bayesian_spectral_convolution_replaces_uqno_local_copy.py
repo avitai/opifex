@@ -89,14 +89,11 @@ def test_bayesian_spectral_convolution_samples_without_caller_owned_rngs() -> No
     assert not jnp.array_equal(out_a, out_b)
 
 
-def test_bayesian_spectral_convolution_sampling_with_explicit_key_is_deterministic_given_key() -> (
-    None
-):
+def test_bayesian_spectral_convolution_sampling_with_seeded_rngs_is_deterministic() -> None:
     layer = BayesianSpectralConvolution(
         in_channels=2, out_channels=3, modes=(4, 4), rngs=nnx.Rngs(0)
     )
     x = jnp.ones((1, 2, 8, 8))
-    key = jax.random.PRNGKey(7)
-    a = layer(x, rngs=key)
-    b = layer(x, rngs=key)
+    a = layer(x, rngs=nnx.Rngs(sample=7))
+    b = layer(x, rngs=nnx.Rngs(sample=7))
     assert jnp.array_equal(a, b)

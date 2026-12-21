@@ -45,8 +45,9 @@ from opifex.uncertainty.types import (
 
 
 _DEFAULT_BACKEND_NAME: str = "RealNVP"
-_TRAIN_STREAMS: tuple[str, ...] = ("sbi_train", "params", "default")
-_SAMPLE_STREAMS: tuple[str, ...] = ("sbi_sample", "sample", "default")
+_SIMULATE_STREAM: str = "sbi_simulate"
+_TRAIN_STREAM: str = "sbi_train"
+_SAMPLE_STREAM: str = "sbi_sample"
 _SBI_BACKEND_FAMILIES: tuple[str, ...] = ("flow", "sampler")
 
 # Model type for the generic training loop: each estimator passes its own
@@ -286,8 +287,9 @@ def _mcmc_posterior_predictive(
 
 __all__ = [
     "_DEFAULT_BACKEND_NAME",
-    "_SAMPLE_STREAMS",
-    "_TRAIN_STREAMS",
+    "_SAMPLE_STREAM",
+    "_SIMULATE_STREAM",
+    "_TRAIN_STREAM",
     "_SBIFittedState",
     "_build_conditional_flow",
     "_mcmc_posterior_predictive",

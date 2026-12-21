@@ -50,14 +50,13 @@ from opifex.uncertainty.types import PredictiveDistribution
 
 def test_rff_feature_inner_product_approximates_rbf_kernel() -> None:
     """``φ(x)^T φ(x') → k(x, x')`` as ``num_features → ∞``."""
-    rngs = nnx.Rngs(0)
-    x = jax.random.normal(jax.random.PRNGKey(0), (5, 2))
+    x = jax.random.normal(jax.random.key(0), (5, 2))
     phi = rbf_random_fourier_features(
         x=x,
         lengthscale=0.8,
         output_scale=1.0,
         num_features=4096,
-        rngs=rngs,
+        key=jax.random.key(0),
     )
     approx = phi @ phi.T
     exact = rbf_kernel(x, x, lengthscale=0.8, output_scale=1.0)
@@ -68,13 +67,12 @@ def test_rff_feature_inner_product_approximates_rbf_kernel() -> None:
 
 def test_rff_feature_shape_is_n_by_num_features() -> None:
     """Feature matrix has shape ``(n, num_features)``."""
-    rngs = nnx.Rngs(1)
     phi = rbf_random_fourier_features(
         x=jnp.zeros((6, 3)),
         lengthscale=1.0,
         output_scale=1.0,
         num_features=128,
-        rngs=rngs,
+        key=jax.random.key(1),
     )
     assert phi.shape == (6, 128)
 
@@ -90,7 +88,7 @@ def test_rff_gp_fit_predict_returns_predictive_distribution() -> None:
         output_scale=1.0,
         noise_std=0.05,
         num_features=256,
-        rngs=nnx.Rngs(2),
+        key=jax.random.key(2),
     )
     predictive = predict_rff_gp(state=state, x_test=x_train)
     assert isinstance(predictive, PredictiveDistribution)
@@ -125,7 +123,7 @@ def test_rff_gp_predictive_converges_to_exact_gp_as_num_features_grows() -> None
             output_scale=1.0,
             noise_std=0.05,
             num_features=num_features,
-            rngs=nnx.Rngs(3),
+            key=jax.random.key(3),
         )
         rff_mean = predict_rff_gp(state=state, x_test=x_test).mean
         return float(jnp.max(jnp.abs(rff_mean - exact_mean)))
@@ -150,7 +148,7 @@ def test_rff_gp_pipeline_is_jit_compatible() -> None:
             output_scale=1.0,
             noise_std=0.05,
             num_features=64,
-            rngs=key,
+            key=key,
         )
         pd = predict_rff_gp(state=state, x_test=x_q)
         assert pd.variance is not None
@@ -169,7 +167,7 @@ def test_rff_rejects_nonpositive_num_features() -> None:
             lengthscale=1.0,
             output_scale=1.0,
             num_features=0,
-            rngs=nnx.Rngs(5),
+            key=jax.random.key(5),
         )
 
 
@@ -181,7 +179,19 @@ def test_rff_rejects_odd_num_features() -> None:
             lengthscale=1.0,
             output_scale=1.0,
             num_features=7,
-            rngs=nnx.Rngs(6),
+            key=jax.random.key(6),
+        )
+
+
+def test_rff_rejects_nnx_rngs_where_single_key_is_required() -> None:
+    """Pure RFF entry points require one JAX key and refuse ``nnx.Rngs``."""
+    with pytest.raises(TypeError, match="key must be one JAX key"):
+        rbf_random_fourier_features(
+            x=jnp.zeros((3, 1)),
+            lengthscale=1.0,
+            output_scale=1.0,
+            num_features=8,
+            key=nnx.Rngs(0),  # type: ignore[arg-type]
         )
 
 
@@ -194,7 +204,7 @@ def test_rff_predictive_metadata_advertises_rff() -> None:
         output_scale=1.0,
         noise_std=0.1,
         num_features=32,
-        rngs=nnx.Rngs(7),
+        key=jax.random.key(7),
     )
     predictive = predict_rff_gp(state=state, x_test=jnp.zeros((2, 1)))
     metadata = dict(predictive.metadata)

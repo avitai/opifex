@@ -15,7 +15,6 @@ import itertools
 import jax
 import jax.numpy as jnp
 import pytest
-from flax import nnx
 
 from opifex.uncertainty.active.acquisition import (
     upper_confidence_bound,
@@ -45,20 +44,19 @@ def _linear_gaussian_model(design: jax.Array, theta_samples: jax.Array) -> jax.A
 class TestExpectedInformationGain:
     def test_linear_gaussian_scalar_design_matches_closed_form(self) -> None:
         """Closed-form EIG for ``y = theta + eps``, ``theta ~ N(0, sigma_p^2)``."""
-        rng = jax.random.PRNGKey(0)
+        prior_key, eig_key = jax.random.split(jax.random.key(0))
         sigma_prior = 2.0
         sigma_noise = 0.5
         num_prior = 8000
-        prior_samples = sigma_prior * jax.random.normal(rng, (num_prior, 1))
+        prior_samples = sigma_prior * jax.random.normal(prior_key, (num_prior, 1))
         design = jnp.array([1.0])
 
-        rngs = nnx.Rngs(active_eig=0)
         eig = expected_information_gain(
             model=_linear_gaussian_model,
             design=design,
             prior_samples=prior_samples,
             noise_std=sigma_noise,
-            rngs=rngs,
+            key=eig_key,
         )
 
         expected = 0.5 * jnp.log(1.0 + (sigma_prior**2) / (sigma_noise**2))
@@ -66,17 +64,16 @@ class TestExpectedInformationGain:
 
     def test_zero_design_gives_zero_information(self) -> None:
         """A design that doesn't depend on theta yields ~0 EIG."""
-        rng = jax.random.PRNGKey(1)
-        prior_samples = jax.random.normal(rng, (1000, 2))
+        prior_key, eig_key = jax.random.split(jax.random.key(1))
+        prior_samples = jax.random.normal(prior_key, (1000, 2))
         design = jnp.array([0.0, 0.0])
 
-        rngs = nnx.Rngs(active_eig=0)
         eig = expected_information_gain(
             model=_linear_gaussian_model,
             design=design,
             prior_samples=prior_samples,
             noise_std=1.0,
-            rngs=rngs,
+            key=eig_key,
         )
         assert float(eig) == pytest.approx(0.0, abs=5e-2)
 
@@ -112,15 +109,12 @@ class TestBayesianExperimentalDesignLoop:
         surrogate = _MockGPSurrogate()
         candidates = jnp.linspace(0.0, 1.0, 32).reshape(-1, 1)
         oracle = lambda x: jnp.sin(2.0 * jnp.pi * x).squeeze(-1)  # deterministic
-        rngs = nnx.Rngs(active_acquire=0)
-
         result = bayesian_experimental_design_loop(
             surrogate=surrogate,
             candidates=candidates,
             oracle=oracle,
             acquisition=lambda pd: upper_confidence_bound(pd, beta=2.0),
             num_rounds=5,
-            rngs=rngs,
         )
 
         assert isinstance(result, BayesianExperimentalDesignResult)
@@ -133,15 +127,12 @@ class TestBayesianExperimentalDesignLoop:
         surrogate = _MockGPSurrogate()
         candidates = jnp.linspace(-1.0, 1.0, 16).reshape(-1, 1)
         oracle = lambda x: x.squeeze(-1)
-        rngs = nnx.Rngs(active_acquire=0)
-
         result = bayesian_experimental_design_loop(
             surrogate=surrogate,
             candidates=candidates,
             oracle=oracle,
             acquisition=lambda pd: upper_confidence_bound(pd, beta=1.5),
             num_rounds=3,
-            rngs=rngs,
         )
 
         assert len(result.acquired_indices) == 3

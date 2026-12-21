@@ -37,18 +37,19 @@ from artifex.generative_models.models.flow.conditional import (  # noqa: TC002 â
     ConditionalRealNVP,
 )
 from flax import nnx, struct
-from substrax.rng import key_from
+from substrax.rng import stream_key
 
 from opifex.uncertainty._predictive import sample_based_predictive
 from opifex.uncertainty.sbi._base import (
     _build_conditional_flow,
     _DEFAULT_BACKEND_NAME,
     _resolve_sbi_backend,
-    _SAMPLE_STREAMS,
+    _SAMPLE_STREAM,
     _SBIFittedState,
+    _SIMULATE_STREAM,
     _simulate_training_data,
     _train_loop,
-    _TRAIN_STREAMS,
+    _TRAIN_STREAM,
 )
 from opifex.uncertainty.sbi.simulators import Simulator  # noqa: TC001 â€” eager per opifex convention
 from opifex.uncertainty.types import (
@@ -161,7 +162,7 @@ class NeuralPosteriorEstimator:
         )
 
         # Build and train the conditional flow.
-        train_key = key_from(rngs, streams=_TRAIN_STREAMS, context="NeuralPosteriorEstimator.fit")
+        train_key = stream_key(rngs, _TRAIN_STREAM)
         flow = self._build_flow(train_key=train_key)
         losses = self._train_flow(flow=flow, theta=theta, x=x, num_steps=self.num_steps)
 
@@ -185,9 +186,7 @@ class NeuralPosteriorEstimator:
         flow = require_fitted_state(
             self._flow, surface="NeuralPosteriorEstimator.predict_distribution"
         )
-        sample_key = key_from(
-            rngs, streams=_SAMPLE_STREAMS, context="NeuralPosteriorEstimator.predict_distribution"
-        )
+        sample_key = stream_key(rngs, _SAMPLE_STREAM)
         samples = _sample_posterior(
             flow=flow, observation=observation, num_samples=num_samples, key=sample_key
         )
@@ -221,16 +220,8 @@ class NeuralPosteriorEstimator:
         current_flow = require_fitted_state(
             self._flow, surface="NeuralPosteriorEstimator.refine_round"
         )
-        proposal_key = key_from(
-            rngs,
-            streams=("sbi_simulate", "sample", "default"),
-            context="NeuralPosteriorEstimator.refine_round",
-        )
-        sim_key = key_from(
-            rngs,
-            streams=("sbi_simulate", "sample", "default"),
-            context="NeuralPosteriorEstimator.refine_round.simulate",
-        )
+        proposal_key = stream_key(rngs, _SIMULATE_STREAM)
+        sim_key = stream_key(rngs, _SIMULATE_STREAM)
         theta = _sample_posterior(
             flow=current_flow,
             observation=observation,
@@ -241,11 +232,7 @@ class NeuralPosteriorEstimator:
         if simulator.summary_fn is not None:
             x = simulator.summary_fn(x)
 
-        train_key = key_from(
-            rngs,
-            streams=_TRAIN_STREAMS,
-            context="NeuralPosteriorEstimator.refine_round.train",
-        )
+        train_key = stream_key(rngs, _TRAIN_STREAM)
         flow = self._build_flow(train_key=train_key)
         losses = self._train_flow(flow=flow, theta=theta, x=x, num_steps=num_steps)
         refined = NeuralPosteriorEstimator(

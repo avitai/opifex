@@ -31,7 +31,7 @@ from typing import Literal
 import jax
 import jax.numpy as jnp
 from calibrax.metrics.functional import reverse_kaplan_meier
-from flax import struct
+from flax import nnx, struct
 
 from opifex.uncertainty.conformal.scores import (
     absolute_residual_score,
@@ -64,6 +64,8 @@ class SplitConformalState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(jax.tree_util.register_dataclass, data_fields=("_state",), meta_fields=("alpha",))
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class SplitConformalRegressor:
     """Absolute-residual split conformal regressor.
@@ -122,6 +124,8 @@ class CQRState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(jax.tree_util.register_dataclass, data_fields=("_state",), meta_fields=("alpha",))
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class ConformalizedQuantileRegressor:
     """CQR per Romano, Patterson, Candes 2019."""
@@ -269,6 +273,8 @@ class GroupedSplitConformalState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(jax.tree_util.register_dataclass, data_fields=("_state",), meta_fields=("alpha",))
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class GroupedSplitConformalRegressor:
     """Split-conformal regressor with per-group thresholds.
@@ -375,6 +381,8 @@ class GroupedCQRState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(jax.tree_util.register_dataclass, data_fields=("_state",), meta_fields=("alpha",))
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class GroupedConformalizedQuantileRegressor:
     """Mondrian (group-conditional) Conformalized Quantile Regressor.
@@ -753,6 +761,19 @@ class CensoredConformalState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(
+    jax.tree_util.register_dataclass,
+    data_fields=("_state",),
+    meta_fields=(
+        "alpha",
+        "cutoff",
+        "score_type",
+        "censoring_side",
+        "doubly_robust",
+        "positivity_floor",
+    ),
+)
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class CensoredSplitConformalRegressor:
     """Right- or left-censored IPCW and doubly-robust split-conformal regressor.
