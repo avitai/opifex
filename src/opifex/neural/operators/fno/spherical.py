@@ -109,14 +109,15 @@ class SphericalHarmonicConvolution(nnx.Module):
         m_end = min(self.mmax, x_sht.shape[-1])
         x_modes = x_sht[:, :, :l_end, :m_end]
 
-        # Construct the complex weight from real/imaginary parts and align to the
-        # truncated band.
-        weight_real = self.weight_real[:, :, :l_end, :m_end]
-        weight_imag = self.weight_imag[:, :, :l_end, :m_end]
-        weight = weight_real + 1j * weight_imag
+        # Construct the complex weight in x_modes's real dtype so float32/float64/bfloat16
+        # parameters compose cleanly with complex64/complex128 inputs under strict promotion.
+        real_dtype = x_modes.real.dtype
+        weight_real = self.weight_real[:, :, :l_end, :m_end].astype(real_dtype)
+        weight_imag = self.weight_imag[:, :, :l_end, :m_end].astype(real_dtype)
+        weight = jax.lax.complex(weight_real, weight_imag)
 
         # Per-mode channel contraction (analogous to the FNO spectral convolution).
-        return jnp.einsum("bilm,iolm->bolm", x_modes, weight)
+        return jnp.einsum("bilm,iolm->bolm", x_modes, weight, precision=jax.lax.Precision.HIGHEST)
 
 
 class SphericalFourierNeuralOperator(nnx.Module):

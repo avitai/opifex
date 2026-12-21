@@ -19,7 +19,7 @@ from typing import Final
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import Array
+from jax import Array, core as jax_core
 from jax.typing import ArrayLike, DTypeLike
 from substrax.control_flow import while_loop
 
@@ -42,14 +42,28 @@ def _clip_box(
     return out if hi is None else jnp.minimum(out, jnp.asarray(hi, dtype=seq.dtype))
 
 
+def _prepare_slew_delta(
+    slew_bound: ArrayLike,
+    seq_shape: tuple[int, ...],
+    dtype: DTypeLike,
+) -> Array:
+    """Broadcast ``slew_bound`` to ``action_shape`` and flatten to ``(n_act,)`` or scalar."""
+    delta_arr = jnp.asarray(slew_bound, dtype=dtype)
+    if delta_arr.ndim == 0:
+        return delta_arr
+    action_shape = seq_shape[1:]
+    n_act = int(np.prod(action_shape)) if action_shape else 1
+    return jnp.broadcast_to(delta_arr, action_shape).reshape((n_act,))
+
+
 def _expand_anchored_box(
     seq_shape: tuple[int, ...],
     dtype: DTypeLike,
     prev_action: Array,
     bounds: tuple[ActionBoundValue, ActionBoundValue] | None,
-    slew_bound: float | None,
+    delta: Array | None,
 ) -> tuple[Array, Array]:
-    """Build ``(H, M)`` box bounds absorbing ``|a_0 - prev_action| <= slew_bound`` at ``t = 0``."""
+    """Build ``(H, M)`` box bounds absorbing ``|a_0 - prev_action| <= delta`` at ``t = 0``."""
     horizon = seq_shape[0]
     n_act = int(np.prod(seq_shape[1:])) if len(seq_shape) > 1 else 1
     lo_raw, hi_raw = (None, None) if bounds is None else bounds
@@ -63,8 +77,7 @@ def _expand_anchored_box(
         if hi_raw is None
         else jnp.broadcast_to(jnp.asarray(hi_raw, dtype=dtype), seq_shape)
     ).reshape(horizon, n_act)
-    if slew_bound is not None:
-        delta = jnp.asarray(slew_bound, dtype=dtype)
+    if delta is not None:
         prev_flat = jnp.broadcast_to(prev_action.astype(dtype), seq_shape[1:]).reshape(n_act)
         lo = lo.at[0].set(jnp.maximum(lo[0], prev_flat - delta))
         hi = hi.at[0].set(jnp.minimum(hi[0], prev_flat + delta))
@@ -81,14 +94,15 @@ def tighten_slew_reachability_tube(
     Args:
         lo: Lower bounds of shape ``(horizon, num_channels)``.
         hi: Upper bounds of shape ``(horizon, num_channels)``.
-        delta: Non-negative scalar per-step slew limit.
+        delta: Non-negative scalar or ``(num_channels,)`` per-step slew limit.
 
     Returns:
         Tuple ``(tube_lo, tube_hi, feasible)`` where ``feasible`` is a scalar
-        boolean array certifying ``tube_lo <= tube_hi`` everywhere.
+        boolean array certifying ``delta >= 0`` and ``tube_lo <= tube_hi`` everywhere.
     """
+    delta_ok = jnp.all(delta >= jnp.zeros((), dtype=delta.dtype))
     if lo.shape[0] == 1:
-        return lo, hi, jnp.all(lo <= hi)
+        return lo, hi, delta_ok & jnp.all(lo <= hi)
 
     def fwd_step(
         carry: tuple[Array, Array], lh: tuple[Array, Array]
@@ -117,7 +131,15 @@ def tighten_slew_reachability_tube(
     _, (lb, hb) = jax.lax.scan(bwd_step, (lo_f[-1], hi_f[-1]), (lo_f[:-1], hi_f[:-1]), reverse=True)
     tube_lo = jnp.concatenate([lb, lo_f[-1:]], axis=0)
     tube_hi = jnp.concatenate([hb, hi_f[-1:]], axis=0)
-    return tube_lo, tube_hi, jnp.all(tube_lo <= tube_hi)
+    return tube_lo, tube_hi, delta_ok & jnp.all(tube_lo <= tube_hi)
+
+
+def _validate_concrete_slew_bound(slew_bound: ActionBoundValue) -> None:
+    """Validate non-negativity when ``slew_bound`` is a concrete host value."""
+    if slew_bound is None or isinstance(slew_bound, jax_core.Tracer):
+        return
+    if bool(np.any(np.asarray(slew_bound) < 0.0)):
+        raise ValueError(f"slew_bound must be non-negative, got {slew_bound}")
 
 
 def is_box_and_slew_feasible(
@@ -125,7 +147,7 @@ def is_box_and_slew_feasible(
     dtype: DTypeLike,
     prev_action: ArrayLike,
     bounds: tuple[ActionBoundValue, ActionBoundValue] | None,
-    slew_bound: float | None,
+    slew_bound: ActionBoundValue,
 ) -> Array:
     """Certify whether the intersection of anchored box and slew-rate bounds is non-empty.
 
@@ -144,14 +166,14 @@ def is_box_and_slew_feasible(
     """
     if not seq_shape or seq_shape[0] < 1:
         raise ValueError(f"seq_shape must have horizon >= 1, got {seq_shape}")
-    if slew_bound is not None and slew_bound < 0.0:
-        raise ValueError(f"slew_bound must be non-negative, got {slew_bound}")
+    _validate_concrete_slew_bound(slew_bound)
+    delta = None if slew_bound is None else _prepare_slew_delta(slew_bound, seq_shape, dtype)
     lo, hi = _expand_anchored_box(
-        seq_shape, dtype, jnp.asarray(prev_action, dtype=dtype), bounds, slew_bound
+        seq_shape, dtype, jnp.asarray(prev_action, dtype=dtype), bounds, delta
     )
-    if slew_bound is None:
+    if delta is None:
         return jnp.all(lo <= hi)
-    _, _, feasible = tighten_slew_reachability_tube(lo, hi, jnp.asarray(slew_bound, dtype=dtype))
+    _, _, feasible = tighten_slew_reachability_tube(lo, hi, delta)
     return feasible
 
 
@@ -185,6 +207,9 @@ def _dual_fista_box_slew_2d(
     lam = delta * eta
     zero = jnp.zeros((), dtype=dtype)
     one = jnp.ones((), dtype=dtype)
+    half = jnp.asarray(0.5, dtype=dtype)
+    four = jnp.asarray(4.0, dtype=dtype)
+    two_eps = jnp.asarray(2.0 * eps, dtype=dtype)
     nu0 = jnp.zeros((horizon - 1, n_cols), dtype=dtype)
     t0 = jnp.ones((1, n_cols), dtype=dtype)
 
@@ -203,7 +228,7 @@ def _dual_fista_box_slew_2d(
         cand = jnp.sign(u_trial) * jnp.maximum(jnp.abs(u_trial) - lam, zero)
 
         restart = jnp.sum((z - cand) * (cand - nu), axis=0, keepdims=True) > zero
-        t_cand = 0.5 * (one + jnp.sqrt(one + 4.0 * t_val * t_val))
+        t_cand = half * (one + jnp.sqrt(one + four * t_val * t_val))
         t_next = jnp.where(restart, one, t_cand)
         beta = jnp.where(restart, zero, (t_val - one) / t_next)
         z_next = cand + beta * (cand - nu)
@@ -213,7 +238,7 @@ def _dual_fista_box_slew_2d(
         step_move = jnp.max(jnp.abs(cand - nu))
         a_scale = jnp.max(jnp.abs(a_nu)) + one
         nu_scale = jnp.max(jnp.abs(cand)) + one
-        done_next = (feas_viol <= 2.0 * eps * a_scale) & (step_move <= 2.0 * eps * nu_scale)
+        done_next = (feas_viol <= two_eps * a_scale) & (step_move <= two_eps * nu_scale)
         return cand, z_next, t_next, step_idx + jnp.int32(1), done_next
 
     nu_star, _zf, _tf, _kf, _df = while_loop(
@@ -230,76 +255,114 @@ def _dual_fista_box_slew_2d(
     return a_star, nu_star
 
 
-def _polyhedral_tangent_2d(
+def _active_face_masks(
     primals: tuple[Array, Array, Array, Array],
     solution: tuple[Array, Array],
     tangents: tuple[Array, Array, Array],
-) -> Array:
-    """Propagate exact active-face polyhedral tangents across coupled slew segments."""
+    tau: Array,
+) -> tuple[Array, Array, Array, Array]:
+    """Identify active box pins, active slew links, signed link directions, and pin tangents."""
     y, lo, hi, delta = primals
     a_star, nu_star = solution
     dy, dlo, dhi = tangents
-    horizon, n_cols = y.shape
     dtype = y.dtype
     one = jnp.ones((), dtype=dtype)
-    _, _, feasible = tighten_slew_reachability_tube(lo, hi, delta)
-    feas_scale = jnp.where(feasible, one, jnp.asarray(jnp.nan, dtype=dtype))
     eps = float(jnp.finfo(dtype).eps)
-    tau = 32.0 * eps * (jnp.max(jnp.abs(a_star)) + delta + 1.0)
     safe_dlo = jnp.where(jnp.isfinite(lo), dlo, jnp.zeros_like(dy))
     safe_dhi = jnp.where(jnp.isfinite(hi), dhi, jnp.zeros_like(dy))
-    if horizon == 1:
-        at_lo1 = (jnp.isfinite(lo) & (a_star <= lo + tau)).astype(dtype)
-        at_hi1 = ((at_lo1 == 0.0) & jnp.isfinite(hi) & (a_star >= hi - tau)).astype(dtype)
-        free1 = one - at_lo1 - at_hi1
-        return feas_scale * (at_lo1 * safe_dlo + at_hi1 * safe_dhi + free1 * dy)
 
     w_pull = y - _diff_transpose(nu_star)
     at_lo = jnp.isfinite(lo) & (a_star <= lo + tau) & (w_pull <= lo + tau)
     at_hi = (~at_lo) & jnp.isfinite(hi) & (a_star >= hi - tau) & (w_pull >= hi - tau)
-    nu_tol = 16.0 * eps * (jnp.max(jnp.abs(nu_star)) + 1.0)
-    link_act = (jnp.abs(nu_star) > nu_tol) | (jnp.abs(_diff_forward(a_star)) >= delta - tau)
+    nu_tol = jnp.asarray(16.0 * eps, dtype=dtype) * (jnp.max(jnp.abs(nu_star)) + one)
+    diff_a = _diff_forward(a_star)
+    dual_active = jnp.abs(nu_star) > nu_tol
+    link_act = dual_active | (jnp.abs(diff_a) >= delta - tau)
+    link_sign = jnp.where(dual_active, jnp.sign(nu_star), jnp.sign(diff_a))
 
     pin_mask = at_lo | at_hi
-    at_lo_f = at_lo.astype(dtype)
-    at_hi_f = at_hi.astype(dtype)
-    pin_val = at_lo_f * safe_dlo + at_hi_f * safe_dhi
+    pin_val = at_lo.astype(dtype) * safe_dlo + at_hi.astype(dtype) * safe_dhi
+    return pin_mask, pin_val, link_act, link_sign
+
+
+def _polyhedral_tangent_2d(
+    primals: tuple[Array, Array, Array, Array],
+    solution: tuple[Array, Array],
+    tangents: tuple[Array, Array, Array, Array],
+) -> Array:
+    """Propagate exact active-face polyhedral tangents across coupled slew segments."""
+    y, lo, hi, delta = primals
+    a_star, _nu_star = solution
+    dy, dlo, dhi, ddelta = tangents
+    horizon, n_cols = y.shape
+    dtype = y.dtype
+    zero = jnp.zeros((), dtype=dtype)
+    one = jnp.ones((), dtype=dtype)
+    _, _, feasible = tighten_slew_reachability_tube(lo, hi, delta)
+    feas_scale = jnp.where(feasible, one, jnp.asarray(jnp.nan, dtype=dtype))
+    eps = float(jnp.finfo(dtype).eps)
+    tau = jnp.asarray(32.0 * eps, dtype=dtype) * (jnp.max(jnp.abs(a_star)) + jnp.max(delta) + one)
+    if horizon == 1:
+        safe_dlo = jnp.where(jnp.isfinite(lo), dlo, jnp.zeros_like(dy))
+        safe_dhi = jnp.where(jnp.isfinite(hi), dhi, jnp.zeros_like(dy))
+        at_lo1 = (jnp.isfinite(lo) & (a_star <= lo + tau)).astype(dtype)
+        at_hi1 = ((at_lo1 == zero) & jnp.isfinite(hi) & (a_star >= hi - tau)).astype(dtype)
+        free1 = one - at_lo1 - at_hi1
+        return feas_scale * (at_lo1 * safe_dlo + at_hi1 * safe_dhi + free1 * dy)
+
+    pin_mask, pin_val, link_act, link_sign = _active_face_masks(
+        primals, solution, (dy, dlo, dhi), tau
+    )
 
     def fwd_segment(
-        carry: tuple[Array, Array, Array, Array],
-        inputs: tuple[Array, Array, Array, Array],
-    ) -> tuple[tuple[Array, Array, Array, Array], tuple[Array, Array, Array, Array]]:
-        """Accumulate ``(sum_dy, count, has_pin, pin_tangent)`` along active slew chains."""
-        sum_dy, cnt, has_pin, p_val = carry
-        link_prev, dy_t, pin_t, pv_t = inputs
+        carry: tuple[Array, Array, Array, Array, Array],
+        inputs: tuple[Array, Array, Array, Array, Array],
+    ) -> tuple[
+        tuple[Array, Array, Array, Array, Array],
+        tuple[Array, Array, Array, Array, Array],
+    ]:
+        """Accumulate chain offset and base-tangent statistics along active slew chains."""
+        offset_prev, sum_dy, cnt, has_pin, p_val = carry
+        link_prev, sign_prev, dy_t, pin_t, pv_t = inputs
         lp_f = link_prev.astype(dtype)
-        s_dy = lp_f * (sum_dy + dy_t) + (one - lp_f) * dy_t
-        c_n = jnp.where(link_prev, cnt + 1.0, jnp.ones_like(cnt))
+        offset_t = lp_f * (offset_prev + sign_prev)
+        adj_dy_t = dy_t - offset_t * ddelta
+        s_dy = lp_f * (sum_dy + adj_dy_t) + (one - lp_f) * adj_dy_t
+        c_n = jnp.where(link_prev, cnt + one, jnp.ones_like(cnt))
+        pin_base_t = pv_t - offset_t * ddelta
         hp = jnp.where(link_prev, has_pin | pin_t, pin_t)
         keep_old_pin = (link_prev & has_pin).astype(dtype)
-        pv = keep_old_pin * p_val + (one - keep_old_pin) * pv_t
-        return (s_dy, c_n, hp, pv), (s_dy, c_n, hp, pv)
+        pv = keep_old_pin * p_val + (one - keep_old_pin) * pin_base_t
+        state_next = (offset_t, s_dy, c_n, hp, pv)
+        return state_next, state_next
 
-    init_seg = (dy[0], jnp.ones((n_cols,), dtype=dtype), pin_mask[0], pin_val[0])
-    _, (s_hist, c_hist, hp_hist, pv_hist) = jax.lax.scan(
-        fwd_segment, init_seg, (link_act, dy[1:], pin_mask[1:], pin_val[1:])
+    zero_col = jnp.zeros((n_cols,), dtype=dtype)
+    init_seg = (zero_col, dy[0], jnp.ones((n_cols,), dtype=dtype), pin_mask[0], pin_val[0])
+    _, (off_hist, s_hist, c_hist, hp_hist, pv_hist) = jax.lax.scan(
+        fwd_segment,
+        init_seg,
+        (link_act, link_sign, dy[1:], pin_mask[1:], pin_val[1:]),
     )
+    offset_all = jnp.concatenate([jnp.zeros((1, n_cols), dtype=dtype), off_hist], axis=0)
     s_all = jnp.concatenate([dy[:1], s_hist], axis=0)
     c_all = jnp.concatenate([jnp.ones((1, n_cols), dtype=dtype), c_hist], axis=0)
     hp_f = jnp.concatenate([pin_mask[:1], hp_hist], axis=0).astype(dtype)
     pv_all = jnp.concatenate([pin_val[:1], pv_hist], axis=0)
     # Multiplicative float masks preserve 0.0 * finite == 0.0 and 0.0 * NaN == NaN.
-    seg_end = feas_scale * (hp_f * pv_all + (one - hp_f) * (s_all / c_all))
+    seg_base_end = feas_scale * (hp_f * pv_all + (one - hp_f) * (s_all / c_all))
 
     def bwd_broadcast(next_da: Array, inputs: tuple[Array, Array]) -> tuple[Array, Array]:
-        """Broadcast segment tangent backward across every active slew link."""
+        """Broadcast chain base tangent backward across every active slew link."""
         link_next, end_val = inputs
         ln_f = link_next.astype(dtype)
         cur_da = ln_f * next_da + (one - ln_f) * end_val
         return cur_da, cur_da
 
-    _, da_rev = jax.lax.scan(bwd_broadcast, seg_end[-1], (link_act, seg_end[:-1]), reverse=True)
-    return jnp.concatenate([da_rev, seg_end[-1:]], axis=0)
+    _, da_base_rev = jax.lax.scan(
+        bwd_broadcast, seg_base_end[-1], (link_act, seg_base_end[:-1]), reverse=True
+    )
+    da_base = jnp.concatenate([da_base_rev, seg_base_end[-1:]], axis=0)
+    return da_base + feas_scale * offset_all * ddelta
 
 
 @jax.custom_jvp
@@ -315,10 +378,10 @@ def _project_anchored_2d_jvp(
 ) -> tuple[Array, Array]:
     """Evaluate primal projection and exact polyhedral active-face tangent."""
     y, lo, hi, delta = primals
-    dy, dlo, dhi, _ddelta = tangents
+    dy, dlo, dhi, ddelta = tangents
     a_out = _project_anchored_2d(y, lo, hi, delta)
     a_det, nu_det = jax.lax.stop_gradient(_dual_fista_box_slew_2d(y, lo, hi, delta))
-    da = _polyhedral_tangent_2d((y, lo, hi, delta), (a_det, nu_det), (dy, dlo, dhi))
+    da = _polyhedral_tangent_2d((y, lo, hi, delta), (a_det, nu_det), (dy, dlo, dhi, ddelta))
     return a_out, da
 
 
@@ -329,7 +392,7 @@ def project_box_and_slew(
     seq: ArrayLike,
     prev_action: ArrayLike,
     bounds: tuple[ActionBoundValue, ActionBoundValue] | None = None,
-    slew_bound: float | None = None,
+    slew_bound: ActionBoundValue = None,
 ) -> Array:
     """Project ``(horizon, *action_shape)`` onto the intersection of box and slew bounds.
 
@@ -357,14 +420,14 @@ def project_box_and_slew(
     seq_arr = jnp.asarray(seq)
     if seq_arr.ndim < 1 or seq_arr.shape[0] < 1:
         raise ValueError(f"seq must have horizon >= 1 along axis 0, got shape {seq_arr.shape}")
-    if slew_bound is not None and slew_bound < 0.0:
-        raise ValueError(f"slew_bound must be non-negative, got {slew_bound}")
+    _validate_concrete_slew_bound(slew_bound)
     if slew_bound is None:
         return _clip_box(seq_arr, bounds)
     prev_arr = jnp.asarray(prev_action, dtype=seq_arr.dtype)
-    lo, hi = _expand_anchored_box(seq_arr.shape, seq_arr.dtype, prev_arr, bounds, slew_bound)
+    delta = _prepare_slew_delta(slew_bound, seq_arr.shape, seq_arr.dtype)
+    lo, hi = _expand_anchored_box(seq_arr.shape, seq_arr.dtype, prev_arr, bounds, delta)
     y_2d = seq_arr.reshape(seq_arr.shape[0], -1)
-    proj_2d = _project_anchored_2d(y_2d, lo, hi, jnp.asarray(slew_bound, dtype=seq_arr.dtype))
+    proj_2d = _project_anchored_2d(y_2d, lo, hi, delta)
     return proj_2d.reshape(seq_arr.shape)
 
 

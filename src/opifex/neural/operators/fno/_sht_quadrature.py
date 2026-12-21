@@ -34,7 +34,7 @@ References:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import jax
@@ -229,6 +229,11 @@ class RealSphericalHarmonicTransform:
     with NumPy/SciPy (static). :meth:`forward` and :meth:`inverse` are pure JAX
     and are safe under ``jit`` / ``grad`` / ``vmap``.
 
+    Equality and hashing key on ``(nlat, nlon, lmax, mmax, grid)`` (excluding
+    the precomputed NumPy tables via ``compare=False, hash=False``) so instances
+    can be passed directly as static arguments to ``jax.jit`` without collisions
+    across quadrature grids.
+
     The coefficient layout is ``(..., lmax, mmax)`` with non-negative orders ``m``
     only (the negative orders are redundant for a real field and are recovered by
     the real FFT). Low-precision inputs (e.g. ``bfloat16``) are promoted to
@@ -256,11 +261,12 @@ class RealSphericalHarmonicTransform:
     nlon: int
     lmax: int
     mmax: int
+    grid: str
     # Forward weights P_l^m(cos theta_j) * w_j, shape (mmax, lmax, nlat). Stored as
     # a concrete NumPy float64 constant (trace-agnostic across jit caches).
-    _forward_weights: Float[np.ndarray, "mmax lmax nlat"]
+    _forward_weights: Float[np.ndarray, "mmax lmax nlat"] = field(compare=False, hash=False)
     # Inverse Legendre table P_l^m(cos theta_j), shape (mmax, lmax, nlat).
-    _legendre: Float[np.ndarray, "mmax lmax nlat"]
+    _legendre: Float[np.ndarray, "mmax lmax nlat"] = field(compare=False, hash=False)
 
     def __init__(
         self,
@@ -297,12 +303,28 @@ class RealSphericalHarmonicTransform:
         legendre = _legpoly(resolved_mmax, resolved_lmax, cost)  # (m, l, nlat)
         forward_weights = np.einsum("mlk,k->mlk", legendre, weights)
 
+        forward_weights_arr = np.asarray(forward_weights, dtype=np.float64)
+        legendre_arr = np.asarray(legendre, dtype=np.float64)
+        forward_weights_arr.setflags(write=False)
+        legendre_arr.setflags(write=False)
+
         object.__setattr__(self, "nlat", nlat)
         object.__setattr__(self, "nlon", nlon)
         object.__setattr__(self, "lmax", resolved_lmax)
         object.__setattr__(self, "mmax", resolved_mmax)
-        object.__setattr__(self, "_forward_weights", np.asarray(forward_weights, dtype=np.float64))
-        object.__setattr__(self, "_legendre", np.asarray(legendre, dtype=np.float64))
+        object.__setattr__(self, "grid", grid)
+        object.__setattr__(self, "_forward_weights", forward_weights_arr)
+        object.__setattr__(self, "_legendre", legendre_arr)
+
+    @property
+    def forward_weights(self) -> Float[np.ndarray, "mmax lmax nlat"]:
+        """Precomputed forward quadrature weights ``P_l^m(cos theta_j) * w_j``."""
+        return self._forward_weights
+
+    @property
+    def legendre(self) -> Float[np.ndarray, "mmax lmax nlat"]:
+        """Precomputed inverse associated Legendre table ``P_l^m(cos theta_j)``."""
+        return self._legendre
 
     def forward(
         self, field: Float[Array, "*batch nlat nlon"]
@@ -322,12 +344,13 @@ class RealSphericalHarmonicTransform:
         """
         fft_dtype = jnp.float64 if field.dtype == jnp.float64 else jnp.float32
         field_work = field.astype(fft_dtype)
-        spectrum = 2.0 * math.pi * jnp.fft.rfft(field_work, axis=-1, norm="forward")
+        two_pi = jnp.asarray(2.0 * math.pi, dtype=fft_dtype)
+        spectrum = jnp.fft.rfft(field_work, axis=-1, norm="forward")
         spectrum = spectrum[..., : self.mmax]  # keep orders 0..mmax-1
 
-        weights = self._forward_weights.astype(spectrum.real.dtype)
+        weights = self._forward_weights.astype(fft_dtype)
         # Stack real and imaginary parts into a single batched contraction (1 GEMM).
-        spec_ri = jnp.stack([spectrum.real, spectrum.imag], axis=0)
+        spec_ri = two_pi * jnp.stack([spectrum.real, spectrum.imag], axis=0)
         coeff_ri = jnp.einsum(
             "r...km,mlk->r...lm", spec_ri, weights, precision=jax.lax.Precision.HIGHEST
         )

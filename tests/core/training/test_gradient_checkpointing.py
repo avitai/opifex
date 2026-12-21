@@ -85,19 +85,32 @@ class TestTrainingConfigGradientCheckpointing:
         "policy",
         [
             "dots_saveable",
+            "dots_with_no_batch_dims_saveable",
             "everything_saveable",
             "nothing_saveable",
-            "checkpoint_dots",
-            "checkpoint_dots_no_batch",
         ],
     )
     def test_all_named_policies_accepted(self, policy: str):
         """All artifex CHECKPOINT_POLICIES names are accepted by config."""
+        from artifex.generative_models.core.gradient_checkpointing import CHECKPOINT_POLICIES
+
+        assert policy in CHECKPOINT_POLICIES
         config = TrainingConfig(
             gradient_checkpointing=True,
             gradient_checkpoint_policy=policy,
         )
         assert config.gradient_checkpoint_policy == policy
+
+    def test_parametrized_policies_cover_artifex_registry(self):
+        """The tested policy list stays synchronized with artifex CHECKPOINT_POLICIES."""
+        from artifex.generative_models.core.gradient_checkpointing import CHECKPOINT_POLICIES
+
+        assert set(CHECKPOINT_POLICIES) == {
+            "dots_saveable",
+            "dots_with_no_batch_dims_saveable",
+            "everything_saveable",
+            "nothing_saveable",
+        }
 
 
 # ===================================================================
@@ -282,6 +295,7 @@ class TestTrainerGradientCheckpointing:
         [
             None,
             "dots_saveable",
+            "dots_with_no_batch_dims_saveable",
             "everything_saveable",
             "nothing_saveable",
         ],

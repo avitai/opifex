@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `opifex.neural.operators`: re-exported `RealSphericalHarmonicTransform` and
+  `quadrature_nodes_and_weights`, and added read-only `.forward_weights` and `.legendre`
+  properties on `RealSphericalHarmonicTransform`.
+
 ### Breaking
 
+- `opifex.neural.operators.fno.RealSphericalHarmonicTransform`: added `grid: str` as a frozen
+  dataclass field and excluded the precomputed NumPy tables (`_forward_weights`, `_legendre`)
+  from equality and hashing (`compare=False, hash=False`) so transforms are hashable static
+  arguments for `jax.jit` without cross-grid cache collisions. Callers that unpacked
+  `dataclasses.astuple(sht)` positionally should read `.forward_weights` and `.legendre` directly.
 - `opifex.neural.bayesian.probabilistic_pinns`: a `boundary_conditions` mapping passed to
   `ProbabilisticPINN.physics_loss`, `ProbabilisticPINN.loss_components`,
   `ProbabilisticPINN.negative_elbo` or `RobustPINNOptimizer.compute_loss_components` must carry
@@ -26,6 +37,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.neural.operators.fno`: constructed complex spectral weights in
+  `SphericalHarmonicConvolution` with `jax.lax.complex` (aligned to `x_modes.real.dtype`) and
+  `jax.lax.Precision.HIGHEST`, made `RealSphericalHarmonicTransform` precomputed NumPy tables
+  read-only (`write=False`), and avoided mixed real/complex scalar promotion in
+  `RealSphericalHarmonicTransform.forward` under `jax.numpy_dtype_promotion("strict")`.
+- `opifex.uncertainty.conformal.time_series`: preserved input floating-point dtypes (`float32` /
+  `float64`) in `aci_update` and `enbpi_predict` under `jax.numpy_dtype_promotion("strict")`,
+  computed the `enbpi_predict` order-statistic rank in exact rationals via
+  `calibrax.statistics.decimal_fraction` (supporting integer windows and eliminating `float32` vs
+  `float64` rank drift), and aligned the `enbpi_predict` docstring with Xu & Xie (2021) Algorithm 1.
+- `opifex.optimization.control.projections`: guarded concrete non-negativity validation of
+  `slew_bound` against JAX tracers, enforced `delta >= 0` in `tighten_slew_reachability_tube`,
+  propagated exact active-face `slew_bound` tangents through `_polyhedral_tangent_2d`, and
+  broadcast multi-dimensional `slew_bound` arrays consistently across `action_shape`.
+- `tests/core/training/test_gradient_checkpointing.py`: aligned parametrized policy names with
+  `artifex.generative_models.core.gradient_checkpointing.CHECKPOINT_POLICIES` (including
+  `dots_with_no_batch_dims_saveable`) and exercised `trainer.training_step` across all policies.
 - `opifex.neural.bayesian.probabilistic_pinns`: the boundary term is no longer scored on the
   interior collocation points when `boundary_x` is absent. That path penalised the field over the
   whole domain instead of on the boundary (Yang, Meng and Karniadakis 2021, arXiv:2003.06097).

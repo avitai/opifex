@@ -297,3 +297,76 @@ class TestRealSphericalHarmonicTransform:
         expected_spec = sq[..., 0] + 2.0 * (sq[..., 1] + sq[..., 2]) + sq[..., 3]
         actual_spec = sfno_nyq.compute_power_spectrum(x_nyq)
         assert bool(jnp.allclose(actual_spec, expected_spec, rtol=1e-6, atol=1e-6))
+
+    def test_sht_is_hashable_for_static_jit_preserves_astuple_and_strict_dtype(self) -> None:
+        """Transform hashes by (nlat, nlon, lmax, mmax, grid) without breaking astuple."""
+        import dataclasses
+
+        from flax import nnx
+        from substrax.testing import TraceCounter
+
+        from opifex.neural.operators import (
+            quadrature_nodes_and_weights as op_quadrature,
+            RealSphericalHarmonicTransform as OpSHT,
+            SphericalHarmonicConvolution,
+        )
+
+        assert OpSHT is RealSphericalHarmonicTransform
+        assert callable(op_quadrature)
+
+        lg_a = RealSphericalHarmonicTransform(
+            nlat=16, nlon=32, lmax=8, mmax=8, grid="legendre-gauss"
+        )
+        lg_b = RealSphericalHarmonicTransform(
+            nlat=16, nlon=32, lmax=8, mmax=8, grid="legendre-gauss"
+        )
+        eq = RealSphericalHarmonicTransform(nlat=16, nlon=32, lmax=8, mmax=8, grid="equiangular")
+
+        assert lg_a == lg_b
+        assert hash(lg_a) == hash(lg_b)
+        assert lg_a != eq
+        assert lg_a.grid == "legendre-gauss"
+        assert eq.grid == "equiangular"
+        assert np.array_equal(lg_a.forward_weights, lg_a._forward_weights)
+        assert np.array_equal(lg_a.legendre, lg_a._legendre)
+        assert not lg_a.forward_weights.flags.writeable
+        assert not lg_a.legendre.flags.writeable
+        assert [f.name for f in dataclasses.fields(lg_a)][:5] == [
+            "nlat",
+            "nlon",
+            "lmax",
+            "mmax",
+            "grid",
+        ]
+
+        counter = TraceCounter()
+        jitted_fwd = jax.jit(
+            counter.wrap(lambda field, basis: basis.forward(field)), static_argnums=(1,)
+        )
+        x = jax.random.normal(jax.random.key(7), (16, 32), dtype=jnp.float32)
+
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
+            with counter.expect(new_traces=1):
+                c_lg_a = jitted_fwd(x, lg_a)
+            with counter.expect(new_traces=0):
+                c_lg_b = jitted_fwd(x, lg_b)
+            with counter.expect(new_traces=1):
+                c_eq = jitted_fwd(x, eq)
+            assert bool(jnp.array_equal(c_lg_a, c_lg_b))
+            assert not bool(jnp.allclose(c_lg_a, c_eq))
+
+            conv32 = SphericalHarmonicConvolution(2, 2, lmax=8, mmax=8, rngs=nnx.Rngs(0))
+            modes32 = jnp.broadcast_to(c_lg_a[None, None, :, :], (1, 2, 8, 8))
+            out32 = conv32(modes32)
+            assert out32.shape == (1, 2, 8, 8)
+            assert out32.dtype == jnp.complex64
+            assert bool(jnp.all(jnp.isfinite(out32)))
+
+            # Cross-precision conv: float32/float64 params with complex128/complex64 modes.
+            x64 = x.astype(jnp.float64)
+            c64 = lg_a.forward(x64)
+            assert c64.dtype == jnp.complex128
+            modes64 = jnp.broadcast_to(c64[None, None, :, :], (1, 2, 8, 8))
+            out64 = conv32(modes64)
+            assert out64.dtype == jnp.complex128
+            assert bool(jnp.all(jnp.isfinite(out64)))

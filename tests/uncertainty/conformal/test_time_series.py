@@ -161,6 +161,84 @@ def test_aci_update_is_jit_compatible() -> None:
     assert float(out_uncovered.current_alpha) < float(state.current_alpha)
 
 
+def test_time_series_strict_dtype_promotion_float32_and_float64() -> None:
+    """EnbPI and ACI preserve float32/float64 dtypes under strict dtype promotion."""
+    from substrax.testing.accuracy import assert_forward_error
+
+    ts = _import_ts()
+    with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
+        for dtype in (jnp.float32, jnp.float64):
+            state_aci = ts.AdaptiveConformalState(
+                current_alpha=jnp.asarray(0.1, dtype=dtype),
+                target_alpha=0.1,
+                learning_rate=0.05,
+            )
+            upd = jax.jit(lambda s, c: ts.aci_update(state=s, was_covered=c))(
+                state_aci, jnp.asarray(False)
+            )
+            assert upd.current_alpha.dtype == dtype
+            # alpha_{t+1} = 0.1 + 0.05 * (0.1 - 1.0) = 0.055; kappa ~ (0.1 + 0.045) / 0.055 < 3.
+            assert_forward_error(
+                upd.current_alpha,
+                jnp.asarray(0.055, dtype=jnp.float64),
+                condition=3.0,
+                what=f"aci_update({dtype})",
+            )
+
+            state_enbpi = ts.EnbPIState(
+                residual_window=jnp.array([0.1, 0.2, 0.3, 0.4, 0.5], dtype=dtype),
+                alpha=0.2,
+            )
+            preds = jnp.array([1.0, 2.0], dtype=dtype)
+            with jax.debug_nans(True):
+                interval = jax.jit(lambda s, p: ts.enbpi_predict(state=s, predictions=p))(
+                    state_enbpi, preds
+                )
+            assert interval.lower.dtype == dtype
+            assert interval.upper.dtype == dtype
+
+        # Integer residual windows work cleanly and exact rational rank avoids f32/f64 drift
+        # (T=11, alpha=0.7 -> exact ceil(0.3 * 10) = 3 -> 4th sorted residual = 4.0).
+        int_state = ts.EnbPIState(
+            residual_window=jnp.arange(1, 12, dtype=jnp.int32),
+            alpha=0.7,
+        )
+        int_interval = ts.enbpi_predict(
+            state=int_state, predictions=jnp.zeros((2,), dtype=jnp.float32)
+        )
+        assert int_interval.upper.dtype == jnp.float32
+        assert_forward_error(
+            int_interval.upper,
+            jnp.full((2,), 4.0, dtype=jnp.float64),
+            condition=1.0,
+            what="enbpi_predict(int32 window, alpha=0.7)",
+        )
+        f32_interval = ts.enbpi_predict(
+            state=ts.EnbPIState(
+                residual_window=jnp.arange(1.0, 12.0, dtype=jnp.float32), alpha=0.7
+            ),
+            predictions=jnp.zeros((2,), dtype=jnp.float32),
+        )
+        f64_interval = ts.enbpi_predict(
+            state=ts.EnbPIState(
+                residual_window=jnp.arange(1.0, 12.0, dtype=jnp.float64), alpha=0.7
+            ),
+            predictions=jnp.zeros((2,), dtype=jnp.float64),
+        )
+        assert float(f32_interval.upper[0]) == 4.0
+        assert float(f64_interval.upper[0]) == 4.0
+
+        # NaN residuals propagate NaN into the prediction interval.
+        nan_state = ts.EnbPIState(
+            residual_window=jnp.array([0.1, jnp.nan, 0.3], dtype=jnp.float32),
+            alpha=0.5,
+        )
+        nan_interval = ts.enbpi_predict(
+            state=nan_state, predictions=jnp.zeros((2,), dtype=jnp.float32)
+        )
+        assert bool(jnp.all(jnp.isnan(nan_interval.upper)))
+
+
 # ---------------------------------------------------------------------------
 # Public surface
 # ---------------------------------------------------------------------------
