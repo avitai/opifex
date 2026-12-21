@@ -1,0 +1,91 @@
+# Non-blocking weekly canary against the newest unpinned PyPI releases of JAX, Flax,
+# Optax, and Orbax-Checkpoint (bypassing pyproject.toml's 7-day external cooldown).
+# Failures here are advance notice before the next scheduled stack promotion, never a
+# gate on unrelated pull requests.
+name: Upstream Compatibility
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"  # Mondays, 06:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fresh-pypi-install:
+    name: Fresh PyPI wheel install (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.2.0
+        with:
+          prune-cache: true
+          enable-cache: true
+          cache-suffix: "upstream-fresh-${{ matrix.python-version }}"
+
+      - name: Set up Python
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Build wheel
+        run: uv build --wheel
+
+      - name: Install wheel unpinned from PyPI and import every module
+        run: |
+          uv venv "$RUNNER_TEMP/fresh" --seed
+          wheel=$(ls dist/*.whl)
+          # Explicitly bypass [tool.uv] exclude-newer so this canary measures what an
+          # external user installing from PyPI today receives.
+          VIRTUAL_ENV="$RUNNER_TEMP/fresh" uv pip install --refresh --exclude-newer false "${wheel}[dev,test]"
+          "$RUNNER_TEMP/fresh/bin/python" scripts/check_every_module_imports.py
+
+  latest-jax-stack:
+    name: Latest jax, flax, optax and orbax-checkpoint (shard ${{ matrix.group }}/12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      UV_PYTHON: "3.12"
+      JAX_PLATFORMS: cpu
+      JAX_ENABLE_X64: "0"
+      JAX_COMPILATION_CACHE_DIR: ${{ github.workspace }}/.cache/jax
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.2.0
+        with:
+          prune-cache: true
+          enable-cache: true
+          cache-suffix: "upstream-jax-3.12"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Sync locked environment and upgrade JAX stack
+        run: |
+          uv sync --locked --extra dev --extra test
+          uv pip install --upgrade --refresh --exclude-newer false jax flax optax orbax-checkpoint
+
+      - name: Run unit test subset
+        run: |
+          uv run --no-sync pytest tests/ -n auto \
+            --splits 12 --group ${{ matrix.group }} --splitting-algorithm least_duration \
+            --randomly-seed=${{ github.run_id }} \
+            -m "not slow and not integration and not e2e and not performance and not benchmark and not distributed and not gpu_required" \
+            --timeout=1800 \
+            --no-cov

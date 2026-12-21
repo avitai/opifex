@@ -11,11 +11,14 @@ substrax's already-tested action, pinned by commit, which compares only on a pus
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +26,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 ACTIONS = REPO_ROOT / ".github" / "actions"
 PULL_REQUEST_GATE = "ci.yml"
 NIGHTLY = "tests-extended.yml"
+UPSTREAM_COMPAT = "upstream-compat.yml"
 MACOS_RUNNER = "macos-15"
 MACOS_RUNNER_CAP = 3
 GATE_JOB = "already_tested"
@@ -114,27 +118,33 @@ def test_the_nightly_workflow_holds_the_macos_unit_lane_under_a_runner_cap() -> 
     )
 
 
+def _setup_uv_steps() -> list[tuple[str, dict[str, Any]]]:
+    """Every ``astral-sh/setup-uv@*`` step across workflows and actions, keyed by location."""
+    documents = [*sorted(WORKFLOWS.glob("*.yml")), *sorted(ACTIONS.glob("*/action.yml"))]
+    steps: list[tuple[str, dict[str, Any]]] = []
+    for path in documents:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        owners = {**document.get("jobs", {}), "runs": document.get("runs") or {}}
+        for owner, body in owners.items():
+            for step in body.get("steps", []):
+                if str(step.get("uses", "")).startswith("astral-sh/setup-uv@"):
+                    steps.append((f"{path.relative_to(REPO_ROOT)}:{owner}", step))
+    return steps
+
+
 def test_every_uv_cache_is_pruned_before_it_is_saved() -> None:
     """A saved uv cache holds only what uv built, not every wheel it downloaded.
 
     setup-uv prunes only when asked (``prune-cache`` defaults to false from v9); unpruned, the
     caches of the heavy extras grow to gigabytes each and evict the repository's other caches.
     """
-    documents = [*sorted(WORKFLOWS.glob("*.yml")), *sorted(ACTIONS.glob("*/action.yml"))]
-    checked = 0
-    unpruned: list[str] = []
-    for path in documents:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        owners = {**document.get("jobs", {}), "runs": document.get("runs") or {}}
-        for owner, body in owners.items():
-            for step in body.get("steps", []):
-                if not str(step.get("uses", "")).startswith("astral-sh/setup-uv@"):
-                    continue
-                checked += 1
-                if (step.get("with") or {}).get("prune-cache") is not True:
-                    unpruned.append(f"{path.relative_to(REPO_ROOT)}:{owner}")
-
-    assert checked, "no setup-uv step found; the contract is reading the wrong files"
+    steps = _setup_uv_steps()
+    assert steps, "no setup-uv step found; the contract is reading the wrong files"
+    unpruned = [
+        location
+        for location, step in steps
+        if (step.get("with") or {}).get("prune-cache") is not True
+    ]
     assert unpruned == [], f"setup-uv steps saving an unpruned cache: {unpruned}"
 
 
@@ -210,10 +220,11 @@ def _sharded_runs() -> list[tuple[str, dict[str, Any], str, int]]:
 
 
 def test_the_workflows_shard_the_suite() -> None:
-    """The control: the sharded runs below are found, in both workflows that shard."""
+    """The control: the sharded runs below are found, in all workflows that shard."""
     assert sorted({name.split(":")[0] for name, _, _, _ in _sharded_runs()}) == [
         PULL_REQUEST_GATE,
         NIGHTLY,
+        UPSTREAM_COMPAT,
     ]
 
 
@@ -269,3 +280,59 @@ def test_extended_tests_syncs_benchmark_group_while_pr_gate_does_not() -> None:
                 assert "--group benchmark" not in line, (
                     f"{PULL_REQUEST_GATE}:{job_id} syncs benchmark"
                 )
+
+
+def test_build_verification_locks_wheel_install_to_uv_lock_constraints() -> None:
+    """PR build verification constrains wheel installs to uv.lock via -c, never --refresh."""
+    job = _workflow_jobs("build-verification.yml")["build"]
+    smoke = [run for run in _run_lines(job) if "dist/*.whl" in run]
+    assert len(smoke) == 1, "build-verification.yml has no clean-environment wheel install step"
+    step = smoke[0]
+    assert "uv export" in step and "--frozen" in step, (
+        "wheel verification must export locked constraints from uv.lock"
+    )
+    assert "uv pip install -c " in step, (
+        "wheel verification must pass locked constraints via -c so missing metadata still fails"
+    )
+    assert "--refresh" not in step, (
+        "PR build verification must not resolve unpinned PyPI releases; use upstream-compat.yml"
+    )
+
+
+def test_upstream_compat_is_scheduled_only_and_bypasses_cooldown() -> None:
+    """The upstream canary never gates PRs/pushes and bypasses [tool.uv] exclude-newer."""
+    document = _documents()[UPSTREAM_COMPAT]
+    triggers = set(_triggers(document))
+    assert triggers == {"schedule", "workflow_dispatch"}, triggers
+
+    jobs = _workflow_jobs(UPSTREAM_COMPAT)
+    assert {"fresh-pypi-install", "latest-jax-stack"} <= set(jobs)
+    for job_id in ("fresh-pypi-install", "latest-jax-stack"):
+        joined = "\n".join(_run_lines(jobs[job_id]))
+        assert "--exclude-newer false" in joined, (
+            f"{UPSTREAM_COMPAT}:{job_id} must pass --exclude-newer false"
+        )
+
+
+def test_every_pinned_setup_uv_satisfies_required_version() -> None:
+    """Every pinned setup-uv step across workflows/actions satisfies [tool.uv] required-version."""
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    required = SpecifierSet(pyproject["tool"]["uv"]["required-version"])
+
+    steps = _setup_uv_steps()
+    assert steps, "no setup-uv step found; the contract is reading the wrong files"
+    pinned_checked = 0
+    incompatible: list[str] = []
+    for location, step in steps:
+        pinned = (step.get("with") or {}).get("version")
+        if pinned is not None:
+            pinned_checked += 1
+            if Version(str(pinned)) not in required:
+                incompatible.append(f"{location}={pinned}")
+
+    assert pinned_checked >= 1, (
+        "no pinned setup-uv step found; publish.yml is expected to pin a uv version"
+    )
+    assert incompatible == [], (
+        f"setup-uv version pins below [tool.uv] required-version ({required}): {incompatible}"
+    )

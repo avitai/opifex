@@ -45,7 +45,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.2.0
         with:
           prune-cache: true
-          version: "0.12.21"
+          version: "0.13.4"
 
       - name: Build package
         run: uv build
