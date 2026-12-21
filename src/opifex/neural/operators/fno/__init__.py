@@ -59,6 +59,7 @@ from opifex.neural.operators.fno.spherical import (
     create_weather_sfno,
     quadrature_nodes_and_weights,
     RealSphericalHarmonicTransform,
+    SHTCollectiveStrategy,
     SphericalFourierNeuralOperator,
     SphericalHarmonicConvolution,
 )
@@ -106,6 +107,7 @@ __all__ = [
     "MultiScaleFourierNeuralOperator",
     "ProbabilisticFourierNeuralOperator",
     "RealSphericalHarmonicTransform",
+    "SHTCollectiveStrategy",
     "SpectralNeuralOperator",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
