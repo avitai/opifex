@@ -21,7 +21,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import nnx  # noqa: TC002 — pyproject dep kept eager (project convention)
-from substrax.rng import key_from
+from substrax.rng import stream_key
 
 from opifex.uncertainty.active.acquisition import (
     acquire as _active_acquire,
@@ -72,11 +72,7 @@ def _stochastic_ensemble_from_model(
             pred = pred[:, None]
         predictions.append(pred)
     stacked = jnp.stack(predictions, axis=0)  # (num_samples, batch, output)
-    key = key_from(
-        rngs,
-        streams=("active_acquire", "default", "params", "sample"),
-        context="active-learning ensemble",
-    )
+    key = stream_key(rngs, "active_acquire")
     eps = noise_scale * jax.random.normal(key, stacked.shape)
     return stacked + eps
 
@@ -355,7 +351,6 @@ class ActiveUncertaintyLearner:
             predictive,
             strategy=strategy,
             batch_size=self.acquisition_size,
-            rngs=self.rngs,
             **kwargs,
         )
         return [int(i) for i in batch.indices]

@@ -22,8 +22,7 @@ from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
-from flax import nnx
-from substrax.rng import key_from
+from substrax.rng import require_key
 
 from opifex.uncertainty.scientific.polynomial_chaos import (
     fit_pce_coefficients,
@@ -34,15 +33,12 @@ from opifex.uncertainty.scientific.polynomial_chaos import (
 )
 
 
-_SG_RNG_STREAM = "sg_samples"
-
-
 def fit_galerkin_surrogate(
     *,
     model: Callable[[jax.Array], jax.Array],
     basis: PolynomialChaosBasis,
     num_samples: int,
-    rngs: nnx.Rngs | jax.Array,
+    key: jax.Array,
 ) -> StochasticGalerkinSurrogate:
     """Fit a stochastic-Galerkin (least-squares PCE) surrogate.
 
@@ -58,8 +54,7 @@ def fit_galerkin_surrogate(
             order. The ``coefficients`` field of the input ``basis`` is
             ignored — only ``family`` and ``order`` are read.
         num_samples: Monte-Carlo sample count.
-        rngs: The samples' key, or an ``nnx.Rngs`` whose first stream of
-            ``"sg_samples"``, ``"sample"``, ``"default"`` draws it.
+        key: Single JAX PRNG key for the Monte-Carlo sample draws.
 
     Returns:
         A fitted :class:`StochasticGalerkinSurrogate` whose
@@ -68,9 +63,7 @@ def fit_galerkin_surrogate(
     if num_samples <= 0:
         raise ValueError(f"num_samples must be positive; got {num_samples}.")
 
-    key = key_from(
-        rngs, streams=(_SG_RNG_STREAM, "sample", "default"), context="stochastic-Galerkin samples"
-    )
+    key = require_key(key, name="key")
 
     samples = _sample_from_measure(family=basis.family, key=key, shape=(num_samples,))
     targets = model(samples[:, None])

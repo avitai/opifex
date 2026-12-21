@@ -37,18 +37,18 @@ from artifex.generative_models.models.flow.conditional import (  # noqa: TC002 �
     ConditionalRealNVP,
 )
 from flax import nnx, struct
-from substrax.rng import key_from
+from substrax.rng import stream_key
 
 from opifex.uncertainty.sbi._base import (
     _build_conditional_flow,
     _DEFAULT_BACKEND_NAME,
     _mcmc_posterior_predictive,
     _resolve_sbi_backend,
-    _SAMPLE_STREAMS,
+    _SAMPLE_STREAM,
     _SBIFittedState,
     _simulate_training_data,
     _train_loop,
-    _TRAIN_STREAMS,
+    _TRAIN_STREAM,
 )
 from opifex.uncertainty.sbi.simulators import Simulator  # noqa: TC001 — eager per opifex convention
 from opifex.uncertainty.types import (
@@ -122,7 +122,7 @@ class NeuralLikelihoodEstimator:
             backend=self.backend,
             rngs=rngs,
         )
-        train_key = key_from(rngs, streams=_TRAIN_STREAMS, context="NeuralLikelihoodEstimator.fit")
+        train_key = stream_key(rngs, _TRAIN_STREAM)
         # NLE models ``q(x | theta)`` — the flow's input is ``x`` and the
         # conditioning variable is ``theta`` (the inverse of NPE's roles).
         flow = _build_conditional_flow(
@@ -171,9 +171,7 @@ class NeuralLikelihoodEstimator:
             log_lik = jnp.squeeze(flow.log_prob(x_batch, condition=theta_batch), axis=0)
             return log_lik + log_prior(theta)
 
-        sample_key = key_from(
-            rngs, streams=_SAMPLE_STREAMS, context="NeuralLikelihoodEstimator.predict_distribution"
-        )
+        sample_key = stream_key(rngs, _SAMPLE_STREAM)
         return _mcmc_posterior_predictive(
             log_posterior=log_posterior,
             theta_dim=self.theta_dim,

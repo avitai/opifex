@@ -23,7 +23,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from flax import nnx
 from scipy import special
 from scipy.stats import norm
 
@@ -93,9 +92,7 @@ class TestBALD:
             member_means=(-1.0, 1.0),
             aleatoric_var=0.25,
         )
-        rngs = nnx.Rngs(active_bald=0)
-
-        scores = bald(pd, rngs=rngs)
+        scores = bald(pd)
 
         assert scores.shape == (1,)
         assert jnp.allclose(scores[0], expected, atol=1e-6)
@@ -106,9 +103,7 @@ class TestBALD:
             member_means=(0.5, 0.5),
             aleatoric_var=0.1,
         )
-        rngs = nnx.Rngs(active_bald=0)
-
-        scores = bald(pd, rngs=rngs)
+        scores = bald(pd)
 
         assert expected == pytest.approx(0.0, abs=1e-12)
         assert jnp.allclose(scores, 0.0, atol=1e-7)
@@ -311,13 +306,11 @@ class TestAcquireDispatcher:
 
     def test_dispatches_to_ucb_by_name(self) -> None:
         pd = self._pd()
-        rngs = nnx.Rngs(active_acquire=0)
 
         result = acquire(
             pd,
             strategy=AcquisitionStrategy.UCB,
             batch_size=2,
-            rngs=rngs,
             beta=2.0,
         )
 
@@ -332,12 +325,10 @@ class TestAcquireDispatcher:
 
     def test_dispatches_to_bald(self) -> None:
         pd = self._pd()
-        rngs = nnx.Rngs(active_acquire=0)
         result = acquire(
             pd,
             strategy=AcquisitionStrategy.BALD,
             batch_size=2,
-            rngs=rngs,
         )
         assert result.scores.shape == (4,)
         assert result.indices.shape == (2,)
@@ -345,9 +336,8 @@ class TestAcquireDispatcher:
 
     def test_unknown_strategy_raises(self) -> None:
         pd = self._pd()
-        rngs = nnx.Rngs(active_acquire=0)
         with pytest.raises(ValueError, match="strategy"):
-            acquire(pd, strategy="banana", batch_size=2, rngs=rngs)
+            acquire(pd, strategy="banana", batch_size=2)
 
 
 # ---------------------------------------------------------------------------

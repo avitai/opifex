@@ -151,5 +151,5 @@ def test_sample_joint_deterministic_under_fixed_key() -> None:
 
 def test_sample_joint_requires_named_rng_stream() -> None:
     sim = Simulator(prior_sampler=_prior_sampler, simulate_fn=_simulate_fn)
-    with pytest.raises(ValueError, match="sbi_simulate"):
+    with pytest.raises(KeyError):
         sample_joint(sim, num_simulations=4, rngs=nnx.Rngs(other_stream=0))

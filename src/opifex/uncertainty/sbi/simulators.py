@@ -29,7 +29,7 @@ import jax.numpy as jnp
 from datarax.core import batch_ops
 from datarax.core.element_batch import Batch  # noqa: TC002 — eager per opifex convention
 from flax import nnx  # noqa: TC002 — eager per opifex convention
-from substrax.rng import key_from
+from substrax.rng import stream_key
 
 from opifex.uncertainty.types import metadata_to_dict, MetadataItems
 
@@ -39,7 +39,7 @@ PriorSampler = Callable[[jax.Array, int], jax.Array]
 SimulateFn = Callable[[jax.Array, jax.Array], jax.Array]
 SummaryFn = Callable[[jax.Array], jax.Array]
 
-_SIMULATE_STREAMS: tuple[str, ...] = ("sbi_simulate", "sample", "default")
+_SIMULATE_STREAM: str = "sbi_simulate"
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -112,7 +112,7 @@ def sample_joint(
     Returns a Datarax ``Batch`` where every element pairs ``theta`` with
     its observation ``x`` (and optionally a compressed summary).
 
-    The key comes through :func:`substrax.rng.key_from` with the canonical
+    The key comes through :func:`substrax.rng.stream_key` with the canonical
     SBI stream name ``"sbi_simulate"``.
 
     Args:
@@ -130,11 +130,7 @@ def sample_joint(
     if num_simulations <= 0:
         raise ValueError(f"num_simulations must be positive; got {num_simulations}.")
 
-    sim_key = key_from(
-        rngs,
-        streams=_SIMULATE_STREAMS,
-        context="Simulator.sample_joint",
-    )
+    sim_key = stream_key(rngs, _SIMULATE_STREAM)
     prior_key, sim_step_key = jax.random.split(sim_key)
     theta = simulator.prior_sampler(prior_key, num_simulations)
     if not hasattr(theta, "shape") or theta.ndim < 1 or theta.shape[0] != num_simulations:

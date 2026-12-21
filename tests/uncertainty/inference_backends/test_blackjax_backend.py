@@ -6,7 +6,7 @@ conforms to :class:`opifex.uncertainty.inference_backends.InferenceBackendProtoc
 It must:
 
 * delegate to Artifex's sampler functions (no direct ``blackjax`` import);
-* take every key from an explicit owner through ``substrax.rng.key_from``, so an
+* take every key from an explicit ``nnx.Rngs`` owner through ``substrax.rng.stream_key``, so an
   ``nnx.Rngs`` without a sampling stream is refused rather than seeded silently;
 * return a :class:`BackendResult` carrying the raw posterior samples and a
   populated :class:`BackendDiagnostics`;
@@ -26,7 +26,6 @@ import jax.numpy as jnp
 import pytest
 from artifex.generative_models.core.sampling import effective_sample_size
 from flax import nnx
-from substrax.rng import MissingRngStreamError
 
 from opifex.uncertainty.inference_backends import (
     BackendDiagnostics,
@@ -216,11 +215,13 @@ def test_blackjax_backend_delegates_to_artifex_mala_sampling(
 
 
 def test_blackjax_backend_refuses_rngs_without_a_sampling_stream() -> None:
-    """An ``nnx.Rngs`` holding none of the sampling streams is refused, naming the backend."""
+    """An ``nnx.Rngs`` holding neither ``sample`` nor ``default`` raises ``KeyError``."""
     backend = _make_backend("nuts")
 
-    with pytest.raises(MissingRngStreamError, match="BlackJAXBackend"):
+    with pytest.raises(KeyError):
         backend.fit(_gaussian_log_density, rngs=nnx.Rngs(params=0))
+    with pytest.raises(TypeError, match=r"rngs must be an nnx\.Rngs"):
+        backend.fit(_gaussian_log_density, rngs=jax.random.key(0))  # type: ignore[arg-type]
 
 
 def test_blackjax_backend_predict_distribution_returns_predictive_distribution() -> None:

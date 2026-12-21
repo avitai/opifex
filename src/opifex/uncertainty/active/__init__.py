@@ -17,9 +17,8 @@ Subpackage modules:
   acquisition that ranks candidates by PDE residual magnitude and exposes
   residual + uncertainty metadata.
 
-All RNG-dependent acquisitions take their keys through
-:func:`substrax.rng.key_from` with named streams ``"active_acquire"``,
-``"active_bald"``, ``"active_eig"``.
+All stochastic pure-JAX acquisitions accept an explicit single key
+``key: jax.Array`` guarded by :func:`substrax.rng.require_key`.
 
 Container patterns (GUIDE_ALIGNMENT §5a):
 

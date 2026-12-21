@@ -18,11 +18,12 @@ Field metadata is sourced from :class:`opifex.uncertainty.scientific.fields.Fiel
 from __future__ import annotations
 
 import dataclasses as dc
+from functools import partial
 from typing import Literal, TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-from flax import struct
+from flax import nnx, struct
 
 from opifex.uncertainty.conformal.exchangeability import ExchangeabilityReport  # noqa: TC001
 from opifex.uncertainty.conformal.scores import conformal_quantile
@@ -105,6 +106,12 @@ class FieldSplitConformalState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(
+    jax.tree_util.register_dataclass,
+    data_fields=("_state",),
+    meta_fields=("alpha", "norm", "spatial_axes"),
+)
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class FieldSplitConformalRegressor:
     """Split-conformal regressor for field outputs (PDE solutions).

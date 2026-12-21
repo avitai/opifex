@@ -164,14 +164,14 @@ class PredictionSet:
     not :class:`PredictionSet` (the prediction-set abstraction is for
     classification where set membership is the natural output).
 
-    ``threshold`` is a Python ``float`` (not a 0-d ``jax.Array``) so it can be
-    a static pytree aux_data leaf and a JIT-cache key without
-    array-equality issues.
+    ``threshold`` is a scalar ``jax.Array`` PyTree leaf so ``PredictionSet``
+    traces cleanly under ``jax.jit``, ``nnx.jit``, and ``jax.vmap`` without
+    host concretization or threshold-dependent recompilation.
     """
 
     values: jax.Array
     scores: jax.Array
-    threshold: float = struct.field(pytree_node=False)
+    threshold: jax.Array
     method: str = struct.field(pytree_node=False)
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 

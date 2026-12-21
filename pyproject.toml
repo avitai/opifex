@@ -17,7 +17,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 dependencies = [
-  "jax>=0.11.1",
+  "jax>=0.12.1",
   # 0.12.9 subclasses jax.experimental.hijax.HiPrimitive, which jax exports only up to
   # 0.11.1, so importing flax.nnx fails with 0.12.9 on jax>=0.11.2; 0.12.10 is the first
   # release that picks the primitive name dynamically for the installed jax.
@@ -26,7 +26,7 @@ dependencies = [
   # jax.config.update("jax_pmap_shmap_merge", False). jax removed that config option, so
   # any optax below 0.2.8 raises AttributeError while flax.nnx imports optax, which takes
   # out collection for the entire suite rather than one test.
-  "optax>=0.2.8",
+  "optax>=0.2.9",
   "blackjax>=1.2.5",
   # MCMC and sampling
   "numpy>=1.24.0",
@@ -44,7 +44,7 @@ dependencies = [
   "jaxtyping>=0.2.20",
   # type hints
   "beartype>=0.15.0",
-  "orbax-checkpoint>=0.11.13",
+  "orbax-checkpoint>=0.12.13",
   # checkpointing
   "pyyaml>=6.0.2",
   "tqdm>=4.67.1",
@@ -54,11 +54,11 @@ dependencies = [
   # loads triton's 441 MB native library in every CPU test process, which segfaults
   # the pytest workers during collection. The floor states that requirement so a
   # conservative re-lock cannot silently drop back to 0.1.0.
-  "avitai-artifex>=0.1.24,<0.1.25",
-  "calibrax[publication]>=0.1.34,<0.1.35",
+  "avitai-artifex>=0.1.25,<0.1.26",
+  "calibrax[publication]>=0.1.35,<0.1.36",
   # 0.1.18 moves shuffling to Pipeline(..., shuffle=True), makes DataSourceModule.record_identity
   # abstract, and yields typed Batch instances from Pipeline iteration.
-  "datarax>=0.1.22,<0.1.23",
+  "datarax>=0.1.23,<0.1.24",
   # 0.1.6 adds substrax.runtime, substrax.artifacts and substrax.testing; 0.1.8 substrax.rng
   # and substrax.optim; 0.1.41 substrax.control_flow, the loops the adaptive solvers run on;
   # 0.1.42 the forward-mode gradient in substrax.testing.gradients; 0.1.43 substrax.jacobians,
@@ -67,7 +67,7 @@ dependencies = [
   # substrax.solver (Status, is_successful, combine_statuses, message, guard_unconverged_tangents)
   # and substrax.testing.accuracy.mixed_condition_number; 0.1.46 lifts the jax cap and adds
   # substrax.solver.guard_nonfinite_tangents for JAX 0.12+ custom_root transposition.
-  "substrax>=0.1.46,<0.1.47",
+  "substrax>=0.1.47,<0.1.48",
   # opifex.neural.bayesian scores variational posteriors with distrax. Up to 0.1.8 distrax calls
   # jax.core.valid_jaxtype, which jax 0.11 removed, so a distribution returned from jax.jit or
   # jax.vmap raises AttributeError.
@@ -81,7 +81,7 @@ license = {file = "LICENSE"}
 name = "opifex"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
-version = "0.2.27"
+version = "0.2.28"
 
 [project.optional-dependencies]
 all = ["opifex[cuda12,dev,docs,mlflow,platform,profiling,scientific-data,test]"]
@@ -119,7 +119,7 @@ cuda12 = [
   # lockstep a manual pin was there to guarantee is enforced upstream. An exact pin here also
   # governed everything else, because uv resolves ONE universal lockfile across all extras:
   # it held dev, test and docs at jax 0.8.0 while no workflow installs this extra at all.
-  "jax[cuda12]>=0.11.1",
+  "jax[cuda12]>=0.12.1",
   # The floors below are STRICTER than jax-cuda12-plugin[with-cuda] requires and are kept
   # deliberately; curand and nvtx are not in with-cuda at all. Do not delete them as
   # duplicates.
@@ -171,7 +171,7 @@ dev = [
   # deliberate change, not something a Tuesday should do to the gate.
   "ruff>=0.15.2,<0.16",
   # `substrax-compute` runs the examples on a GPU; the Modal backend needs Modal
-  "substrax[modal]>=0.1.46,<0.1.47",
+  "substrax[modal]>=0.1.47,<0.1.48",
   "twine>=4.0.2"
 ]
 docs = [
@@ -191,7 +191,7 @@ metal = [
 ]
 mlflow = [
   # The MLflow experiment backend records through substrax's MLFlowLogger.
-  "substrax[mlflow]>=0.1.46,<0.1.47"
+  "substrax[mlflow]>=0.1.47,<0.1.48"
 ]
 neural-dft = [
   # Neural DFT specific dependencies for quantum chemistry
@@ -276,7 +276,7 @@ test = [
   "pytest-split>=0.10.0",
   "pytest-timeout>=2.4.0",
   "pytest-xdist>=3.8.0",
-  "substrax[notebooks,testing]>=0.1.46,<0.1.47"
+  "substrax[notebooks,testing]>=0.1.47,<0.1.48"
 ]
 
 [project.scripts]
@@ -900,7 +900,6 @@ max-complexity = 10 # Rule 2 (SRP): functions above this must be decomposed
 "src/opifex/neural/pinns/gst_pinn.py" = ["ANN001", "ANN202", "D417"]
 "src/opifex/neural/pinns/multi_scale.py" = ["ANN001", "ANN202"]
 "src/opifex/neural/pinns/vpinn.py" = ["D417"]
-"src/opifex/optimization/control/mpc.py" = ["ANN001", "ANN003", "ANN202"]
 "src/opifex/optimization/control/system_id.py" = ["ANN001", "ANN202"]
 "src/opifex/optimization/l2o/features.py" = ["ANN202"]
 "src/opifex/optimization/meta_optimization/neural_learner.py" = ["ANN001", "ANN202"]

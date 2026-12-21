@@ -40,7 +40,7 @@ layer = BayesianLinear(in_features=8, out_features=16, prior_std=1.0, rngs=rngs)
 x = jax.random.normal(jax.random.PRNGKey(1), (4, 8))
 
 # Posterior sample (uses the caller-owned RNG bundle).
-sample_rngs = nnx.Rngs(posterior=2)
+sample_rngs = nnx.Rngs(sample=2)
 y_sampled = layer(x, deterministic=False, rngs=sample_rngs)
 
 # Posterior mean (no sampling).

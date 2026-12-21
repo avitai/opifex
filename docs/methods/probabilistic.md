@@ -67,12 +67,12 @@ layer = BayesianLinear(
 )
 
 # Forward pass with weight sampling. The caller owns the RNG and passes
-# either an ``nnx.Rngs`` bundle (which advances its ``posterior`` stream
-# across calls) or an explicit ``jax.Array`` key. Mode follows the
-# canonical ``nnx.Dropout`` convention: a per-call ``deterministic``
-# overrides the module's stored attribute set by the NNX inference toggle.
+# an ``nnx.Rngs`` bundle (which advances its ``sample`` stream across
+# calls, falling back to ``default``). Mode follows the canonical
+# ``nnx.Dropout`` convention: a per-call ``deterministic`` overrides the
+# module's stored attribute set by the NNX inference toggle.
 x = jax.random.normal(jax.random.PRNGKey(0), (32, 10))
-sample_rngs = nnx.Rngs(posterior=0)
+sample_rngs = nnx.Rngs(sample=0)
 output_sampled = layer(x, deterministic=False, rngs=sample_rngs)
 
 # Forward pass at the posterior mean (no sampling).
@@ -218,7 +218,7 @@ model = BayesianLinear(in_features=4, out_features=1, rngs=rngs)
 x = jax.random.normal(jax.random.PRNGKey(0), (8, 4))
 
 # predictions shape: (num_samples, batch_size, output_dim)
-sample_rngs = nnx.Rngs(posterior=0)
+sample_rngs = nnx.Rngs(sample=0)
 predictions = jnp.stack([model(x, rngs=sample_rngs) for _ in range(100)])
 
 # Compute epistemic uncertainty (model uncertainty).

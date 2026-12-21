@@ -7,10 +7,10 @@ dense / Fourier-spectral block.
 RNG safety:
 
 * Constructor ``rngs`` initializes parameters only.
-* Stochastic sampling takes every key through :func:`substrax.rng.key_from`:
-  a caller-owned ``nnx.Rngs`` (advancing the ``"posterior"`` stream) or an
-  explicit ``jax.Array`` key. No hidden ``jax.random.PRNGKey(...)`` seeds in
-  the production path.
+* Stochastic sampling takes every key through :func:`substrax.rng.stream_key`
+  from a caller-owned ``nnx.Rngs`` (or the module's stored ``"sample"``
+  stream, falling back to ``"default"``). No hidden ``jax.random.PRNGKey(...)``
+  seeds in the production path.
 
 KL math: delegated to
 :func:`opifex.uncertainty.kernels.bayesian.diagonal_gaussian_kl` which itself
@@ -23,13 +23,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from substrax.rng import key_from
+from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.uncertainty.kernels.bayesian import diagonal_gaussian_kl, sample_diagonal_gaussian
-
-
-# Named-stream resolution order for posterior sampling.
-_POSTERIOR_STREAMS: tuple[str, ...] = ("posterior", "sample", "default")
 
 
 class BayesianLinear(nnx.Module):
@@ -84,14 +80,14 @@ class BayesianLinear(nnx.Module):
         # threading rngs through every forward; the stream advances per call so
         # repeated forwards draw fresh Monte-Carlo samples. A per-call ``rngs``
         # still overrides this stored stream.
-        self.rngs = nnx.Rngs(posterior=rngs.params())
+        self.rngs = nnx.Rngs(sample=rngs.params())
 
     def __call__(
         self,
         x: jax.Array,
         *,
         deterministic: bool | None = None,
-        rngs: nnx.Rngs | jax.Array | None = None,
+        rngs: nnx.Rngs | None = None,
     ) -> jax.Array:
         """Forward pass; samples weights unless the resolved mode is deterministic.
 
@@ -111,11 +107,7 @@ class BayesianLinear(nnx.Module):
             weight = self.weight_mean[...]
             bias = self.bias_mean[...]
         else:
-            key = key_from(
-                rngs if rngs is not None else self.rngs,
-                streams=_POSTERIOR_STREAMS,
-                context="BayesianLinear sampling",
-            )
+            key = stream_key(rngs if rngs is not None else self.rngs, SAMPLE_STREAM)
             weight_key, bias_key = jax.random.split(key)
             weight = sample_diagonal_gaussian(
                 self.weight_mean[...], self.weight_logvar[...], weight_key
@@ -232,14 +224,14 @@ class BayesianSpectralConvolution(nnx.Module):
         # Independent posterior-sampling stream stored as module state (mirrors
         # nnx.Dropout / BayesianLinear): enables sampling on a plain ``layer(x)``
         # call without threading rngs; a per-call ``rngs`` still overrides it.
-        self.rngs = nnx.Rngs(posterior=rngs.params())
+        self.rngs = nnx.Rngs(sample=rngs.params())
 
     def __call__(
         self,
         x: jax.Array,
         *,
         deterministic: bool | None = None,
-        rngs: nnx.Rngs | jax.Array | None = None,
+        rngs: nnx.Rngs | None = None,
     ) -> jax.Array:
         """Apply Bayesian Fourier-spectral convolution to ``x``.
 
@@ -257,11 +249,7 @@ class BayesianSpectralConvolution(nnx.Module):
         if is_deterministic:
             weights = self._mean_weights()
         else:
-            key = key_from(
-                rngs if rngs is not None else self.rngs,
-                streams=_POSTERIOR_STREAMS,
-                context="BayesianSpectralConvolution sampling",
-            )
+            key = stream_key(rngs if rngs is not None else self.rngs, SAMPLE_STREAM)
             weights = self._sample_weights(key)
 
         return _spectral_convolve(x, weights, modes=self.modes)

@@ -37,9 +37,8 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from flax import nnx, struct
+from flax import struct
 from jax.scipy.stats import norm as jnorm
-from substrax.rng import key_from
 from tensorflow_probability.substrates.jax.math import erfcx
 
 from opifex.uncertainty.types import metadata_to_dict, MetadataItems, PredictiveDistribution
@@ -288,32 +287,21 @@ def _moment_matched_gaussian_entropy(
 
 def bald(
     predictive_dist: PredictiveDistribution,
-    *,
-    rngs: nnx.Rngs | jax.Array,
 ) -> jax.Array:
     r"""Bayesian Active Learning by Disagreement (regression-ensemble form).
 
     BALD scores the mutual information between the prediction and the
     model parameters (Houlsby, Hernandez-Lobato & Ghahramani 2014, ICML).
     This implementation targets the regression ensemble carried by
-    :class:`PredictiveDistribution.samples` because that's the shape every
-    Phase-7 Bayesian backend already produces. The mutual information is
+    :class:`PredictiveDistribution.samples`. The mutual information is
 
     .. math::
         \mathrm{BALD}(x) = H[\hat p(y \mid x)] - \mathbb{E}_{\theta} [H[p(y \mid x, \theta)]]
 
     where the predictive marginal entropy uses the moment-matched
     Gaussian approximation and the per-sample entropies are exact
-    Gaussians with the carried
-    aleatoric variance. The ``rngs`` argument is unused in the
-    closed-form regression branch but is retained for API parity with
-    sampling-based variants (it is consumed eagerly so callers see no
-    spurious key reuse).
+    Gaussians with the carried aleatoric variance.
     """
-    # Eagerly consume one key from the bald stream so downstream callers
-    # never reuse a key across batch acquisitions.
-    _ = key_from(rngs, streams=("active_bald", "active_acquire", "default"), context="BALD")
-
     if predictive_dist.samples is None:
         raise ValueError("BALD requires PredictiveDistribution.samples (ensemble members).")
 
@@ -351,7 +339,6 @@ def _max_variance_scores(predictive_dist: PredictiveDistribution) -> jax.Array:
 def _dispatch_scores(
     predictive_dist: PredictiveDistribution,
     strategy: AcquisitionStrategy,
-    rngs: nnx.Rngs | jax.Array,
     **kwargs: Any,
 ) -> jax.Array:
     """Dispatch table from strategy enum to acquisition kernel.
@@ -361,7 +348,7 @@ def _dispatch_scores(
     every other strategy that produces "higher = more informative".
     """
     dispatch: dict[AcquisitionStrategy, Callable[[], jax.Array]] = {
-        AcquisitionStrategy.BALD: lambda: bald(predictive_dist, rngs=rngs),
+        AcquisitionStrategy.BALD: lambda: bald(predictive_dist),
         AcquisitionStrategy.EI: lambda: expected_improvement(
             predictive_dist, best_value=kwargs["best_value"]
         ),
@@ -390,7 +377,6 @@ def acquire(
     *,
     strategy: AcquisitionStrategy | str,
     batch_size: int,
-    rngs: nnx.Rngs | jax.Array,
     metadata: MetadataItems = (),
     **kwargs: Any,
 ) -> AcquiredBatch:
@@ -414,7 +400,7 @@ def acquire(
         except ValueError as e:
             raise ValueError(f"Unknown acquisition strategy: {strategy!r}") from e
 
-    scores = _dispatch_scores(predictive_dist, strategy, rngs, **kwargs)
+    scores = _dispatch_scores(predictive_dist, strategy, **kwargs)
     # Top-K descending. ``jnp.argsort`` is ascending; take the tail.
     flat = scores.reshape(scores.shape[0], -1).mean(axis=-1) if scores.ndim != 1 else scores
     k = min(batch_size, int(flat.shape[0]))

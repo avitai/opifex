@@ -27,8 +27,7 @@ from typing import Any, Protocol
 
 import jax
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002
-from substrax.rng import key_from
+from substrax.rng import require_key
 
 from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001
 
@@ -71,7 +70,7 @@ def expected_information_gain(
     design: jax.Array,
     prior_samples: jax.Array,
     noise_std: float,
-    rngs: nnx.Rngs | jax.Array,
+    key: jax.Array,
     num_outer_samples: int | None = None,
 ) -> jax.Array:
     r"""Monte-Carlo estimator of the Expected Information Gain.
@@ -97,11 +96,7 @@ def expected_information_gain(
     """
     if noise_std <= 0:
         raise ValueError(f"noise_std must be positive; got {noise_std!r}")
-    key = key_from(
-        rngs,
-        streams=("active_eig", "active_acquire", "default"),
-        context="expected_information_gain",
-    )
+    key = require_key(key, name="key")
     num_prior = int(prior_samples.shape[0])
     outer_n = num_prior if num_outer_samples is None else int(num_outer_samples)
     outer_n = min(outer_n, num_prior)
@@ -168,7 +163,6 @@ def bayesian_experimental_design_loop(
     oracle: Callable[[jax.Array], jax.Array],
     acquisition: Callable[[PredictiveDistribution], jax.Array],
     num_rounds: int,
-    rngs: nnx.Rngs | jax.Array,
 ) -> BayesianExperimentalDesignResult:
     r"""Ask-tell Bayesian-experimental-design / BO loop.
 
@@ -181,18 +175,9 @@ def bayesian_experimental_design_loop(
        per-candidate mean predictive variance.
     4. Query the oracle at the chosen candidate.
     5. Update the surrogate with ``(x_new, y_new)``.
-
-    ``rngs`` is consumed up-front to keep the loop deterministic given
-    a fixed key (the acquisition function itself is responsible for any
-    internal stochasticity).
     """
     if num_rounds <= 0:
         raise ValueError(f"num_rounds must be positive; got {num_rounds!r}")
-    _ = key_from(
-        rngs,
-        streams=("active_acquire", "default"),
-        context="bayesian_experimental_design_loop",
-    )
 
     acquired_indices: list[int] = []
     acquired_x: list[jax.Array] = []

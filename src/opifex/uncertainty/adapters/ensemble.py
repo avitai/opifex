@@ -47,7 +47,7 @@ from typing import Protocol, TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 from flax import nnx, struct
-from substrax.rng import key_from
+from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
 from opifex.uncertainty._predictive import ensemble_predictive
@@ -56,9 +56,6 @@ from opifex.uncertainty.types import MetadataItems, PredictiveDistribution  # no
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-
-_SWAG_STREAMS = ("sample", "default")
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +331,7 @@ class _WrappedSWAGModel:
 
     def predict_distribution(self, x: jax.Array, *, rngs: nnx.Rngs) -> PredictiveDistribution:
         """Return the SWAG predictive distribution by sampling the weight posterior at ``x``."""
-        key = key_from(rngs, streams=_SWAG_STREAMS, context="SWAGAdapter.predict_distribution")
+        key = stream_key(rngs, SAMPLE_STREAM)
         weight_samples = self._sample_weights(key)
 
         def _forward(_carry: None, flat_params: jax.Array) -> tuple[None, jax.Array]:

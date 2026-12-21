@@ -24,18 +24,15 @@ import jax
 import jax.numpy as jnp
 from flax import nnx, struct
 from scipy import stats as scipy_stats
-from substrax.rng import key_from
+from substrax.rng import stream_key
 
+from opifex.uncertainty.sbi._base import _SAMPLE_STREAM, _SIMULATE_STREAM
 from opifex.uncertainty.sbi.posterior_estimation import NeuralPosteriorEstimator  # noqa: TC001
 from opifex.uncertainty.sbi.simulators import Simulator  # noqa: TC001
 from opifex.uncertainty.types import (
     metadata_to_dict,
     MetadataItems,
 )
-
-
-_SIMULATE_STREAMS: tuple[str, ...] = ("sbi_simulate", "sample", "default")
-_SAMPLE_STREAMS: tuple[str, ...] = ("sbi_sample", "sample", "default")
 
 
 @struct.dataclass(slots=True, kw_only=True)
@@ -139,12 +136,8 @@ def simulation_based_calibration(
         :class:`SBCResult` with rank statistics + per-dim KS statistics.
 
     """
-    sim_key = key_from(
-        rngs, streams=_SIMULATE_STREAMS, context="simulation_based_calibration.simulate"
-    )
-    sample_key = key_from(
-        rngs, streams=_SAMPLE_STREAMS, context="simulation_based_calibration.sample"
-    )
+    sim_key = stream_key(rngs, _SIMULATE_STREAM)
+    sample_key = stream_key(rngs, _SAMPLE_STREAM)
 
     prior_key, simulate_key = jax.random.split(sim_key)
     theta_star = simulator.prior_sampler(prior_key, num_runs)
@@ -206,12 +199,8 @@ def expected_posterior_contraction(
     can be slightly negative under finite-sample noise (no clipping here
     — leave the raw signal for the caller).
     """
-    sim_key = key_from(
-        rngs, streams=_SIMULATE_STREAMS, context="expected_posterior_contraction.simulate"
-    )
-    sample_key = key_from(
-        rngs, streams=_SAMPLE_STREAMS, context="expected_posterior_contraction.sample"
-    )
+    sim_key = stream_key(rngs, _SIMULATE_STREAM)
+    sample_key = stream_key(rngs, _SAMPLE_STREAM)
 
     prior_key, simulate_key, prior_var_key = jax.random.split(sim_key, 3)
     theta_star = simulator.prior_sampler(prior_key, num_observations)

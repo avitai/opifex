@@ -25,7 +25,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from substrax.rng import key_from
+from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.neural.bayesian.config import FidelityConfig, MultiFidelityConfig
 from opifex.uncertainty.layers.bayesian import BayesianLinear
@@ -33,7 +33,8 @@ from opifex.uncertainty.objectives import ObjectiveConfig, UQLossComponents
 from opifex.uncertainty.types import PredictiveDistribution, PredictiveMode
 
 
-_PINN_RNG_STREAMS = ("sample", "default")
+_NOISE_STREAM = "noise"
+_ACTIVE_LEARNING_STREAM = "active_learning"
 
 # Boundary-condition types supported by :func:`compute_boundary_residual`.
 # Dirichlet uses the field value directly; Neumann/Robin need the model's
@@ -209,7 +210,7 @@ def _apply_pinn_layer(
     x: jax.Array,
     *,
     deterministic: bool | None = None,
-    rngs: nnx.Rngs | jax.Array | None = None,
+    rngs: nnx.Rngs | None = None,
 ) -> jax.Array:
     """Apply a Bayesian or deterministic PINN dense layer."""
     if isinstance(layer, BayesianLinear):
@@ -706,9 +707,7 @@ class ProbabilisticPINN(nnx.Module):
                 metadata=(("method", "deterministic"), ("num_samples", 1)),
             )
 
-        key = key_from(
-            rngs, streams=_PINN_RNG_STREAMS, context="ProbabilisticPINN.predict_distribution"
-        )
+        key = stream_key(rngs, SAMPLE_STREAM)
         sample_keys = jax.random.split(key, num_samples)
         # Every Monte Carlo draw samples, whatever mode the layers are in.
         samples = jnp.stack(
@@ -962,7 +961,7 @@ class ProbabilisticPINN(nnx.Module):
         clean_pred = self._forward(x, deterministic=True)
 
         # Noisy prediction; the perturbation key comes from the caller's rngs.
-        key = key_from(rngs, streams=("noise", "default"), context="robust_loss noise")
+        key = stream_key(rngs, _NOISE_STREAM)
         noise = jax.random.normal(key, x.shape) * noise_scale
         x_noisy = x + noise
         noisy_pred = self._forward(x_noisy, deterministic=True)
@@ -1101,7 +1100,7 @@ class RobustPINNOptimizer(nnx.Module):
         prediction to a Gaussian perturbation drawn from caller-owned
         ``rngs``; no hidden seed.
         """
-        key = key_from(rngs, streams=("noise", "default"), context="robustness penalty noise")
+        key = stream_key(rngs, _NOISE_STREAM)
         noise = jax.random.normal(key, x.shape) * noise_scale
         x_noisy = x + noise
 
@@ -1161,11 +1160,7 @@ class RobustPINNOptimizer(nnx.Module):
                 pred_result.get("std", jnp.zeros(x_candidates.shape[0])),
             )
         else:
-            key = key_from(
-                rngs,
-                streams=("active_learning", "default"),
-                context="active learning random selection",
-            )
+            key = stream_key(rngs, _ACTIVE_LEARNING_STREAM)
             uncertainties = jax.random.uniform(key, (x_candidates.shape[0],))
 
         if uncertainties.ndim > 1:

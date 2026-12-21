@@ -586,11 +586,11 @@ layer = BayesianLinear(
 )
 
 # Forward pass samples from the weight posterior; the caller owns the RNG
-# (an ``nnx.Rngs`` advancing the ``posterior`` stream, or an explicit
-# ``jax.Array`` key). Mode follows the canonical ``nnx.Dropout``
-# convention: per-call ``deterministic`` overrides the module attribute.
+# (an ``nnx.Rngs`` advancing the ``sample`` stream, or falling back to
+# ``default``). Mode follows the canonical ``nnx.Dropout`` convention:
+# per-call ``deterministic`` overrides the module attribute.
 x_in = jnp.ones((8, 10))
-sample_rngs = nnx.Rngs(posterior=0)
+sample_rngs = nnx.Rngs(sample=0)
 output = layer(x_in, deterministic=False, rngs=sample_rngs)
 
 # For posterior-mean prediction (no sampling)

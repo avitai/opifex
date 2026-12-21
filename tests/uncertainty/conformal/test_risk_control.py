@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import dataclasses as dc
 import re
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -163,35 +164,97 @@ def test_select_threshold_rcps_returns_smallest_safe_threshold() -> None:
 
 
 def test_rcps_fails_closed_on_nan_underfilled_and_infeasible_losses() -> None:
-    """RCPS must return NaN and feasible=False instead of silently returning thresholds[0]."""
+    """RCPS returns +inf on finite infeasible inputs (debug_nans-safe) and NaN on NaN inputs."""
     rc = _import_risk_control()
     thresholds = jnp.linspace(0.0, 1.0, 11)
     config = rc.RiskControlConfig(alpha=0.1, delta=0.1, loss_name="abs_excess")
 
     # Underfilled Hoeffding: n=50 < ceil(ln(10) / 0.02) = 116 -> UCB > 0.1 even for zero loss.
-    underfilled = rc.select_threshold_rcps(
-        thresholds=thresholds,
-        losses=jnp.zeros((50, 11)),
-        config=config,
-    )
+    with jax.debug_nans(True):
+        underfilled = rc.select_threshold_rcps(
+            thresholds=thresholds,
+            losses=jnp.zeros((50, 11)),
+            config=config,
+        )
     assert not bool(underfilled.feasible)
-    assert bool(jnp.isnan(underfilled.threshold))
-    assert bool(jnp.isnan(underfilled.upper_confidence_bound))
+    assert bool(jnp.isposinf(underfilled.threshold))
+    assert bool(jnp.isposinf(underfilled.upper_confidence_bound))
 
-    # NaN losses must fail closed even when sample count exceeds the Hoeffding floor.
+    # NaN losses must propagate NaN and feasible=False even when sample count exceeds floor.
     nan_losses = jnp.zeros((200, 11)).at[0, 5].set(jnp.nan)
     nan_state = rc.select_threshold_rcps(thresholds=thresholds, losses=nan_losses, config=config)
     assert not bool(nan_state.feasible)
     assert bool(jnp.isnan(nan_state.threshold))
 
-    # Irreducible loss = 1.0 everywhere cannot meet alpha = 0.1.
-    infeasible = rc.select_threshold_rcps(
-        thresholds=thresholds,
-        losses=jnp.ones((200, 11)),
-        config=config,
-    )
+    # Irreducible loss = 1.0 everywhere cannot meet alpha = 0.1 -> +inf and feasible=False.
+    with jax.debug_nans(True):
+        infeasible = rc.select_threshold_rcps(
+            thresholds=thresholds,
+            losses=jnp.ones((200, 11)),
+            config=config,
+        )
     assert not bool(infeasible.feasible)
-    assert bool(jnp.isnan(infeasible.threshold))
+    assert bool(jnp.isposinf(infeasible.threshold))
+
+
+@pytest.mark.parametrize("bound", ["hoeffding", "hoeffding_bentkus", "wsr"])
+def test_select_threshold_rcps_supports_all_bounds_under_jit_vmap_and_debug_nans(
+    bound: Any,
+) -> None:
+    """Hoeffding, Hoeffding-Bentkus, and WSR bounds run under jit/vmap/debug_nans/strict."""
+    rc = _import_risk_control()
+    thresholds = jnp.linspace(0.0, 1.0, 11)
+    losses = _monotonic_per_sample_losses(thresholds=thresholds, n_samples=256, seed=7)
+    config = rc.RiskControlConfig(alpha=0.15, delta=0.05, loss_name="bounded_loss")
+
+    with jax.debug_nans(True), jax.numpy_dtype_promotion("strict"):
+        state = jax.jit(
+            lambda loss_mat: rc.select_threshold_rcps(
+                thresholds=thresholds, losses=loss_mat, config=config, bound=bound
+            )
+        )(losses)
+    assert bool(state.feasible)
+    assert float(state.upper_confidence_bound) <= 0.15
+    assert dict(state.metadata)["bound"] == bound
+
+    # Tighter concentration bounds (HB, WSR) must not exceed the Hoeffding threshold.
+    hoeff_state = rc.select_threshold_rcps(
+        thresholds=thresholds, losses=losses, config=config, bound="hoeffding"
+    )
+    assert float(state.threshold) <= float(hoeff_state.threshold) + 1e-7
+
+    # Reduced-precision losses (bfloat16 / float16) must not trigger strict dtype errors
+    # when calibrax's sequential bounds promote to float32 while empirical stays reduced.
+    for reduced_dtype in (jnp.bfloat16, jnp.float16):
+        with jax.debug_nans(True), jax.numpy_dtype_promotion("strict"):
+            reduced_state = jax.jit(
+                lambda loss_mat: rc.select_threshold_rcps(
+                    thresholds=thresholds, losses=loss_mat, config=config, bound=bound
+                )
+            )(losses.astype(reduced_dtype))
+        assert bool(jnp.isfinite(reduced_state.upper_confidence_bound)) or bool(
+            jnp.isposinf(reduced_state.upper_confidence_bound)
+        )
+
+
+def test_select_threshold_rcps_rejects_unknown_bound_and_empty_inputs() -> None:
+    """Unknown bound name and empty inputs raise ValueError eagerly."""
+    rc = _import_risk_control()
+    thresholds = jnp.linspace(0.0, 1.0, 5)
+    losses = jnp.zeros((20, 5))
+    config = rc.RiskControlConfig(alpha=0.1, delta=0.05, loss_name="loss")
+
+    with pytest.raises(ValueError, match="Unknown bound"):
+        rc.select_threshold_rcps(
+            thresholds=thresholds,
+            losses=losses,
+            config=config,
+            bound="bogus",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="thresholds"):
+        rc.select_threshold_rcps(thresholds=jnp.zeros((0,)), losses=losses, config=config)
+    with pytest.raises(ValueError, match="losses"):
+        rc.select_threshold_rcps(thresholds=thresholds, losses=jnp.zeros((0, 5)), config=config)
 
 
 def test_select_threshold_rcps_handles_duplicate_thresholds_accurately() -> None:
@@ -235,15 +298,16 @@ def test_select_threshold_crc_controls_finite_sample_risk_and_vmaps() -> None:
         )
 
     # Infeasible when B/(n+1) > alpha (e.g., n=5, B=1.0 -> min CRC risk = 1/6 > 0.1).
-    small_state = rc.select_threshold_crc(
-        thresholds=thresholds,
-        losses=jnp.zeros((5, 21)),
-        config=config,
-    )
+    with jax.debug_nans(True):
+        small_state = rc.select_threshold_crc(
+            thresholds=thresholds,
+            losses=jnp.zeros((5, 21)),
+            config=config,
+        )
     assert not bool(small_state.feasible)
-    assert bool(jnp.isnan(small_state.threshold))
+    assert bool(jnp.isposinf(small_state.threshold))
 
-    # vmap compatibility over trials.
+    # vmap compatibility over trials directly via select_threshold_crc.
     batched_losses = jnp.stack(
         [
             _monotonic_per_sample_losses(thresholds=thresholds, n_samples=50, seed=s)
@@ -251,8 +315,10 @@ def test_select_threshold_crc_controls_finite_sample_risk_and_vmaps() -> None:
         ]
     )
     batched = jax.vmap(
-        lambda loss_mat: rc.crc_threshold_kernel(
-            thresholds=thresholds, losses=loss_mat, alpha=0.1, loss_upper_bound=1.0
+        lambda loss_mat: (
+            rc.select_threshold_crc(
+                thresholds=thresholds, losses=loss_mat, config=config, loss_upper_bound=1.0
+            ).threshold
         )
     )(batched_losses)
     assert batched.shape == (3,)
@@ -396,13 +462,15 @@ def test_bootstrap_threshold_ci_vmaps_over_keys() -> None:
         assert float(hi[index]) == pytest.approx(float(one_hi))
 
 
-def test_bootstrap_threshold_ci_advances_an_rngs_under_nnx_jit() -> None:
+def test_bootstrap_threshold_ci_advances_an_rngs_stream_under_nnx_jit() -> None:
     from substrax.testing import TraceCounter
 
     rc = _import_risk_control()
     counter = TraceCounter()
     interval = nnx.jit(
-        counter.wrap(lambda samples, rngs: rc.bootstrap_threshold_ci(samples=samples, key=rngs))
+        counter.wrap(
+            lambda samples, rngs: rc.bootstrap_threshold_ci(samples=samples, key=rngs.sample())
+        )
     )
     samples = _normal_samples()
     rngs = nnx.Rngs(sample=5)
@@ -413,11 +481,14 @@ def test_bootstrap_threshold_ci_advances_an_rngs_under_nnx_jit() -> None:
         second = interval(samples, rngs)
 
     eager_rngs = nnx.Rngs(sample=5)
-    eager_first = rc.bootstrap_threshold_ci(samples=samples, key=eager_rngs)
-    eager_second = rc.bootstrap_threshold_ci(samples=samples, key=eager_rngs)
+    eager_first = rc.bootstrap_threshold_ci(samples=samples, key=eager_rngs.sample())
+    eager_second = rc.bootstrap_threshold_ci(samples=samples, key=eager_rngs.sample())
     assert [float(v) for v in first] == pytest.approx([float(v) for v in eager_first])
     assert [float(v) for v in second] == pytest.approx([float(v) for v in eager_second])
     assert [float(v) for v in first] != [float(v) for v in second]
+
+    with pytest.raises(TypeError, match=r"nnx\.Rngs"):
+        rc.bootstrap_threshold_ci(samples=samples, key=rngs)  # type: ignore[arg-type]
 
 
 def test_bootstrap_threshold_ci_bounds_have_unit_gradient_mass() -> None:
@@ -450,8 +521,8 @@ def test_select_threshold_rcps_is_vmap_compatible() -> None:
     )
     config = rc.RiskControlConfig(alpha=0.1, delta=0.05, loss_name="abs_excess")
     chosen = jax.vmap(
-        lambda losses: rc.rcps_threshold_kernel(
-            thresholds=thresholds, losses=losses, alpha=config.alpha, delta=config.delta
+        lambda losses: (
+            rc.select_threshold_rcps(thresholds=thresholds, losses=losses, config=config).threshold
         )
     )(losses_batched)
     assert chosen.shape == (3,)
@@ -467,14 +538,15 @@ def test_public_conformal_surface_includes_risk_control_components() -> None:
     from opifex.uncertainty import conformal
 
     expected = {
+        "RCPSBound",
         "RiskControlConfig",
         "RiskControllerState",
         "hoeffding_upper_bound",
         "select_threshold_rcps",
-        "rcps_threshold_kernel",
         "select_threshold_crc",
-        "crc_threshold_kernel",
         "bootstrap_threshold_ci",
     }
     missing = expected - set(dir(conformal))
     assert not missing, f"missing public risk-control symbols: {sorted(missing)}"
+    assert not hasattr(conformal, "rcps_threshold_kernel")
+    assert not hasattr(conformal, "crc_threshold_kernel")

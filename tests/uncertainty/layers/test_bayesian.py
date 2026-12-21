@@ -8,7 +8,7 @@ RNG safety:
 * Constructor ``rngs`` initializes parameters only.
 * Stochastic sampling routes through caller-owned ``nnx.Rngs`` (advancing
   the named ``"posterior"`` stream) or an explicit ``jax.Array`` key.
-* Resolution goes through ``substrax.rng.key_from``: an ``nnx.Rngs`` without a
+* Resolution goes through ``substrax.rng.stream_key``: an ``nnx.Rngs`` without a
   sampling stream is refused, naming the layer.
 * No seed written into library code: ``tests/core/test_nnx_source_rules.py`` applies
   substrax's ``seed-literal`` rule to all of ``src/opifex``.
@@ -24,7 +24,6 @@ import jax
 import jax.numpy as jnp
 import pytest
 from flax import nnx
-from substrax.rng import MissingRngStreamError
 
 from opifex.uncertainty.kernels.bayesian import diagonal_gaussian_kl
 from opifex.uncertainty.layers.bayesian import BayesianLinear, BayesianSpectralConvolution
@@ -58,27 +57,33 @@ def test_deterministic_mode_returns_identical_outputs() -> None:
 def test_sampling_with_nnx_rngs_produces_different_outputs_when_stream_advances() -> None:
     layer = _make_layer()
     x = jnp.ones((2, 4))
-    rngs = nnx.Rngs(posterior=42)
+    rngs = nnx.Rngs(sample=42)
     out_a = layer(x, rngs=rngs)
     out_b = layer(x, rngs=rngs)
     assert not jnp.array_equal(out_a, out_b)
 
 
-def test_sampling_with_explicit_jax_key_is_deterministic_given_key() -> None:
+def test_sampling_with_same_seeded_rngs_is_deterministic() -> None:
     layer = _make_layer()
     x = jnp.ones((2, 4))
-    key = jax.random.PRNGKey(7)
-    out_a = layer(x, rngs=key)
-    out_b = layer(x, rngs=key)
+    out_a = layer(x, rngs=nnx.Rngs(sample=7))
+    out_b = layer(x, rngs=nnx.Rngs(sample=7))
     assert jnp.array_equal(out_a, out_b)
 
 
-def test_sampling_with_different_explicit_keys_produces_different_outputs() -> None:
+def test_sampling_with_different_rngs_seeds_produces_different_outputs() -> None:
     layer = _make_layer()
     x = jnp.ones((2, 4))
-    out_a = layer(x, rngs=jax.random.PRNGKey(0))
-    out_b = layer(x, rngs=jax.random.PRNGKey(1))
+    out_a = layer(x, rngs=nnx.Rngs(sample=0))
+    out_b = layer(x, rngs=nnx.Rngs(sample=1))
     assert not jnp.array_equal(out_a, out_b)
+
+
+def test_sampling_rejects_bare_jax_key() -> None:
+    layer = _make_layer()
+    x = jnp.ones((2, 4))
+    with pytest.raises(TypeError, match=r"rngs must be an nnx\.Rngs"):
+        layer(x, rngs=jax.random.key(0))  # type: ignore[arg-type]
 
 
 def test_sampling_without_rngs_uses_stored_stream_for_fresh_samples() -> None:
@@ -102,12 +107,12 @@ def test_stored_stream_is_independent_of_caller_rngs() -> None:
     assert out.shape == (2, 3)
 
 
-def test_sampling_refuses_rngs_without_a_posterior_stream() -> None:
-    """An ``nnx.Rngs`` holding none of the sampling streams is refused, naming the layer."""
+def test_sampling_refuses_rngs_without_a_sample_stream() -> None:
+    """An ``nnx.Rngs`` holding neither ``sample`` nor ``default`` raises ``KeyError``."""
     layer = _make_layer()
     x = jnp.ones((2, 4))
 
-    with pytest.raises(MissingRngStreamError, match="BayesianLinear"):
+    with pytest.raises(KeyError):
         layer(x, rngs=nnx.Rngs(params=0))
 
 
@@ -246,19 +251,25 @@ def test_bayesian_spectral_deterministic_mode_returns_identical_outputs() -> Non
 def test_bayesian_spectral_sampling_with_nnx_rngs_varies_across_calls() -> None:
     layer = _make_spectral_2d()
     x = jnp.ones((1, 2, 8, 8))
-    rngs = nnx.Rngs(posterior=0)
+    rngs = nnx.Rngs(sample=0)
     a = layer(x, rngs=rngs)
     b = layer(x, rngs=rngs)
     assert not jnp.array_equal(a, b)
 
 
-def test_bayesian_spectral_sampling_with_explicit_key_is_deterministic_given_key() -> None:
+def test_bayesian_spectral_sampling_with_same_seeded_rngs_is_deterministic() -> None:
     layer = _make_spectral_2d()
     x = jnp.ones((1, 2, 8, 8))
-    key = jax.random.PRNGKey(7)
-    a = layer(x, rngs=key)
-    b = layer(x, rngs=key)
+    a = layer(x, rngs=nnx.Rngs(sample=7))
+    b = layer(x, rngs=nnx.Rngs(sample=7))
     assert jnp.array_equal(a, b)
+
+
+def test_bayesian_spectral_sampling_rejects_bare_jax_key() -> None:
+    layer = _make_spectral_2d()
+    x = jnp.ones((1, 2, 8, 8))
+    with pytest.raises(TypeError, match=r"rngs must be an nnx\.Rngs"):
+        layer(x, rngs=jax.random.key(7))  # type: ignore[arg-type]
 
 
 def test_bayesian_spectral_sampling_without_rngs_uses_stored_stream() -> None:
@@ -327,12 +338,12 @@ def test_bayesian_spectral_1d_does_not_create_negative_h_weights() -> None:
     assert not hasattr(layer, "weight_neg_h_mean")
 
 
-def test_bayesian_spectral_refuses_rngs_without_a_posterior_stream() -> None:
-    """The spectral layer refuses an ``nnx.Rngs`` without a sampling stream, naming itself."""
+def test_bayesian_spectral_refuses_rngs_without_a_sample_stream() -> None:
+    """The spectral layer refuses an ``nnx.Rngs`` without ``sample`` or ``default``."""
     layer = _make_spectral_2d()
     x = jnp.ones((1, 2, 8, 8))
 
-    with pytest.raises(MissingRngStreamError, match="BayesianSpectralConvolution"):
+    with pytest.raises(KeyError):
         layer(x, rngs=nnx.Rngs(params=0))
 
 

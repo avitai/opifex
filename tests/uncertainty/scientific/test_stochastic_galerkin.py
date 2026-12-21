@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import pytest
 from flax import nnx
 
 from opifex.uncertainty.scientific.polynomial_chaos import (
@@ -45,41 +46,33 @@ def test_stochastic_galerkin_fit_is_deterministic_given_a_fixed_key() -> None:
     returns identical coefficients on two calls with the same key.
     """
     basis = PolynomialChaosBasis(family="hermite", order=4, coefficients=jnp.zeros((5,)))
-    rngs = jax.random.key(0)
+    key = jax.random.key(0)
     surrogate_a = fit_galerkin_surrogate(
-        model=_smooth_target, basis=basis, num_samples=512, rngs=rngs
+        model=_smooth_target, basis=basis, num_samples=512, key=key
     )
     surrogate_b = fit_galerkin_surrogate(
-        model=_smooth_target, basis=basis, num_samples=512, rngs=rngs
+        model=_smooth_target, basis=basis, num_samples=512, key=key
     )
     assert isinstance(surrogate_a, StochasticGalerkinSurrogate)
     assert jnp.allclose(surrogate_a.coefficients, surrogate_b.coefficients)
 
 
-def test_stochastic_galerkin_draws_from_the_sg_samples_stream_of_an_rngs() -> None:
-    """An ``nnx.Rngs`` holding ``sg_samples`` and ``default`` gives the samples' key from
-    ``sg_samples``: the fit equals one given that stream's key directly."""
+def test_stochastic_galerkin_rejects_nnx_rngs_where_single_key_is_required() -> None:
+    """Pure ``fit_galerkin_surrogate`` requires a single JAX key and refuses ``nnx.Rngs``."""
     basis = PolynomialChaosBasis(family="hermite", order=4, coefficients=jnp.zeros((5,)))
-    from_rngs = fit_galerkin_surrogate(
-        model=_smooth_target,
-        basis=basis,
-        num_samples=512,
-        rngs=nnx.Rngs(default=1, sg_samples=0),
-    )
-    from_key = fit_galerkin_surrogate(
-        model=_smooth_target,
-        basis=basis,
-        num_samples=512,
-        rngs=nnx.Rngs(sg_samples=0).sg_samples(),
-    )
-    assert jnp.array_equal(from_rngs.coefficients, from_key.coefficients)
+    with pytest.raises(TypeError, match="key must be one JAX key"):
+        fit_galerkin_surrogate(
+            model=_smooth_target,
+            basis=basis,
+            num_samples=64,
+            key=nnx.Rngs(default=1, sg_samples=0),  # type: ignore[arg-type]
+        )
 
 
 def test_stochastic_galerkin_evaluate_recovers_smooth_target() -> None:
     basis = PolynomialChaosBasis(family="hermite", order=6, coefficients=jnp.zeros((7,)))
-    rngs = jax.random.key(0)
     surrogate = fit_galerkin_surrogate(
-        model=_smooth_target, basis=basis, num_samples=8192, rngs=rngs
+        model=_smooth_target, basis=basis, num_samples=8192, key=jax.random.key(0)
     )
     grid = jnp.linspace(-2.0, 2.0, 17)[:, None]
     predicted = evaluate_galerkin_surrogate(surrogate=surrogate, x=grid)
@@ -134,9 +127,8 @@ def test_tensor_grid_gauss_hermite_returns_known_count() -> None:
 def test_stochastic_galerkin_surrogate_traces_under_jit() -> None:
     """Pattern (B) ``StochasticGalerkinSurrogate`` round-trips a ``jit``."""
     basis = PolynomialChaosBasis(family="hermite", order=3, coefficients=jnp.zeros((4,)))
-    rngs = jax.random.key(0)
     surrogate = fit_galerkin_surrogate(
-        model=_smooth_target, basis=basis, num_samples=256, rngs=rngs
+        model=_smooth_target, basis=basis, num_samples=256, key=jax.random.key(0)
     )
 
     @jax.jit

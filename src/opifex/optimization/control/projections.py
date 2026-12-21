@@ -22,6 +22,7 @@ import numpy as np
 from jax import Array, core as jax_core
 from jax.typing import ArrayLike, DTypeLike
 from substrax.control_flow import while_loop
+from substrax.solver import nan_when_false
 
 
 ActionBoundValue = float | ArrayLike | None
@@ -299,7 +300,7 @@ def _polyhedral_tangent_2d(
     zero = jnp.zeros((), dtype=dtype)
     one = jnp.ones((), dtype=dtype)
     _, _, feasible = tighten_slew_reachability_tube(lo, hi, delta)
-    feas_scale = jnp.where(feasible, one, jnp.asarray(jnp.nan, dtype=dtype))
+    feas_scale = nan_when_false(feasible, one)
     eps = float(jnp.finfo(dtype).eps)
     tau = jnp.asarray(32.0 * eps, dtype=dtype) * (jnp.max(jnp.abs(a_star)) + jnp.max(delta) + one)
     if horizon == 1:

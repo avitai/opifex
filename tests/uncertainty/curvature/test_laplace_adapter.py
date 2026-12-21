@@ -63,7 +63,7 @@ def test_laplace_adapter_predict_distribution_returns_samples_and_variance() -> 
     wrapped = adapter.wrap(state, _make_capability())
 
     x = jnp.asarray([[1.0, 0.0], [0.0, 1.0]])
-    distribution = wrapped.predict_distribution(x, rngs=nnx.Rngs(params=0))
+    distribution = wrapped.predict_distribution(x, rngs=nnx.Rngs(sample=0))
 
     assert distribution.samples is not None and distribution.samples.shape == (128, 2)
     assert distribution.mean.shape == (2,)
@@ -88,7 +88,7 @@ def test_laplace_adapter_zero_variance_at_infinite_precision_limit() -> None:
     adapter = LaplaceAdapterSpec()
     wrapped = adapter.wrap(state, _make_capability())
     x = jnp.eye(2)
-    distribution = wrapped.predict_distribution(x, rngs=nnx.Rngs(params=1))
+    distribution = wrapped.predict_distribution(x, rngs=nnx.Rngs(sample=1))
     map_prediction = _linear_model(map_estimate, x)
     assert jnp.allclose(distribution.mean, map_prediction, atol=1e-3)
     assert distribution.variance is not None
@@ -104,7 +104,7 @@ def test_laplace_adapter_predict_distribution_metadata_advertises_method() -> No
     )
     adapter = LaplaceAdapterSpec()
     wrapped = adapter.wrap(state, _make_capability())
-    distribution = wrapped.predict_distribution(jnp.eye(2), rngs=nnx.Rngs(params=2))
+    distribution = wrapped.predict_distribution(jnp.eye(2), rngs=nnx.Rngs(sample=2))
     metadata = dict(distribution.metadata)
     assert metadata.get("method") == DefaultStrategy.LAPLACE.value
     assert metadata.get("num_samples") == 16
@@ -124,7 +124,7 @@ def test_laplace_adapter_predict_distribution_is_jit_compatible() -> None:
 
     @jax.jit
     def call(x: jax.Array, key: jax.Array) -> jax.Array:
-        variance = wrapped.predict_distribution(x, rngs=nnx.Rngs(params=key)).variance
+        variance = wrapped.predict_distribution(x, rngs=nnx.Rngs(sample=key)).variance
         assert variance is not None
         return variance
 

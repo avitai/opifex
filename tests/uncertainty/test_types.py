@@ -81,12 +81,13 @@ def test_prediction_set_shape_contract_classification() -> None:
     values = jnp.asarray([[True, False, True], [False, True, True]])
     # scores: (batch, num_classes) per-class nonconformity scores
     scores = jnp.asarray([[0.1, 0.7, 0.2], [0.6, 0.1, 0.3]])
-    pset = PredictionSet(values=values, scores=scores, threshold=0.5, method="aps")
+    pset = PredictionSet(values=values, scores=scores, threshold=jnp.asarray(0.5), method="aps")
 
     assert pset.values.shape == pset.scores.shape == (2, 3)
     assert pset.values.dtype == jnp.bool_
-    # threshold is a Python scalar (static aux_data), not a 0-d array
-    assert isinstance(pset.threshold, float)
+    # threshold is a scalar jax.Array PyTree leaf so PredictionSet traces without host sync
+    assert isinstance(pset.threshold, jax.Array)
+    assert pset.threshold.shape == ()
 
 
 def test_predictive_distribution_full_field_set() -> None:
@@ -270,7 +271,7 @@ def test_metadata_defaults_are_immutable_and_hashable() -> None:
     ps = PredictionSet(
         values=jnp.asarray([[True, False]]),
         scores=jnp.asarray([[0.1, 0.9]]),
-        threshold=0.5,
+        threshold=jnp.asarray(0.5),
         method="m",
     )
     pd = PredictiveDistribution(mean=jnp.zeros(3))
@@ -312,7 +313,7 @@ def test_containers_have_slots_and_no_dict() -> None:
     ps = PredictionSet(
         values=jnp.asarray([[True, False]]),
         scores=jnp.asarray([[0.1, 0.9]]),
-        threshold=0.5,
+        threshold=jnp.asarray(0.5),
         method="x",
     )
     pd = PredictiveDistribution(mean=jnp.zeros(3))

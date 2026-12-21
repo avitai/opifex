@@ -7,8 +7,9 @@ Adapts :func:`artifex.generative_models.core.sampling.blackjax_samplers.hmc_samp
 The module deliberately imports the BlackJAX samplers through Artifex — the
 direct ``blackjax`` import lives in
 ``artifex/generative_models/core/sampling/blackjax_samplers.py``.
-Keys come from an explicit owner through :func:`substrax.rng.key_from`
-(named-stream order ``posterior`` → ``sample`` → ``default``).
+Keys come from an explicit ``nnx.Rngs`` owner through
+:func:`substrax.rng.stream_key` (stream ``"sample"``, falling back to
+``"default"``).
 
 Supported sampler methods (delegated to Artifex):
 
@@ -42,7 +43,7 @@ from artifex.generative_models.core.sampling.blackjax_samplers import (
     nuts_sampling,
 )
 from flax import nnx  # noqa: TC002
-from substrax.rng import key_from
+from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.uncertainty._predictive import predictive_from_parameter_samples
 from opifex.uncertainty.inference_backends.base import (
@@ -61,7 +62,6 @@ if TYPE_CHECKING:
 
 _SUPPORTED_METHODS: tuple[str, ...] = ("hmc", "nuts", "mala")
 _UNSUPPORTED_METHODS: tuple[str, ...] = ("sgld", "sghmc", "smc")
-_POSTERIOR_STREAMS: tuple[str, ...] = ("sample", "default")
 
 
 class BlackJAXBackend:
@@ -136,13 +136,7 @@ class BlackJAXBackend:
         the log density through ``fit``).
         """
         log_prob_fn = target_log_prob if target_log_prob is not None else self.target_log_prob
-        # Draw one concrete key here, under this backend's context label, so a
-        # missing stream is reported against the backend rather than the sampler.
-        key = key_from(
-            rngs,
-            streams=_POSTERIOR_STREAMS,
-            context="BlackJAXBackend sampling",
-        )
+        key = stream_key(rngs, SAMPLE_STREAM)
         samples = self._dispatch(log_prob_fn, key)
         return BackendResult(
             sampler_state=samples,

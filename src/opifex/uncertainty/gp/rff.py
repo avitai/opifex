@@ -50,11 +50,8 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from flax import (
-    nnx,
-    struct,
-)
-from substrax.rng import key_from
+from flax import struct
+from substrax.rng import require_key
 
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
@@ -62,7 +59,6 @@ from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
 
 
-_RFF_STREAMS = ("params", "sample", "default")
 _RFF_SOURCE_PACKAGE = "opifex.uncertainty.gp"
 
 
@@ -72,7 +68,7 @@ def rbf_random_fourier_features(
     lengthscale: float,
     output_scale: float,
     num_features: int,
-    rngs: nnx.Rngs | jax.Array,
+    key: jax.Array,
 ) -> jax.Array:
     r"""Construct the RFF feature map for the RBF kernel.
 
@@ -83,7 +79,7 @@ def rbf_random_fourier_features(
         num_features: ``D`` — total feature count. Must be a strictly
             positive even integer (cos and sin contribute a pair per
             ``ω``).
-        rngs: Caller-owned ``nnx.Rngs`` or raw key.
+        key: Single JAX PRNG key for the spectral draws.
 
     Returns:
         Feature matrix ``(n, num_features)`` such that
@@ -100,7 +96,7 @@ def rbf_random_fourier_features(
         raise ValueError(f"lengthscale must be strictly positive; got {lengthscale!r}.")
     if output_scale <= 0.0:
         raise ValueError(f"output_scale must be strictly positive; got {output_scale!r}.")
-    key = key_from(rngs, streams=_RFF_STREAMS, context="rbf_random_fourier_features")
+    key = require_key(key, name="key")
     num_pairs = num_features // 2
     omega = jax.random.normal(key, (num_pairs, x.shape[-1])) / lengthscale
     projection = x @ omega.T  # (n, num_pairs)
@@ -150,7 +146,7 @@ def fit_rff_gp(
     output_scale: float,
     noise_std: float,
     num_features: int,
-    rngs: nnx.Rngs | jax.Array,
+    key: jax.Array,
 ) -> RFFGPState:
     r"""Fit the RFF-approximate conjugate GP (Rahimi & Recht 2007).
 
@@ -165,7 +161,7 @@ def fit_rff_gp(
         noise_std: Observation noise scale ``σ`` (also acts as the
             ridge jitter).
         num_features: Feature count ``D`` (even, strictly positive).
-        rngs: Caller-owned RNG for the spectral sample.
+        key: Single JAX PRNG key for the spectral sample.
 
     Returns:
         :class:`RFFGPState` carrying the feature map data + Cholesky
@@ -176,7 +172,7 @@ def fit_rff_gp(
     """
     if noise_std <= 0.0:
         raise ValueError(f"noise_std must be strictly positive; got {noise_std!r}.")
-    key = key_from(rngs, streams=_RFF_STREAMS, context="fit_rff_gp")
+    key = require_key(key, name="key")
     num_pairs = num_features // 2
     if num_features <= 0 or num_features % 2 != 0:
         raise ValueError(f"num_features must be a positive even integer; got {num_features!r}.")

@@ -24,7 +24,6 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from substrax.rng import key_from
 
 from opifex.uncertainty.active.acquisition import AcquiredBatch
 
@@ -49,7 +48,6 @@ def pinn_residual_acquisition(
     candidates: jax.Array,
     residual_fn: Callable[[jax.Array, jax.Array], jax.Array],
     batch_size: int,
-    rngs: nnx.Rngs | jax.Array,
     uncertainty_fn: Callable[[jax.Array], jax.Array] | None = None,
 ) -> AcquiredBatch:
     r"""Rank candidates by ``|residual_fn(predictions, candidates)|``.
@@ -66,11 +64,6 @@ def pinn_residual_acquisition(
     """
     if batch_size <= 0:
         raise ValueError(f"batch_size must be positive; got {batch_size!r}")
-    _ = key_from(
-        rngs,
-        streams=("active_acquire", "default"),
-        context="pinn_residual_acquisition",
-    )
 
     predictions = _invoke_model(model, candidates)
     residual = residual_fn(predictions, candidates)

@@ -41,15 +41,12 @@ from typing import Protocol
 import jax
 import jax.numpy as jnp
 from flax import nnx, struct
-from substrax.rng import key_from
+from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
 from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.curvature.fisher import empirical_fisher_diagonal
 from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
-
-
-_LAPLACE_STREAMS = ("params", "sample", "default")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -156,11 +153,7 @@ class _WrappedLaplaceModel:
 
     def predict_distribution(self, x: jax.Array, *, rngs: nnx.Rngs) -> PredictiveDistribution:
         """Sample parameters from the diagonal Laplace posterior and predict."""
-        key = key_from(
-            rngs,
-            streams=_LAPLACE_STREAMS,
-            context="LaplaceAdapterSpec.predict_distribution",
-        )
+        key = stream_key(rngs, SAMPLE_STREAM)
         mean = self._state.posterior.mean
         standard_deviation = 1.0 / jnp.sqrt(self._state.posterior.precision_diagonal)
         noise = jax.random.normal(key, (self._state.num_samples, *mean.shape))

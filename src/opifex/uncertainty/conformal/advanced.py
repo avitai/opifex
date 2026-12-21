@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import dataclasses as dc
 import math
+from functools import partial
 from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 from calibrax.statistics import conformal_plus_ranks
-from flax import struct
+from flax import nnx, struct
 
 from opifex.uncertainty.conformal.scores import cqr_score, ipcw_conformal_quantile
 from opifex.uncertainty.types import (
@@ -491,6 +492,8 @@ class CrossCQRState:
     metadata: MetadataItems = struct.field(pytree_node=False, default=())
 
 
+@nnx.register_data_type
+@partial(jax.tree_util.register_dataclass, data_fields=("_state",), meta_fields=("alpha",))
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
 class CrossConformalizedQuantileRegressor:
     """Stateful K-fold cross-conformalized quantile regressor (CV+ CQR)."""

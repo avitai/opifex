@@ -44,7 +44,7 @@ from jax import core as jax_core
 from jax.ad_checkpoint import checkpoint_name
 from jax.flatten_util import ravel_pytree
 from substrax.control_flow import scan as control_flow_scan
-from substrax.solver import guard_unconverged_tangents, is_successful
+from substrax.solver import guard_unconverged_tangents, is_successful, nan_when_false
 
 from opifex.core.solver.adjoint import (
     DirectAdjoint,
@@ -311,16 +311,13 @@ def _precision_observation_quad(
     if mask is None:
         var_ok = jnp.isfinite(raw_var) & (raw_var > zero)
         safe_var = jnp.where(var_ok, raw_var, jnp.ones_like(raw_var))
-        # Avoid eager jnp.nan allocation under jax.debug_nans(True): 1/1 == 1, 0/0 == NaN.
-        var_flag = var_ok.astype(dtype)
-        inv_var = (one / safe_var) * (var_flag / var_flag)
+        inv_var = nan_when_false(var_ok, one / safe_var)
         diff = predicted - observations
         return half * jnp.sum(inv_var * diff * diff)
     valid = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), observations.shape)
     var_ok = (~valid) | (jnp.isfinite(raw_var) & (raw_var > zero))
     safe_var = jnp.where(valid & var_ok, raw_var, jnp.ones_like(raw_var))
-    var_flag = var_ok.astype(dtype)
-    inv_var = (one / safe_var) * (var_flag / var_flag)
+    inv_var = nan_when_false(var_ok, one / safe_var)
     safe_obs = jnp.where(valid, observations, jax.lax.stop_gradient(predicted))
     diff = jnp.where(valid, predicted - safe_obs, zero)
     active_inv_var = jnp.where(valid, inv_var, zero)

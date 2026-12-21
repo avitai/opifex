@@ -88,8 +88,6 @@ Neural networks that learn system dynamics from data.
 
 Differentiable MPC frameworks with safety guarantees and PyTree-state implicit differentiation.
 
-::: opifex.optimization.control.mpc
-
 ::: opifex.optimization.control.projections
 
 ::: opifex.optimization.control.pytree_mpc
@@ -191,20 +189,33 @@ optimized = platform.optimize_for_production(model, workload)
 
 ```python
 import jax.numpy as jnp
-from flax import nnx
 
-from opifex.optimization.control import DifferentiableMPC, MPCConfig
+from opifex.optimization.control import (
+    PyTreeMPCConfig,
+    project_box_and_slew,
+    solve_pytree_mpc,
+)
 
-config = MPCConfig(horizon=15, control_dim=1, state_dim=2)
-mpc = DifferentiableMPC(config=config, rngs=nnx.Rngs(0))
+# Damped oscillator dynamics: x_{t+1} = A x_t + B u_t
+A = jnp.array([[1.0, 0.1], [-0.1, 0.95]])
+B = jnp.array([[0.0], [0.1]])
 
-# Damped oscillator dynamics: x_next = A x + B u
-A = jnp.array([[0.0, 1.0], [-1.0, -0.5]])
-B = jnp.array([[0.0], [1.0]])
-mpc.set_dynamics(lambda x, u: A @ x + B @ u)
-
-result = mpc.compute_control(jnp.array([1.0, 0.0]), jnp.zeros((15, 2)))
-control_action = result.control_action  # the first action of the optimised sequence
+result = solve_pytree_mpc(
+    initial_state=jnp.array([1.0, 0.0]),
+    initial_controls=jnp.zeros((15, 1)),
+    dynamics_step=lambda x, u: A @ x + B @ u,
+    cost_fn=lambda states, controls: (
+        jnp.sum(states[:-1] ** 2) + 0.1 * jnp.sum(controls**2) + 10.0 * jnp.sum(states[-1] ** 2)
+    ),
+    config=PyTreeMPCConfig(horizon=15, max_iterations=50),
+)
+projected = project_box_and_slew(
+    result.control_sequence,
+    bounds=(-1.0, 1.0),
+    slew_bound=0.25,
+    prev_action=jnp.zeros((1,)),
+)
+control_action = projected[0]  # first action of the optimized sequence
 ```
 
 ## Performance Characteristics
