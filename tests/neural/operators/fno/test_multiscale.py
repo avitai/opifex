@@ -41,6 +41,9 @@ class TestMultiScaleFourierNeuralOperator:
         assert operator.out_channels == 1
         assert operator.hidden_channels == 64
         assert operator.num_scales == 3
+        assert operator.modes_per_scale == (16, 8, 4)
+        assert operator.num_layers_per_scale == (2, 2, 2)
+        assert hash(nnx.split(operator)[0]) is not None
         assert len(operator.scale_layers) == 3
         assert len(operator.scale_layers[0]) == 2  # 2 layers for first scale
 
