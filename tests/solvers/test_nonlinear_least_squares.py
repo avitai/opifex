@@ -1239,3 +1239,28 @@ def test_a_blockwise_chunked_build_does_not_grow_with_the_parameter_count() -> N
     assert _largest_value_in_a_solve(4, blockwise) == _largest_value_in_a_solve(8, blockwise)
     whole = _BUILDS["whole"]
     assert _largest_value_in_a_solve(8, whole) > _largest_value_in_a_solve(4, whole)
+
+
+def test_box_bounds_recursive_checkpoint_adjoint_nan_free_at_active_bound() -> None:
+    """Active box bounds with RecursiveCheckpointAdjoint stay NaN-free under jax.debug_nans."""
+    with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        solver = LevenbergMarquardt(
+            linear_solver="lsmr",
+            adjoint=RecursiveCheckpointAdjoint(),
+            max_iterations=20,
+        )
+
+        def loss(target: jax.Array) -> jax.Array:
+            prob = NonlinearLeastSquaresProblem(
+                residual_fn=lambda x, t: x - t,
+                initial_params=jnp.array([0.0, 0.0], dtype=jnp.float64),
+                data=target,
+                lower_bounds=jnp.array([0.0, 0.0], dtype=jnp.float64),
+                upper_bounds=jnp.array([1.0, 1.0], dtype=jnp.float64),
+            )
+            return jnp.sum(solver.solve(prob).fields["params"] ** 2)
+
+        grad_val = jax.grad(loss)(jnp.array([-0.5, 0.5], dtype=jnp.float64))
+        assert bool(jnp.all(jnp.isfinite(grad_val)))
+        assert float(jnp.abs(grad_val[0])) < 1e-12
+        assert float(jnp.abs(grad_val[1] - 1.0)) < 1e-6

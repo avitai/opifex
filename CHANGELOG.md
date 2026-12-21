@@ -38,6 +38,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Komatitsch & Martin 2007), and fused `4x6` boundary-matmul Mattsson–Nordström (2004) SBP-4-2 /
   symmetric 4th-order Laplacians (`sbp4_norm_weights`, `laplacian_sbp4`, `laplacian_4th`),
   re-exported from `opifex.physics`.
+- `opifex.solvers.panoc`: added matrix-free `PANOCPlus` (De Marchi & Themelis 2022) and
+  safeguarded `AugmentedLagrangian` with `ConstrainedOptimizationProblem` (De Marchi et al. 2023),
+  supporting decaying inner tolerance schedules, Krylov `ImplicitAdjoint(lsmr_tangent_solve)`
+  implicit KKT differentiation, and `RecursiveCheckpointAdjoint` unrolled AD, re-exported from
+  `opifex.solvers`.
+- `opifex.optimization.control.pytree_mpc`: added nonlinear `inequality_constraint_fn` /
+  `equality_constraint_fn` ALM dispatch, matrix-free `solver="lbfgs"` backend option,
+  `fallback_controls` non-convergence fallback via `substrax.solver.select_converged_or_fallback`,
+  optional `cbf_filter`, and differentiable `project_cbf_action` QP safety filter, re-exported
+  from `opifex.optimization.control`.
 
 ### Changed
 
@@ -51,6 +61,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit strict-safe parameter casting on `SphericalFourierNeuralOperator` linear layers so
   mixed-precision inputs (e.g., `bfloat16` or `float64` with `float32` parameters) execute cleanly
   under `jax.numpy_dtype_promotion("strict")`.
+- `opifex.solvers._box_bounds`: guarded `coleman_li_scaling` and `solve_scaled_qr_step` with
+  `substrax.math.safe_sqrt` so active box bounds under `RecursiveCheckpointAdjoint` and
+  `jax.debug_nans(True)` never emit `NaN` reverse-mode cotangents at `v == 0`.
+- `opifex.optimization.variational.assimilation`: cast `observations` to `predicted.dtype` (after
+  applying optional observation masks) in `_precision_observation_quad` so mixed-precision
+  3D-Var/4D-Var calls work cleanly under `jax.numpy_dtype_promotion("strict")` and
+  `jax.debug_nans(True)`.
+- `opifex.core.solver.implicit` and `opifex.solvers.qp._equilibration`: replaced implicit
+  `jnp.promote_types(..., jnp.float32)` and `float * bool` expressions with explicit dtype checks
+  so solvers execute cleanly under `jax.numpy_dtype_promotion("strict")` across `float64`,
+  `float32`, `bfloat16`, and `float16`.
 
 ### Removed
 

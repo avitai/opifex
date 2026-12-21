@@ -13,7 +13,9 @@ from substrax.testing.accuracy import assert_forward_error
 from substrax.testing.compiles import expect_compiles
 
 from opifex.optimization.control.pytree_mpc import (
+    project_cbf_action,
     PyTreeMPCConfig,
+    PyTreeMPCResult,
     rollout_pytree_dynamics,
     solve_pytree_mpc,
 )
@@ -312,4 +314,273 @@ class TestPyTreeMPC:
                 cfg,
                 control_bounds=(-1.0, 1.0),
                 prox_fn=lambda c, _: c,
+            )
+
+    def test_nonlinear_inequality_and_equality_constrained_mpc_with_implicit_ad(self) -> None:
+        """Constrained solve_pytree_mpc enforces state/terminal constraints with exact jacfwd/jacrev."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            # 1D double-step integrator x_{t+1} = x_t + u_t, H=2.
+            # Cost: u_0^2 + u_1^2 + (x_1 - 0)^2 + (x_2 - 0)^2.
+            # Terminal equality constraint: x_2 == target_x2 (i.e. x_0 + u_0 + u_1 == target_x2).
+            # State inequality constraint: x_1 <= x1_max.
+            def step(state: dict[str, jax.Array], ctrl: jax.Array) -> dict[str, jax.Array]:
+                return {"x": state["x"] + ctrl}
+
+            def cost(states: dict[str, jax.Array], ctrls: jax.Array) -> jax.Array:
+                return jnp.sum(states["x"] ** 2) + jnp.sum(ctrls**2)
+
+            cfg = PyTreeMPCConfig(
+                horizon=2,
+                max_iterations=200,
+                max_outer_iterations=40,
+                atol=1e-14,
+                constraint_tol=1e-14,
+                initial_penalty=10.0,
+            )
+
+            @jax.jit
+            def solve_constrained(x0: jax.Array, x1_max: jax.Array, target_x2: jax.Array):
+                return solve_pytree_mpc(
+                    {"x": x0},
+                    jnp.zeros((2, 1), dtype=jnp.float64),
+                    step,
+                    cost,
+                    cfg,
+                    inequality_constraint_fn=lambda states, _u: states["x"][0] - x1_max,
+                    equality_constraint_fn=lambda states, _u: states["x"][1] - target_x2,
+                )
+
+            x0_in = jnp.array([2.0], dtype=jnp.float64)
+            x1_cap = jnp.array([0.8], dtype=jnp.float64)
+            x2_goal = jnp.array([1.2], dtype=jnp.float64)
+            res = solve_constrained(x0_in, x1_cap, x2_goal)
+            assert bool(res.converged)
+            assert res.constraint_violation is not None
+            assert float(res.constraint_violation) <= 1e-9
+            assert res.dual_variables is not None
+
+            # Analytic solution when both x_1 = x1_cap = 0.8 (active) and x_2 = x2_goal = 1.2 hold:
+            # u_0* = x1_cap - x0 = -1.2, u_1* = x2_goal - x1_cap = 0.4.
+            # Constraint Jacobian A = [[1, 0], [1, 1]], Hessian H = [[6, 2], [2, 4]].
+            kkt_mpc = np.array(
+                [
+                    [6.0, 2.0, 1.0, 1.0],
+                    [2.0, 4.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0, 0.0],
+                    [1.0, 1.0, 0.0, 0.0],
+                ]
+            )
+            cond_mpc = float(np.linalg.cond(kkt_mpc, 1))
+            assert_forward_error(
+                res.control_action,
+                jnp.array([-1.2], dtype=jnp.float64),
+                condition=cond_mpc,
+                what="constrained MPC u_0*",
+            )
+            assert_forward_error(
+                res.control_sequence[1],
+                jnp.array([0.4], dtype=jnp.float64),
+                condition=cond_mpc,
+                what="constrained MPC u_1*",
+            )
+
+            j_rev = jax.jacrev(lambda x0: solve_constrained(x0, x1_cap, x2_goal).control_action)(
+                x0_in
+            )
+            j_fwd = jax.jacfwd(lambda x0: solve_constrained(x0, x1_cap, x2_goal).control_action)(
+                x0_in
+            )
+            assert_forward_error(
+                j_rev,
+                jnp.array([[-1.0]], dtype=jnp.float64),
+                condition=cond_mpc,
+                what="MPC ALM jacrev",
+            )
+            assert_forward_error(
+                j_fwd,
+                jnp.array([[-1.0]], dtype=jnp.float64),
+                condition=cond_mpc,
+                what="MPC ALM jacfwd",
+            )
+
+    def test_fallback_controls_zero_nan_gradients_and_cbf_safety_filter(self) -> None:
+        """Unconverged fallback yields zero-NaN fallback gradients; CBF QP enforces barrier."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
+
+            def step(state: jax.Array, ctrl: jax.Array) -> jax.Array:
+                return state + ctrl
+
+            def cost(states: jax.Array, ctrls: jax.Array) -> jax.Array:
+                return jnp.sum(jnp.array([1.0, 50.0], dtype=ctrls.dtype) * states**2) + jnp.sum(
+                    ctrls**2
+                )
+
+            # Force non-convergence with max_iterations=1 and tight tol; fallback depends on x0.
+            tight_cfg = PyTreeMPCConfig(
+                horizon=1, max_iterations=1, rtol=1e-15, atol=1e-15, max_outer_iterations=1
+            )
+
+            @jax.jit
+            def solve_with_fallback_full(x0: jax.Array) -> PyTreeMPCResult:
+                fb = (-jnp.asarray(0.25, dtype=x0.dtype) * x0)[None, :]
+                return solve_pytree_mpc(
+                    x0,
+                    jnp.zeros((1, 2), dtype=jnp.float64),
+                    step,
+                    cost,
+                    tight_cfg,
+                    control_bounds=(-10.0, 10.0),
+                    fallback_controls=fb,
+                )
+
+            def solve_with_fallback(x0: jax.Array) -> jax.Array:
+                return solve_with_fallback_full(x0).control_action
+
+            x0_in = jnp.array([2.0, -4.0], dtype=jnp.float64)
+            res_fb_jit = solve_with_fallback_full(x0_in)
+            assert not bool(res_fb_jit.converged)
+            act = res_fb_jit.control_action
+            assert_forward_error(
+                act,
+                jnp.array([-0.5, 1.0], dtype=jnp.float64),
+                condition=2.0,
+                what="unconverged fallback action",
+            )
+            # vmap over full PyTreeMPCResult with fallback_controls must not leak tracers.
+            x0_batch = jnp.stack([x0_in, -x0_in])
+            res_fb_batch = jax.vmap(solve_with_fallback_full)(x0_batch)
+            assert res_fb_batch.control_action.shape == (2, 2)
+            assert not bool(jnp.any(res_fb_batch.converged))
+            # Reverse-mode Jacobian must equal -0.25 * I with ZERO NaNs despite solver NaN guard.
+            jac_fb = jax.jacrev(solve_with_fallback)(x0_in)
+            assert_forward_error(
+                jac_fb,
+                -0.25 * jnp.eye(2, dtype=jnp.float64),
+                condition=2.0,
+                what="unconverged fallback jacrev",
+            )
+
+            # Constrained MPC fallback also composes under jit + vmap with zero NaN dual gradients.
+            @jax.jit
+            def solve_constrained_fallback(x0: jax.Array) -> PyTreeMPCResult:
+                fb = (-jnp.asarray(0.25, dtype=x0.dtype) * x0)[None, :]
+                return solve_pytree_mpc(
+                    x0,
+                    jnp.zeros((1, 2), dtype=jnp.float64),
+                    step,
+                    cost,
+                    tight_cfg,
+                    inequality_constraint_fn=lambda states, _u: (
+                        states[0] - jnp.ones_like(states[0])
+                    ),
+                    fallback_controls=fb,
+                )
+
+            res_cfb = jax.vmap(solve_constrained_fallback)(x0_batch)
+            assert res_cfb.dual_variables is not None
+            assert res_cfb.dual_variables.shape == (2, 2)
+            assert bool(jnp.all(jnp.isfinite(res_cfb.dual_variables)))
+            jac_cfb = jax.jacrev(lambda x0: solve_constrained_fallback(x0).control_action)(x0_in)
+            assert_forward_error(
+                jac_cfb,
+                -0.25 * jnp.eye(2, dtype=jnp.float64),
+                condition=2.0,
+                what="constrained unconverged fallback jacrev",
+            )
+
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            # CBF QP safety filter: min 0.5 ||u - u_nom||^2 s.t. [1, 1] u <= 1, -2 <= u <= 2.
+            # For u_nom = [2.0, 0.0], exact projection onto u_0 + u_1 <= 1 is [1.5, -0.5].
+            a_cbf = jnp.array([[1.0, 1.0]], dtype=jnp.float64)
+            b_cbf = jnp.array([1.0], dtype=jnp.float64)
+
+            def filter_fn(_state: jax.Array, u0: jax.Array) -> jax.Array:
+                return project_cbf_action(u0, a_cbf, b_cbf, lower=-2.0, upper=2.0)
+
+            safe_u = project_cbf_action(
+                jnp.array([2.0, 0.0], dtype=jnp.float64), a_cbf, b_cbf, lower=-2.0, upper=2.0
+            )
+            assert_forward_error(
+                safe_u,
+                jnp.array([1.5, -0.5], dtype=jnp.float64),
+                condition=10.0,
+                what="CBF QP hard projection",
+            )
+            jac_cbf = jax.jacrev(
+                lambda u: project_cbf_action(u, a_cbf, b_cbf, lower=-2.0, upper=2.0)
+            )(jnp.array([2.0, 0.0], dtype=jnp.float64))
+            expected_jcbf = jnp.array([[0.5, -0.5], [-0.5, 0.5]], dtype=jnp.float64)
+            assert_forward_error(
+                jac_cbf, expected_jcbf, condition=10.0, what="CBF QP implicit jacrev"
+            )
+
+            # Wire cbf_filter into solve_pytree_mpc and verify barrier satisfaction on u_0*.
+            mpc_cfg = PyTreeMPCConfig(horizon=1, max_iterations=100, rtol=1e-12, atol=1e-12)
+            res_cbf = solve_pytree_mpc(
+                jnp.array([-4.0, -4.0], dtype=jnp.float64),
+                jnp.zeros((1, 2), dtype=jnp.float64),
+                step,
+                lambda states, ctrls: jnp.sum(states**2) + jnp.sum(ctrls**2),
+                mpc_cfg,
+                cbf_filter=filter_fn,
+            )
+            assert float(jnp.dot(a_cbf[0], res_cbf.control_action)) <= 1.0 + 1e-7
+
+            # Soft-slack CBF remains feasible when hard barrier conflicts with box bounds.
+            soft_u = project_cbf_action(
+                jnp.array([1.0, 1.0], dtype=jnp.float64),
+                a_cbf,
+                jnp.array([-10.0], dtype=jnp.float64),
+                lower=0.0,
+                upper=2.0,
+                slack_penalty=100.0,
+            )
+            assert bool(jnp.all(jnp.isfinite(soft_u)))
+            assert bool(jnp.all(soft_u >= -1e-7))
+
+        # Infeasible hard CBF (u >= 0 and u_0 + u_1 <= -10) fails closed by returning NaN.
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
+            infeas_u = project_cbf_action(
+                jnp.array([1.0, 1.0], dtype=jnp.float64),
+                jnp.array([[1.0, 1.0]], dtype=jnp.float64),
+                jnp.array([-10.0], dtype=jnp.float64),
+                lower=0.0,
+                upper=2.0,
+            )
+            assert bool(jnp.all(jnp.isnan(infeas_u)))
+
+    def test_matrix_free_lbfgs_solver_backend_and_implicit_ad(self) -> None:
+        """solver='lbfgs' matches closed-form LQR primal and implicit Jacobian under strict mode."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            cfg = PyTreeMPCConfig(
+                horizon=1,
+                max_iterations=80,
+                rtol=1e-12,
+                atol=1e-12,
+                lbfgs_memory=5,
+                solver="lbfgs",
+            )
+
+            def solve_u0(x0: jax.Array) -> jax.Array:
+                res = solve_pytree_mpc(
+                    x0,
+                    jnp.zeros((1, 2), dtype=jnp.float64),
+                    lambda s, u: s + u,
+                    lambda states, ctrls: jnp.sum(states**2) + jnp.sum(ctrls**2),
+                    cfg,
+                )
+                return res.control_action
+
+            x0_in = jnp.array([2.0, -4.0], dtype=jnp.float64)
+            assert_forward_error(
+                solve_u0(x0_in),
+                jnp.array([-1.0, 2.0], dtype=jnp.float64),
+                condition=4.0,
+                what="L-BFGS MPC LQR primal",
+            )
+            assert_forward_error(
+                jax.jacrev(solve_u0)(x0_in),
+                -0.5 * jnp.eye(2, dtype=jnp.float64),
+                condition=4.0,
+                what="L-BFGS MPC LQR implicit jacrev",
             )

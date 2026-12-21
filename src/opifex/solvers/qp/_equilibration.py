@@ -300,13 +300,13 @@ def optimality_measures(
             jnp.maximum(primal - data.upper, zero),
         ]
     )
-    primal_obj = jnp.dot(data.linear, primal) + 0.5 * jnp.dot(primal, q_x)
+    half = jnp.asarray(0.5, dtype=dtype)
+    primal_obj = jnp.dot(data.linear, primal) + half * jnp.dot(primal, q_x)
 
     grad_primal = data.linear + at_y + q_x
-    reduced_costs = (
-        jnp.maximum(grad_primal, zero) * finite_lower
-        + jnp.minimum(grad_primal, zero) * finite_upper
-    )
+    reduced_costs = jnp.maximum(grad_primal, zero) * finite_lower.astype(dtype) + jnp.minimum(
+        grad_primal, zero
+    ) * finite_upper.astype(dtype)
     dual_residual = grad_primal - reduced_costs
 
     safe_lower = jnp.where(finite_lower, data.lower, zero)
@@ -318,7 +318,7 @@ def optimality_measures(
             jnp.where(reduced_costs < zero, safe_upper * reduced_costs, zero),
         )
     )
-    dual_obj = -jnp.dot(data.eq_rhs, dual_eq) - 0.5 * jnp.dot(primal, q_x) + bound_term
+    dual_obj = -jnp.dot(data.eq_rhs, dual_eq) - half * jnp.dot(primal, q_x) + bound_term
 
     primal_norm = max_abs(primal_residual)
     rel_primal = primal_norm / (eps_r + jnp.maximum(max_abs(data.eq_rhs), max_abs(a_x)))
@@ -386,7 +386,9 @@ def primal_infeasibility_certificate(
     finite_l = jnp.isfinite(data.lower)
     finite_u = jnp.isfinite(data.upper)
     at_dy = data.eq_matrix.T @ dual_ray
-    r_hat = jnp.maximum(at_dy, zero) * finite_l + jnp.minimum(at_dy, zero) * finite_u
+    r_hat = jnp.maximum(at_dy, zero) * finite_l.astype(dtype) + jnp.minimum(
+        at_dy, zero
+    ) * finite_u.astype(dtype)
     r_viol = at_dy - r_hat
     scale = jnp.maximum(max_abs(dual_ray), max_abs(r_hat))
     safe_scale = jnp.where(scale > tiny, scale, jnp.asarray(1.0, dtype=dtype))

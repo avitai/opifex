@@ -1,28 +1,51 @@
 """PyTree-state differentiable Model Predictive Control (MPC) in JAX.
 
 Provides :class:`PyTreeMPCConfig`, :class:`PyTreeMPCResult`,
-:func:`rollout_pytree_dynamics`, and :func:`solve_pytree_mpc` composing
-:func:`opifex.core.solver.integrate`, :class:`opifex.optimization.second_order.BFGSSolver`,
-and :class:`opifex.solvers.ProximalGradient` with implicit differentiation
-(:class:`opifex.core.solver.ImplicitAdjoint`; Blondel et al. 2022).
+:func:`rollout_pytree_dynamics`, :func:`project_cbf_action`, and
+:func:`solve_pytree_mpc` composing :func:`opifex.core.solver.integrate`,
+:class:`opifex.optimization.second_order.BFGSSolver`,
+:class:`opifex.solvers.ProximalGradient`,
+:class:`opifex.solvers.AugmentedLagrangian` (with matrix-free :class:`PANOCPlus`),
+:func:`opifex.solvers.solve_qp`, and :func:`substrax.solver.select_converged_or_fallback`
+with implicit differentiation (:class:`opifex.core.solver.ImplicitAdjoint`;
+Blondel et al. 2022).
 """
 
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import core as jax_core
-from substrax.solver import is_successful
+from jax.flatten_util import ravel_pytree
+from substrax.solver import is_successful, nan_when_false, select_converged_or_fallback
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
+from opifex.core.solver.implicit import infer_inexact_dtype, lsmr_tangent_solve
 from opifex.core.solver.integrate import integrate, Snapshots
 from opifex.core.solver.problem import solve
+from opifex.optimization.second_order.lbfgs import LBFGSSolver
 from opifex.optimization.second_order.wrappers import BFGSSolver, OptimizationProblem
+from opifex.solvers.panoc import AugmentedLagrangian, ConstrainedOptimizationProblem
 from opifex.solvers.proximal_gradient import CompositeOptimizationProblem, ProximalGradient
+from opifex.solvers.qp import PrimalDualQP, QuadraticProgram, solve_qp
+
+
+def _validate_positive_ints(pairs: tuple[tuple[str, int], ...]) -> None:
+    """Validate that every ``(name, value)`` pair is an integer ``>= 1``."""
+    for name, int_val in pairs:
+        if isinstance(int_val, bool) or int_val < 1:
+            raise ValueError(f"{name} must be at least 1, got {int_val}")
+
+
+def _validate_positive_floats(pairs: tuple[tuple[str, float], ...]) -> None:
+    """Validate that every ``(name, value)`` pair is finite and strictly positive."""
+    for name, val in pairs:
+        if not (math.isfinite(val) and val > 0.0):
+            raise ValueError(f"{name} must be finite and strictly positive, got {val}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -31,13 +54,24 @@ class PyTreeMPCConfig:
 
     Attributes:
         horizon: Static receding-horizon control length ``H >= 1``.
-        max_iterations: Outer iteration budget for BFGS or ProximalGradient.
+        max_iterations: Outer iteration budget for BFGS or ProximalGradient, or
+            inner PANOC+ iteration budget per Augmented Lagrangian step.
         rtol: Relative convergence tolerance (used by BFGS).
-        atol: Absolute convergence tolerance (used by BFGS and ProximalGradient).
+        atol: Absolute stationarity tolerance (used by BFGS, ProximalGradient, and ALM).
         checkpoint_rollout: Rematerialize each dynamics step in reverse mode.
         use_implicit_adjoint: Differentiate through ``u*`` via ``ImplicitAdjoint``
             (Blondel et al. 2022) when ``True`` or through unrolled iterations via
             ``RecursiveCheckpointAdjoint`` when ``False``.
+        constraint_tol: Feasibility and complementarity tolerance for nonlinear
+            constraints solved with :class:`~opifex.solvers.AugmentedLagrangian`.
+        max_outer_iterations: Maximum outer Augmented Lagrangian iterations.
+        initial_penalty: Initial ALM penalty weight ``rho_0 > 0``.
+        penalty_factor: ALM penalty growth multiplier ``> 1``.
+        max_penalty: Maximum ALM penalty weight cap.
+        lbfgs_memory: Matrix-free L-BFGS ring-buffer depth for inner PANOC+ and
+            unconstrained ``solver="lbfgs"`` solves.
+        solver: Unconstrained smooth solver backend: ``"bfgs"`` (dense quasi-Newton)
+            or ``"lbfgs"`` (matrix-free limited-memory BFGS with Krylov implicit AD).
     """
 
     horizon: int
@@ -46,34 +80,57 @@ class PyTreeMPCConfig:
     atol: float = 1e-6
     checkpoint_rollout: bool = True
     use_implicit_adjoint: bool = True
+    constraint_tol: float = 1e-6
+    max_outer_iterations: int = 25
+    initial_penalty: float = 10.0
+    penalty_factor: float = 5.0
+    max_penalty: float = 1e8
+    lbfgs_memory: int = 10
+    solver: Literal["bfgs", "lbfgs"] = "bfgs"
 
     def __post_init__(self) -> None:
         """Validate PyTree MPC hyperparameters."""
-        if isinstance(self.horizon, bool) or self.horizon < 1:
-            msg = f"horizon must be at least 1, got {self.horizon}"
-            raise ValueError(msg)
-        if isinstance(self.max_iterations, bool) or self.max_iterations < 1:
-            msg = f"max_iterations must be at least 1, got {self.max_iterations}"
-            raise ValueError(msg)
-        if not (math.isfinite(self.rtol) and self.rtol > 0.0):
-            msg = f"rtol must be finite and strictly positive, got {self.rtol}"
-            raise ValueError(msg)
-        if not (math.isfinite(self.atol) and self.atol > 0.0):
-            msg = f"atol must be finite and strictly positive, got {self.atol}"
-            raise ValueError(msg)
+        if self.solver not in ("bfgs", "lbfgs"):
+            raise ValueError(f"solver must be 'bfgs' or 'lbfgs', got {self.solver!r}")
+        _validate_positive_ints(
+            (
+                ("horizon", self.horizon),
+                ("max_iterations", self.max_iterations),
+                ("max_outer_iterations", self.max_outer_iterations),
+            )
+        )
+        if isinstance(self.lbfgs_memory, bool) or self.lbfgs_memory < 0:
+            raise ValueError(f"lbfgs_memory must be >= 0, got {self.lbfgs_memory}")
+        _validate_positive_floats(
+            (
+                ("rtol", self.rtol),
+                ("atol", self.atol),
+                ("constraint_tol", self.constraint_tol),
+                ("initial_penalty", self.initial_penalty),
+                ("max_penalty", self.max_penalty),
+            )
+        )
+        if not (math.isfinite(self.penalty_factor) and self.penalty_factor > 1.0):
+            raise ValueError(
+                f"penalty_factor must be finite and strictly > 1, got {self.penalty_factor}"
+            )
 
 
 class PyTreeMPCResult(NamedTuple):
     """Result from PyTree-state differentiable MPC solve.
 
     Attributes:
-        control_action: First optimal control PyTree ``u_0*`` (receding horizon).
+        control_action: First optimal control PyTree ``u_0*`` (receding horizon),
+            after any optional ``cbf_filter``.
         control_sequence: Full optimal control sequence PyTree with leading axis ``horizon``.
         predicted_trajectory: Stacked state trajectory PyTree of leading length ``horizon + 1``
             including the initial state.
         objective_value: Scalar objective value evaluated at ``control_sequence``.
         converged: Boolean JAX scalar indicating solver convergence.
         iterations: Integer JAX scalar reporting executed outer iterations.
+        constraint_violation: Optional infinity-norm constraint violation scalar (populated
+            when ``inequality_constraint_fn`` or ``equality_constraint_fn`` is supplied).
+        dual_variables: Optional dual multiplier PyTree matching the constraint output.
     """
 
     control_action: Any
@@ -82,6 +139,8 @@ class PyTreeMPCResult(NamedTuple):
     objective_value: jax.Array
     converged: jax.Array
     iterations: jax.Array
+    constraint_violation: jax.Array | None = None
+    dual_variables: Any = None
 
 
 def _validate_control_horizon(control_sequence: Any, expected_horizon: int | None = None) -> int:
@@ -179,11 +238,7 @@ def _validate_concrete_bounds(params: Any, lower: Any, upper: Any) -> None:
 
 
 def _clip_pytree(params: Any, lower: Any, upper: Any) -> Any:
-    """Project every leaf of ``params`` onto ``[lower, upper]`` box bounds.
-
-    Supports scalar, ``None`` (one-sided), and PyTree bounds independently for
-    ``lower`` and ``upper``.
-    """
+    """Project every leaf of ``params`` onto ``[lower, upper]`` box bounds."""
     lo_tree = _expand_bound(params, lower)
     hi_tree = _expand_bound(params, upper)
 
@@ -191,10 +246,10 @@ def _clip_pytree(params: Any, lower: Any, upper: Any) -> Any:
         if lo is None and hi is None:
             return leaf
         if lo is None:
-            return jnp.minimum(leaf, hi)
+            return jnp.minimum(leaf, jnp.asarray(hi, dtype=leaf.dtype))
         if hi is None:
-            return jnp.maximum(leaf, lo)
-        return jnp.clip(leaf, lo, hi)
+            return jnp.maximum(leaf, jnp.asarray(lo, dtype=leaf.dtype))
+        return jnp.clip(leaf, jnp.asarray(lo, dtype=leaf.dtype), jnp.asarray(hi, dtype=leaf.dtype))
 
     return jax.tree.map(_clip_leaf, params, lo_tree, hi_tree)
 
@@ -208,7 +263,336 @@ def _ensure_scalar_cost(value: jax.Array) -> jax.Array:
     return arr.reshape(())
 
 
-def solve_pytree_mpc[S, U](
+def _zero_tree(tree: Any) -> Any:
+    """Return a matching PyTree of zeros for equality constraint projection."""
+    return jax.tree.map(jnp.zeros_like, tree)
+
+
+def _nonpositive_tree(tree: Any) -> Any:
+    """Project every leaf onto the non-positive orthant ``c <= 0``."""
+    return jax.tree.map(lambda leaf: jnp.minimum(leaf, jnp.zeros((), dtype=leaf.dtype)), tree)
+
+
+def _resolve_cbf_weight_matrix(
+    weight_matrix: jax.Array | None,
+    m: int,
+    dtype: jnp.dtype,
+) -> jax.Array:
+    """Resolve and validate the ``(m, m)`` CBF QP quadratic metric."""
+    w_mat = (
+        jnp.eye(m, dtype=dtype)
+        if weight_matrix is None
+        else jnp.asarray(weight_matrix, dtype=dtype)
+    )
+    if w_mat.shape != (m, m):
+        raise ValueError(f"weight_matrix must have shape ({m}, {m}), got {w_mat.shape}")
+    return w_mat
+
+
+def _validate_cbf_inputs(
+    u_nom: jax.Array,
+    a_cbf: jax.Array,
+    b_cbf: jax.Array,
+    weight_matrix: jax.Array | None,
+    slack_penalty: float | None,
+    dtype: jnp.dtype,
+) -> tuple[int, int, jax.Array]:
+    """Validate CBF QP input shapes and return ``(m, k, weight_matrix)``."""
+    if u_nom.ndim != 1:
+        raise ValueError(f"nominal_action must be 1-D, got shape {u_nom.shape}")
+    m = u_nom.shape[0]
+    if a_cbf.ndim != 2 or a_cbf.shape[1] != m:
+        raise ValueError(f"cbf_matrix must have shape (k, {m}), got {a_cbf.shape}")
+    k = a_cbf.shape[0]
+    if b_cbf.ndim != 1 or b_cbf.shape[0] != k:
+        raise ValueError(f"cbf_rhs must have shape ({k},), got {b_cbf.shape}")
+    if slack_penalty is not None:
+        _validate_positive_floats((("slack_penalty", slack_penalty),))
+    return m, k, _resolve_cbf_weight_matrix(weight_matrix, m, dtype)
+
+
+def project_cbf_action(
+    nominal_action: jax.Array,
+    cbf_matrix: jax.Array,
+    cbf_rhs: jax.Array,
+    *,
+    lower: jax.Array | float | None = None,
+    upper: jax.Array | float | None = None,
+    weight_matrix: jax.Array | None = None,
+    slack_penalty: float | None = None,
+    qp_method: PrimalDualQP | None = None,
+) -> jax.Array:
+    r"""Project a nominal control action onto linear Control Barrier Function constraints.
+
+    Solves the differentiable safety-filter QP (Ames et al. 2019):
+
+    .. math::
+
+        \min_{u} \; \frac{1}{2} (u - u_{\text{nom}})^\top W (u - u_{\text{nom}})
+        \quad \text{s.t.} \quad A_{\text{cbf}} u \le b_{\text{cbf}},
+        \quad l \le u \le u_{\max},
+
+    via :func:`~opifex.solvers.solve_qp` using non-negative slack variables
+    :math:`A_{\text{cbf}} u + s = b_{\text{cbf}},\, s \ge 0`. When ``slack_penalty``
+    is provided, adds a soft relaxation variable :math:`\delta \ge 0` with quadratic
+    penalty :math:`\frac{p}{2}\|\delta\|_2^2` so the filter remains feasible even when
+    box bounds conflict with the barrier constraint. If the QP fails to converge
+    (e.g. an infeasible hard barrier), the returned action is masked to ``NaN`` rather
+    than emitting an unsafe iterate.
+
+    Args:
+        nominal_action: 1-D nominal action vector ``u_nom`` of shape ``(m,)``.
+        cbf_matrix: Linear barrier matrix ``A_cbf`` of shape ``(k, m)``.
+        cbf_rhs: Linear barrier right-hand side ``b_cbf`` of shape ``(k,)``.
+        lower: Optional scalar or shape-``(m,)`` lower control bound.
+        upper: Optional scalar or shape-``(m,)`` upper control bound.
+        weight_matrix: Optional symmetric positive-definite ``(m, m)`` metric ``W``
+            (defaults to identity ``I_m``).
+        slack_penalty: Optional strictly positive penalty on soft barrier relaxation
+            ``delta >= 0``. ``None`` enforces hard barrier satisfaction.
+        qp_method: Optional configured :class:`~opifex.solvers.PrimalDualQP` solver.
+
+    Returns:
+        Safe projected action array of shape ``(m,)`` and matching inexact dtype
+        (``NaN`` if the safety QP does not converge).
+    """
+    dtype = infer_inexact_dtype(nominal_action, cbf_matrix, cbf_rhs, weight_matrix)
+    u_nom = jnp.asarray(nominal_action, dtype=dtype)
+    a_cbf = jnp.asarray(cbf_matrix, dtype=dtype)
+    b_cbf = jnp.asarray(cbf_rhs, dtype=dtype)
+    m, k, w_mat = _validate_cbf_inputs(u_nom, a_cbf, b_cbf, weight_matrix, slack_penalty, dtype)
+
+    inf_val = jnp.asarray(jnp.inf, dtype=dtype)
+    lo_u = (
+        jnp.full((m,), -inf_val, dtype=dtype)
+        if lower is None
+        else jnp.broadcast_to(jnp.asarray(lower, dtype=dtype), (m,))
+    )
+    hi_u = (
+        jnp.full((m,), inf_val, dtype=dtype)
+        if upper is None
+        else jnp.broadcast_to(jnp.asarray(upper, dtype=dtype), (m,))
+    )
+
+    zero_k = jnp.zeros((k,), dtype=dtype)
+    inf_k = jnp.full((k,), inf_val, dtype=dtype)
+    eye_k = jnp.eye(k, dtype=dtype)
+
+    if slack_penalty is None:
+        n_tot = m + k
+        q_mat = jnp.zeros((n_tot, n_tot), dtype=dtype).at[:m, :m].set(w_mat)
+        lin = jnp.concatenate([-(w_mat @ u_nom), zero_k], axis=0)
+        eq_mat = jnp.concatenate([a_cbf, eye_k], axis=1)
+        lo_all = jnp.concatenate([lo_u, zero_k], axis=0)
+        hi_all = jnp.concatenate([hi_u, inf_k], axis=0)
+    else:
+        n_tot = m + 2 * k
+        pen = jnp.asarray(slack_penalty, dtype=dtype)
+        q_mat = (
+            jnp.zeros((n_tot, n_tot), dtype=dtype)
+            .at[:m, :m]
+            .set(w_mat)
+            .at[m + k :, m + k :]
+            .set(pen * eye_k)
+        )
+        lin = jnp.concatenate([-(w_mat @ u_nom), zero_k, zero_k], axis=0)
+        eq_mat = jnp.concatenate([a_cbf, eye_k, -eye_k], axis=1)
+        lo_all = jnp.concatenate([lo_u, zero_k, zero_k], axis=0)
+        hi_all = jnp.concatenate([hi_u, inf_k, inf_k], axis=0)
+
+    qp = QuadraticProgram(
+        quadratic=q_mat,
+        linear=lin,
+        eq_matrix=eq_mat,
+        eq_rhs=b_cbf,
+        lower=lo_all,
+        upper=hi_all,
+    )
+    resolved_method = PrimalDualQP(kkt_reg=0.0) if qp_method is None else qp_method
+    sol = solve_qp(qp, method=resolved_method)
+    return nan_when_false(is_successful(sol.status), sol.fields["primal"][:m])
+
+
+def _build_constraint_bundle[S, U](
+    *,
+    dynamics_step: Callable[[S, U], S],
+    config: PyTreeMPCConfig,
+    inequality_constraint_fn: Callable[[S, U], Any] | None,
+    equality_constraint_fn: Callable[[S, U], Any] | None,
+) -> tuple[Callable[[U, tuple[S, tuple[Any, Any] | None]], Any], Callable[[Any], Any]]:
+    """Build combined ``(constraint_fn, constraint_proj)`` for inequality/equality MPC."""
+
+    def _rollout_future(controls: U, state_0: S) -> S:
+        traj = rollout_pytree_dynamics(
+            dynamics_step,
+            state_0,
+            controls,
+            checkpoint=config.checkpoint_rollout,
+        )
+        return jax.tree.map(lambda leaf: leaf[1:], traj)
+
+    if inequality_constraint_fn is not None and equality_constraint_fn is not None:
+        ineq_fn = inequality_constraint_fn
+        eq_fn = equality_constraint_fn
+
+        def _both_fn(controls: U, state_and_bounds: tuple[S, tuple[Any, Any] | None]) -> Any:
+            future = _rollout_future(controls, state_and_bounds[0])
+            return (ineq_fn(future, controls), eq_fn(future, controls))
+
+        def _both_proj(c_pair: tuple[Any, Any]) -> tuple[Any, Any]:
+            return _nonpositive_tree(c_pair[0]), _zero_tree(c_pair[1])
+
+        return _both_fn, _both_proj
+
+    if inequality_constraint_fn is not None:
+        ineq_only = inequality_constraint_fn
+
+        def _ineq_fn(controls: U, state_and_bounds: tuple[S, tuple[Any, Any] | None]) -> Any:
+            return ineq_only(_rollout_future(controls, state_and_bounds[0]), controls)
+
+        return _ineq_fn, _nonpositive_tree
+
+    if equality_constraint_fn is None:
+        msg = "At least one of inequality_constraint_fn or equality_constraint_fn is required"
+        raise ValueError(msg)
+    eq_only = equality_constraint_fn
+
+    def _eq_fn(controls: U, state_and_bounds: tuple[S, tuple[Any, Any] | None]) -> Any:
+        return eq_only(_rollout_future(controls, state_and_bounds[0]), controls)
+
+    return _eq_fn, _zero_tree
+
+
+class _MPCDispatchSpec[S, U](NamedTuple):
+    """Bundled problem callbacks and solver configuration for internal MPC dispatch."""
+
+    objective: Callable[[U, tuple[S, tuple[Any, Any] | None]], jax.Array]
+    resolved_prox: Callable[[U, jax.Array, tuple[S, tuple[Any, Any] | None]], U]
+    dynamics_step: Callable[[S, U], S]
+    config: PyTreeMPCConfig
+    has_bounds_or_prox: bool
+    inequality_constraint_fn: Callable[[S, U], Any] | None
+    equality_constraint_fn: Callable[[S, U], Any] | None
+
+
+def _dispatch_mpc_solver[S, U](
+    spec: _MPCDispatchSpec[S, U],
+    solver_inputs: tuple[U, S, tuple[Any, Any] | None],
+) -> tuple[tuple[U, Any, jax.Array, jax.Array | None], jax.Array]:
+    """Dispatch an MPC solve to ALM/PANOC+, ProximalGradient, L-BFGS, or BFGS."""
+    initial_controls, initial_state, control_bounds = solver_inputs
+    solver_args = (initial_state, control_bounds)
+    config = spec.config
+    if spec.inequality_constraint_fn is not None or spec.equality_constraint_fn is not None:
+        constraint_fn, constraint_proj = _build_constraint_bundle(
+            dynamics_step=spec.dynamics_step,
+            config=config,
+            inequality_constraint_fn=spec.inequality_constraint_fn,
+            equality_constraint_fn=spec.equality_constraint_fn,
+        )
+        al_adjoint = (
+            ImplicitAdjoint(linear_solver=lsmr_tangent_solve)
+            if config.use_implicit_adjoint
+            else RecursiveCheckpointAdjoint()
+        )
+        c_problem = ConstrainedOptimizationProblem(
+            smooth_fn=spec.objective,
+            constraint_fn=constraint_fn,
+            initial_params=initial_controls,
+            prox_fn=spec.resolved_prox if spec.has_bounds_or_prox else None,
+            constraint_proj=constraint_proj,
+            args=solver_args,
+        )
+        al_method = AugmentedLagrangian(
+            max_outer_iterations=config.max_outer_iterations,
+            max_inner_iterations=config.max_iterations,
+            tol=config.atol,
+            constraint_tol=config.constraint_tol,
+            initial_penalty=config.initial_penalty,
+            penalty_factor=config.penalty_factor,
+            max_penalty=config.max_penalty,
+            lbfgs_memory=config.lbfgs_memory,
+            adjoint=al_adjoint,
+        )
+        sol = solve(c_problem, al_method)
+        return (
+            (
+                sol.fields["params"],
+                sol.fields["duals"],
+                jnp.asarray(sol.stats["num_iterations"], dtype=jnp.int32),
+                sol.metrics["constraint_violation"],
+            ),
+            is_successful(sol.status),
+        )
+
+    adjoint = ImplicitAdjoint() if config.use_implicit_adjoint else RecursiveCheckpointAdjoint()
+    if not spec.has_bounds_or_prox:
+        problem = OptimizationProblem(
+            objective_fn=spec.objective,
+            initial_params=initial_controls,
+            args=solver_args,
+        )
+        if config.solver == "lbfgs":
+            lbfgs_adjoint = (
+                ImplicitAdjoint(linear_solver=lsmr_tangent_solve)
+                if config.use_implicit_adjoint
+                else RecursiveCheckpointAdjoint()
+            )
+            lbfgs_method = LBFGSSolver(
+                memory_size=max(config.lbfgs_memory, 1),
+                max_iterations=config.max_iterations,
+                rtol=config.rtol,
+                atol=config.atol,
+                adjoint=lbfgs_adjoint,
+            )
+            sol = solve(problem, lbfgs_method)
+        else:
+            bfgs_method = BFGSSolver(
+                max_iterations=config.max_iterations,
+                rtol=config.rtol,
+                atol=config.atol,
+                adjoint=adjoint,
+            )
+            sol = solve(problem, bfgs_method)
+    else:
+        comp_problem = CompositeOptimizationProblem(
+            smooth_fn=spec.objective,
+            prox_fn=spec.resolved_prox,
+            initial_params=initial_controls,
+            args=solver_args,
+        )
+        pg_method = ProximalGradient(
+            max_iterations=config.max_iterations,
+            tol=config.atol,
+            adjoint=adjoint,
+        )
+        sol = solve(comp_problem, pg_method)
+    return (
+        (
+            sol.fields["params"],
+            None,
+            jnp.asarray(sol.stats["num_iterations"], dtype=jnp.int32),
+            None,
+        ),
+        is_successful(sol.status),
+    )
+
+
+def _validate_mpc_inputs[U](
+    initial_controls: U,
+    config: PyTreeMPCConfig,
+    control_bounds: tuple[Any, Any] | None,
+    fallback_controls: U | None,
+) -> None:
+    """Validate MPC horizon, control bounds, and fallback controls."""
+    _validate_control_horizon(initial_controls, expected_horizon=config.horizon)
+    if control_bounds is not None:
+        _validate_concrete_bounds(initial_controls, control_bounds[0], control_bounds[1])
+    if fallback_controls is not None:
+        _validate_control_horizon(fallback_controls, expected_horizon=config.horizon)
+
+
+def solve_pytree_mpc[S, U](  # noqa: PLR0913
     initial_state: S,
     initial_controls: U,
     dynamics_step: Callable[[S, U], S],
@@ -217,13 +601,26 @@ def solve_pytree_mpc[S, U](
     *,
     control_bounds: tuple[Any, Any] | None = None,
     prox_fn: Callable[[U, jax.Array], U] | None = None,
+    inequality_constraint_fn: Callable[[S, U], Any] | None = None,
+    equality_constraint_fn: Callable[[S, U], Any] | None = None,
+    fallback_controls: U | None = None,
+    cbf_filter: Callable[[S, Any], Any] | None = None,
 ) -> PyTreeMPCResult:
     """Solve a finite-horizon PyTree-state MPC problem with implicit differentiation.
 
-    Delegates smooth unconstrained problems to :class:`~opifex.optimization.second_order.BFGSSolver`
-    and box- or proximal-constrained problems to :class:`~opifex.solvers.ProximalGradient`,
-    both using :func:`rollout_pytree_dynamics` (``opifex.core.solver.integrate``) and
-    :class:`~opifex.core.solver.ImplicitAdjoint` (Blondel et al. 2022) by default.
+    Dispatches across three matrix-free solver tiers:
+
+    * Smooth unconstrained -> :class:`~opifex.optimization.second_order.BFGSSolver`
+    * Box- or proximal-constrained -> :class:`~opifex.solvers.ProximalGradient`
+    * Nonlinearly constrained (``inequality_constraint_fn`` and/or
+      ``equality_constraint_fn``) -> :class:`~opifex.solvers.AugmentedLagrangian`
+      with matrix-free :class:`~opifex.solvers.PANOCPlus` inner solves and
+      :func:`~opifex.core.solver.lsmr_tangent_solve` implicit AD.
+
+    When ``fallback_controls`` is provided, unconverged solves fall back cleanly via
+    :func:`substrax.solver.select_converged_or_fallback` without leaking ``NaN``
+    reverse-mode cotangents. An optional ``cbf_filter`` safety shield may be applied
+    to the receding-horizon first control action ``u_0*``.
 
     Args:
         initial_state: Current state PyTree ``x_0``.
@@ -236,10 +633,19 @@ def solve_pytree_mpc[S, U](
             or matching-structure PyTree box constraints on the control sequence.
         prox_fn: Optional custom proximal operator ``(controls, step_size) -> controls``.
             Cannot be combined with ``control_bounds``.
+        inequality_constraint_fn: Optional smooth inequality constraint
+            ``(predicted_states_1_to_H, control_sequence) -> c`` enforcing ``c <= 0``.
+        equality_constraint_fn: Optional smooth equality constraint
+            ``(predicted_states_1_to_H, control_sequence) -> c`` enforcing ``c == 0``.
+        fallback_controls: Optional safe fallback control sequence PyTree selected via
+            :func:`substrax.solver.select_converged_or_fallback` on non-convergence.
+        cbf_filter: Optional safety filter ``(initial_state, first_action) -> safe_action``
+            applied to the receding-horizon action ``u_0*``.
 
     Returns:
         :class:`PyTreeMPCResult` containing receding-horizon action ``u_0*``, full optimal
-        sequence ``u*``, rollout trajectory, objective value, convergence flag, and count.
+        sequence ``u*``, rollout trajectory, objective value, convergence flag, iteration
+        count, and optional constraint violation and dual multipliers.
 
     Raises:
         ValueError: If both ``control_bounds`` and ``prox_fn`` are supplied,
@@ -249,11 +655,8 @@ def solve_pytree_mpc[S, U](
     if control_bounds is not None and prox_fn is not None:
         msg = "Specify at most one of control_bounds or prox_fn"
         raise ValueError(msg)
-    _validate_control_horizon(initial_controls, expected_horizon=config.horizon)
-    if control_bounds is not None:
-        _validate_concrete_bounds(initial_controls, control_bounds[0], control_bounds[1])
-
-    adjoint = ImplicitAdjoint() if config.use_implicit_adjoint else RecursiveCheckpointAdjoint()
+    _validate_mpc_inputs(initial_controls, config, control_bounds, fallback_controls)
+    has_bounds_or_prox = control_bounds is not None or prox_fn is not None
 
     def objective(controls: U, state_and_bounds: tuple[S, tuple[Any, Any] | None]) -> jax.Array:
         state_0, _ = state_and_bounds
@@ -266,48 +669,73 @@ def solve_pytree_mpc[S, U](
         future_states = jax.tree.map(lambda leaf: leaf[1:], traj)
         return _ensure_scalar_cost(cost_fn(future_states, controls))
 
+    def resolved_prox(
+        controls: U,
+        step: jax.Array,
+        state_and_bounds: tuple[S, tuple[Any, Any] | None],
+    ) -> U:
+        if prox_fn is not None:
+            return prox_fn(controls, step)
+        _, bounds = state_and_bounds
+        if bounds is None:
+            return controls
+        return _clip_pytree(controls, bounds[0], bounds[1])
+
+    dispatch_spec = _MPCDispatchSpec(
+        objective=objective,
+        resolved_prox=resolved_prox,
+        dynamics_step=dynamics_step,
+        config=config,
+        has_bounds_or_prox=has_bounds_or_prox,
+        inequality_constraint_fn=inequality_constraint_fn,
+        equality_constraint_fn=equality_constraint_fn,
+    )
+
+    def _run_solver(
+        solver_inputs: tuple[U, S, tuple[Any, Any] | None],
+    ) -> tuple[tuple[U, Any, jax.Array, jax.Array | None], jax.Array]:
+        return _dispatch_mpc_solver(dispatch_spec, solver_inputs)
+
     problem_args = (initial_state, control_bounds)
-    if control_bounds is None and prox_fn is None:
-        problem = OptimizationProblem(
-            objective_fn=objective,
-            initial_params=initial_controls,
-            args=problem_args,
+    solver_inputs = (initial_controls, initial_state, control_bounds)
+    if fallback_controls is not None:
+        inexact_dt = infer_inexact_dtype(initial_controls, problem_args)
+        fb_controls_typed = jax.tree.map(
+            lambda leaf: jnp.asarray(leaf, dtype=inexact_dt), fallback_controls
         )
-        method = BFGSSolver(
-            max_iterations=config.max_iterations,
-            rtol=config.rtol,
-            atol=config.atol,
-            adjoint=adjoint,
+        fb_duals: Any = None
+        fb_viol: jax.Array | None = None
+        if inequality_constraint_fn is not None or equality_constraint_fn is not None:
+            constraint_fn, constraint_proj = _build_constraint_bundle(
+                dynamics_step=dynamics_step,
+                config=config,
+                inequality_constraint_fn=inequality_constraint_fn,
+                equality_constraint_fn=equality_constraint_fn,
+            )
+            c_fb = constraint_fn(fb_controls_typed, problem_args)
+            c_fb_typed = jax.tree.map(lambda leaf: jnp.asarray(leaf, dtype=inexact_dt), c_fb)
+            fb_duals = jax.tree.map(jnp.zeros_like, c_fb_typed)
+            c_diff_vec, _ = ravel_pytree(
+                jax.tree.map(
+                    lambda c_val, p_val: c_val - p_val,
+                    c_fb_typed,
+                    constraint_proj(c_fb_typed),
+                )
+            )
+            fb_viol = (
+                jnp.zeros((), dtype=inexact_dt)
+                if c_diff_vec.size == 0
+                else jnp.max(jnp.abs(c_diff_vec))
+            )
+        fallback_bundle = (fb_controls_typed, fb_duals, jnp.int32(0), fb_viol)
+        (opt_controls, duals, iterations, constraint_violation), converged = (
+            select_converged_or_fallback(_run_solver, solver_inputs, fallback_bundle)
         )
-        sol = solve(problem, method)
     else:
-
-        def resolved_prox(
-            controls: U,
-            step: jax.Array,
-            state_and_bounds: tuple[S, tuple[Any, Any] | None],
-        ) -> U:
-            if prox_fn is not None:
-                return prox_fn(controls, step)
-            _, bounds = state_and_bounds
-            if bounds is None:
-                return controls
-            return _clip_pytree(controls, bounds[0], bounds[1])
-
-        comp_problem = CompositeOptimizationProblem(
-            smooth_fn=objective,
-            prox_fn=resolved_prox,
-            initial_params=initial_controls,
-            args=problem_args,
+        (opt_controls, duals, iterations, constraint_violation), converged = _run_solver(
+            solver_inputs
         )
-        pg_method = ProximalGradient(
-            max_iterations=config.max_iterations,
-            tol=config.atol,
-            adjoint=adjoint,
-        )
-        sol = solve(comp_problem, pg_method)
 
-    opt_controls = sol.fields["params"]
     trajectory = rollout_pytree_dynamics(
         dynamics_step,
         initial_state,
@@ -317,19 +745,24 @@ def solve_pytree_mpc[S, U](
     future_states = jax.tree.map(lambda leaf: leaf[1:], trajectory)
     obj_val = _ensure_scalar_cost(cost_fn(future_states, opt_controls))
     first_action = jax.tree.map(lambda leaf: leaf[0], opt_controls)
+    if cbf_filter is not None:
+        first_action = cbf_filter(initial_state, first_action)
     return PyTreeMPCResult(
         control_action=first_action,
         control_sequence=opt_controls,
         predicted_trajectory=trajectory,
         objective_value=obj_val,
-        converged=is_successful(sol.status),
-        iterations=jnp.asarray(sol.stats["num_iterations"]),
+        converged=converged,
+        iterations=iterations,
+        constraint_violation=constraint_violation,
+        dual_variables=duals,
     )
 
 
 __all__ = [
     "PyTreeMPCConfig",
     "PyTreeMPCResult",
+    "project_cbf_action",
     "rollout_pytree_dynamics",
     "solve_pytree_mpc",
 ]

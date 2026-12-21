@@ -223,7 +223,7 @@ class CompositeOptimizationProblem(Problem):
 
     Instance arrays (``initial_params``, ``args``, ``lipschitz``) are pytree leaves so
     batches compile once under :func:`jax.vmap` and differentiate with respect to problem
-    data; ``smooth_fn`` and ``prox_fn`` are static metadata.
+    data; ``smooth_fn``, ``prox_fn``, and ``nonsmooth_fn`` are static metadata.
 
     Attributes:
         smooth_fn: Differentiable objective ``(params, args) -> scalar`` (or ``(params,) ->
@@ -231,10 +231,16 @@ class CompositeOptimizationProblem(Problem):
         prox_fn: Proximal operator ``(params, step, args) -> params`` (or ``(params, step) ->
             params``) evaluating :math:`\operatorname{prox}_{\text{step}\cdot g}`.
         initial_params: Initial parameter pytree :math:`x_0`.
-        args: Optional problem data pytree forwarded to ``smooth_fn`` and ``prox_fn``.
+        args: Optional problem data pytree forwarded to ``smooth_fn``, ``prox_fn``, and
+            ``nonsmooth_fn``.
         lipschitz: Optional positive global Lipschitz constant :math:`L` for
             :math:`\nabla f`. When provided, uses fixed step :math:`1 / L`; when ``None``,
             uses monotone majorization backtracking.
+        nonsmooth_fn: Optional nonsmooth term ``(params, args) -> scalar`` (or
+            ``(params,) -> scalar``) evaluating :math:`g(x)`. Used by envelope solvers
+            such as :class:`~opifex.solvers.PANOCPlus` to evaluate the exact
+            Forward-Backward Envelope. When ``None``, :math:`g` is treated as a
+            zero-valued indicator function on the image of ``prox_fn``.
     """
 
     smooth_fn: Callable[..., jax.Array] = struct.field(pytree_node=False)
@@ -242,6 +248,7 @@ class CompositeOptimizationProblem(Problem):
     initial_params: Any
     args: Any = None
     lipschitz: jax.Array | float | None = None
+    nonsmooth_fn: Callable[..., jax.Array] | None = struct.field(pytree_node=False, default=None)
 
 
 class _PGCarry(struct.PyTreeNode):
