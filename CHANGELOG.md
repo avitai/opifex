@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `boundary_x`, the coordinates the condition is enforced at. A mapping without it raises
   `ValueError`.
 
+### Changed
+
+- `.github/workflows/build-verification.yml`, `.github/workflows/upstream-compat.yml`,
+  `.github/workflows/publish.yml`, `pyproject.toml`: constrain PR wheel verification to exported
+  `uv.lock` constraints (`-c`), move unpinned fresh-PyPI and latest-JAX-stack checks to a weekly
+  non-blocking `upstream-compat.yml` (`--exclude-newer false`), configure a 7-day external
+  `[tool.uv] exclude-newer` cooldown (exempting internal Avitai packages) with
+  `required-version = ">=0.13.4"`, and bump `publish.yml`'s `setup-uv` pin to `0.13.4`.
+
 ### Fixed
 
 - `opifex.neural.bayesian.probabilistic_pinns`: the boundary term is no longer scored on the

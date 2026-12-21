@@ -1132,7 +1132,19 @@ constraint-dependencies = [
   "multidict>=6.9.1", # CVE-2026-104874
   "fsspec>=2026.6.0" # CVE-2026-104851
 ]
+# Ignore external packages uploaded within the last 7 days when resolving or upgrading locks.
+exclude-newer = "7 days"
 python-preference = "only-managed"
+# 0.11.8 keeps uv.lock stable with relative exclude-newer; 0.13.4 drops the compromised emSign root.
+required-version = ">=0.13.4"
+
+[tool.uv.exclude-newer-package]
+# Internal Avitai packages promote immediately without waiting for the external cooldown.
+avitai-artifex = false
+calibrax = false
+datarax = false
+opifex = false
+substrax = false
 
 # Configure for GPU package installation
 [tool.uv.pip]

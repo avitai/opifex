@@ -55,13 +55,14 @@ jobs:
 
       - name: Test clean-environment import
         run: |
+          # Export locked versions as constraints (-c, not -r) so the built wheel's own
+          # metadata governs which dependencies are installed while pinning versions to
+          # uv.lock; unpinned fresh-PyPI compatibility runs weekly in upstream-compat.yml.
+          uv export --no-emit-project --no-hashes --no-header --frozen --extra dev --extra test \
+            -o "$RUNNER_TEMP/constraints.txt"
           uv venv test_venv --seed
-          # --refresh: a fresh install reads PyPI, not the restored cache, so the walk meets
-          # the dependency versions a user installing the wheel gets rather than the lock's.
-          # The dev and test extras are the ones the locked unit-test job installs, so the
-          # walk skips the same optional root there and here.
           wheel=$(ls dist/*.whl)
-          VIRTUAL_ENV=test_venv uv pip install --refresh "${wheel}[dev,test]"
+          VIRTUAL_ENV=test_venv uv pip install -c "$RUNNER_TEMP/constraints.txt" "${wheel}[dev,test]"
           test_venv/bin/python scripts/check_every_module_imports.py
 
       - name: Upload build artifacts
