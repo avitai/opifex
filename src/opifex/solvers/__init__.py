@@ -21,6 +21,17 @@ from opifex.solvers.pinn import (
     PINNSolver,
     poisson_residual,
 )
+from opifex.solvers.projections import (
+    projection_box,
+    projection_halfspace,
+    projection_hyperplane,
+    projection_l1_ball,
+    projection_l2_ball,
+    projection_metric_simplex,
+    projection_simplex,
+    projection_weighted_mean,
+    projection_weighted_simplex,
+)
 from opifex.solvers.proximal_gradient import (
     CompositeOptimizationProblem,
     fit_fractional_logit,
@@ -88,6 +99,15 @@ __all__ = [
     "helmholtz_residual",
     "levenberg_marquardt",
     "poisson_residual",
+    "projection_box",
+    "projection_halfspace",
+    "projection_hyperplane",
+    "projection_l1_ball",
+    "projection_l2_ball",
+    "projection_metric_simplex",
+    "projection_simplex",
+    "projection_weighted_mean",
+    "projection_weighted_simplex",
     "prox_elastic_net",
     "prox_l0",
     "prox_l1",
