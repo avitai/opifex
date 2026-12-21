@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `pyproject.toml`: cap `jax` and `jax[cuda12]` below `0.12.2` while `flax` 0.12.12 imports
+  `jax._src.tree_util._registry` (removed in `jax` 0.12.2), with an automated AST detector in
+  `tests/packaging/test_jax_cap.py` so the cap lifts as soon as a newer `flax` release is locked.
 - `opifex.neural.bayesian.probabilistic_pinns`: the boundary term is no longer scored on the
   interior collocation points when `boundary_x` is absent. That path penalised the field over the
   whole domain instead of on the boundary (Yang, Meng and Karniadakis 2021, arXiv:2003.06097).

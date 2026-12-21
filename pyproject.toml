@@ -17,7 +17,10 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 dependencies = [
-  "jax>=0.11.1",
+  # jax 0.12.2 removed jax._src.tree_util._registry, which flax 0.12.12 imports at module
+  # load; the cap lifts once a flax release uses jax.tree_util.is_tree_node instead, which
+  # tests/packaging/test_jax_cap.py detects automatically.
+  "jax>=0.11.1,<0.12.2",
   # 0.12.9 subclasses jax.experimental.hijax.HiPrimitive, which jax exports only up to
   # 0.11.1, so importing flax.nnx fails with 0.12.9 on jax>=0.11.2; 0.12.10 is the first
   # release that picks the primitive name dynamically for the installed jax.
@@ -119,7 +122,7 @@ cuda12 = [
   # lockstep a manual pin was there to guarantee is enforced upstream. An exact pin here also
   # governed everything else, because uv resolves ONE universal lockfile across all extras:
   # it held dev, test and docs at jax 0.8.0 while no workflow installs this extra at all.
-  "jax[cuda12]>=0.11.1",
+  "jax[cuda12]>=0.11.1,<0.12.2",
   # The floors below are STRICTER than jax-cuda12-plugin[with-cuda] requires and are kept
   # deliberately; curand and nvtx are not in with-cuda at all. Do not delete them as
   # duplicates.
