@@ -13,7 +13,7 @@ concurrency:
 jobs:
   already_tested:
     name: Tree already tested
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     # The action reads the merged pull request and its checks; a private repository's token
     # reads them only with these, and naming them keeps a public one working if it turns private.
     permissions:
@@ -24,7 +24,7 @@ jobs:
     outputs:
       skip: ${{ steps.compare.outputs.skip }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
     # A merge repeats the pull request; a schedule or a manual run re-measures on purpose. When
     # this step does not run the output is empty, which every consumer reads as "test it". The
@@ -33,7 +33,7 @@ jobs:
     - name: Compare this tree with the pull request that produced it
       id: compare
       if: github.event_name == 'push'
-      uses: avitai/substrax/.github/actions/already-tested@a61235ad7f851081efca508285b660a9d7f921ea
+      uses: avitai/substrax/.github/actions/already-tested@c085aa3ba397546bee6bcec9bd14f001a8b59360
 
   quality-checks:
     runs-on: ubuntu-latest
@@ -51,8 +51,9 @@ jobs:
     - uses: actions/checkout@v4
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@v10.2.0
+      uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
       with:
+        version: "0.13.4"
         prune-cache: true
         enable-cache: true
 
@@ -102,8 +103,9 @@ jobs:
     - uses: actions/checkout@v4
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@v10.2.0
+      uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
       with:
+        version: "0.13.4"
         prune-cache: true
         enable-cache: true
 
