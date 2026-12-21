@@ -31,6 +31,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from substrax.control_flow.unvmap import unvmap_any
 from substrax.math import safe_sqrt
 from substrax.solver import Status
 
@@ -76,8 +77,12 @@ class _LBFGSCarry(struct.PyTreeNode):
     rho_mem: jax.Array
     mem_count: jax.Array
     step_count: jax.Array
+    initialized: jax.Array
+    gtol_eff: jax.Array
+    grad0_inf: jax.Array
     converged: jax.Array
     stalled: jax.Array
+    stalled_success: jax.Array
     reset_available: jax.Array
     has_nonfinite: jax.Array
 
@@ -185,12 +190,38 @@ def _lbfgs_final_status(final: _LBFGSCarry) -> jax.Array:
             final.converged,
             jnp.asarray(int(Status.SUCCESS), dtype=jnp.int32),
             jnp.where(
-                final.stalled,
-                jnp.asarray(int(Status.STALLED), dtype=jnp.int32),
-                jnp.asarray(int(Status.MAX_ITERS), dtype=jnp.int32),
+                final.stalled_success,
+                jnp.asarray(int(Status.STALLED_SUCCESS), dtype=jnp.int32),
+                jnp.where(
+                    final.stalled,
+                    jnp.asarray(int(Status.STALLED), dtype=jnp.int32),
+                    jnp.asarray(int(Status.MAX_ITERS), dtype=jnp.int32),
+                ),
             ),
         ),
     )
+
+
+def _ulp_stall_is_successful(
+    cur_grad_inf: jax.Array,
+    grad0_inf: jax.Array,
+    step_gtol: jax.Array,
+    step_count: jax.Array,
+    *,
+    has_explicit_gtol: bool,
+) -> jax.Array:
+    """Check whether a steepest-descent line-search stall sits at the gradient ULP floor.
+
+    Shift-invariant and dimensionally consistent with ``grad``: never scales by
+    objective magnitude ``|f|``, and requires at least one completed outer step
+    (``step_count > 0``) so an unmoved step-0 stall cannot claim ``STALLED_SUCCESS``.
+    """
+    moved = step_count > 0
+    if has_explicit_gtol:
+        return moved & (cur_grad_inf <= step_gtol)
+    dtype = cur_grad_inf.dtype
+    ulp_bound = jnp.asarray(64.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * grad0_inf
+    return moved & ((cur_grad_inf <= step_gtol) | (cur_grad_inf <= ulp_bound))
 
 
 def _run_lbfgs_loop(
@@ -203,19 +234,11 @@ def _run_lbfgs_loop(
     dim = theta0.shape[0]
     zero = jnp.zeros((), dtype=dtype)
     val_and_grad = jax.value_and_grad(loss_vec_fn)
-
-    val0, grad0 = val_and_grad(theta0)
-    nonfinite0 = ~jnp.isfinite(val0) | ~jnp.all(jnp.isfinite(grad0))
-    grad0_inf = jnp.max(jnp.abs(grad0)) if dim > 0 else zero
-    if solver.gtol is not None:
-        gtol_arr = jnp.asarray(solver.gtol, dtype=dtype)
-        conv0 = (~nonfinite0) & ((dim == 0) | (grad0_inf <= gtol_arr))
-    else:
-        gtol_arr = jnp.maximum(
-            jnp.asarray(solver.atol, dtype=dtype),
-            jnp.asarray(solver.rtol, dtype=dtype) * grad0_inf,
-        )
-        conv0 = (~nonfinite0) & ((dim == 0) | (grad0_inf == zero))
+    has_explicit_gtol = solver.gtol is not None
+    init_gtol = jnp.asarray(
+        solver.gtol if solver.gtol is not None else solver.atol,
+        dtype=dtype,
+    )
 
     def cond_fn(carry: _LBFGSCarry) -> jax.Array:
         """Check whether the outer L-BFGS loop should continue."""
@@ -223,89 +246,140 @@ def _run_lbfgs_loop(
             (carry.step_count < solver.max_iterations)
             & (~carry.converged)
             & (~carry.stalled)
+            & (~carry.stalled_success)
             & (~carry.has_nonfinite)
         )
 
     def body_fn(carry: _LBFGSCarry) -> _LBFGSCarry:
         """Execute one L-BFGS two-loop direction, Strong Wolfe zoom, and history update."""
-        grad_zero = jnp.all(carry.grad == zero)
+        # Evaluate step-0 value/gradient inside the compiled loop so carry.value and
+        # run_zoom_linesearch share identical compilation/FMA semantics (matching BFGSSolver).
+        # Keying on ``~carry.initialized`` prevents completed step-0 vmap lanes from keeping
+        # ``unvmap_any`` permanently True on subsequent iterations.
+        is_step0 = ~carry.initialized
+        cur_val, cur_grad = jax.lax.cond(
+            unvmap_any(is_step0),
+            lambda _: val_and_grad(carry.theta),
+            lambda _: (carry.value, carry.grad),
+            None,
+        )
+        init_nonfinite = is_step0 & (~jnp.isfinite(cur_val) | ~jnp.all(jnp.isfinite(cur_grad)))
+        safe_val = jnp.where(init_nonfinite, zero, cur_val)
+        safe_grad = jnp.where(init_nonfinite, jnp.zeros_like(cur_grad), cur_grad)
+        cur_grad_inf = jnp.max(jnp.abs(safe_grad)) if dim > 0 else zero
+        next_grad0_inf = jnp.where(is_step0, cur_grad_inf, carry.grad0_inf)
+        if solver.gtol is not None:
+            step_gtol = jnp.asarray(solver.gtol, dtype=dtype)
+            init_converged = is_step0 & (~init_nonfinite) & (cur_grad_inf <= step_gtol)
+        else:
+            step_gtol = jnp.where(
+                is_step0,
+                jnp.maximum(
+                    jnp.asarray(solver.atol, dtype=dtype),
+                    jnp.asarray(solver.rtol, dtype=dtype) * cur_grad_inf,
+                ),
+                carry.gtol_eff,
+            )
+            init_converged = is_step0 & (~init_nonfinite) & (cur_grad_inf == zero)
+
+        skip_ls = init_nonfinite | init_converged
+        active_grad = jnp.where(skip_ls, jnp.zeros_like(safe_grad), safe_grad)
+        grad_zero = jnp.all(active_grad == zero)
         raw_dir = _two_loop_direction(
-            carry.grad,
+            active_grad,
             carry.s_mem,
             carry.y_mem,
             carry.rho_mem,
             carry.mem_count,
             solver.memory_size,
         )
-        not_descent = (~grad_zero) & (jnp.dot(raw_dir, carry.grad, precision=_HIGHEST) >= zero)
-        search_dir = jnp.where(not_descent, -carry.grad, raw_dir)
+        not_descent = (~grad_zero) & (jnp.dot(raw_dir, active_grad, precision=_HIGHEST) >= zero)
+        search_dir = jnp.where(not_descent, -active_grad, raw_dir)
 
         alpha, eval_val, eval_grad, dec_err = run_zoom_linesearch(
             val_and_grad,
             carry.theta,
             search_dir,
-            carry.value,
-            carry.grad,
+            safe_val,
+            active_grad,
             max_linesearch_steps=solver.max_linesearch_steps,
             adjoint=solver.adjoint,
         )
         ls_accepted = grad_zero | ((dec_err <= zero) & (alpha > zero))
 
         cand_theta = jnp.where(ls_accepted, carry.theta + alpha * search_dir, carry.theta)
-        cand_val = jnp.where(ls_accepted, eval_val, carry.value)
-        cand_grad = jnp.where(ls_accepted, eval_grad, carry.grad)
-        step_nonfinite = ~jnp.isfinite(eval_val) | ~jnp.all(jnp.isfinite(eval_grad))
+        cand_val = jnp.where(ls_accepted, eval_val, safe_val)
+        cand_grad = jnp.where(ls_accepted, eval_grad, safe_grad)
+        step_nonfinite = init_nonfinite | (
+            (~skip_ls) & (~jnp.isfinite(eval_val) | ~jnp.all(jnp.isfinite(eval_grad)))
+        )
 
         eff_step = cand_theta - carry.theta
         cand_grad_inf = jnp.max(jnp.abs(cand_grad)) if dim > 0 else zero
-        if solver.gtol is not None:
-            converged_step = cand_grad_inf <= gtol_arr
+        if has_explicit_gtol:
+            converged_step = cand_grad_inf <= step_gtol
         else:
             cauchy_ok = _cauchy_termination(
-                solver.rtol, solver.atol, cand_theta, eff_step, cand_val, cand_val - carry.value
+                solver.rtol, solver.atol, cand_theta, eff_step, cand_val, cand_val - safe_val
             )
-            converged_step = (cand_grad_inf <= gtol_arr) | jnp.where(
-                carry.step_count == 0, jnp.asarray(False), cauchy_ok
+            converged_step = (cand_grad_inf <= step_gtol) | jnp.where(
+                is_step0, jnp.asarray(False), cauchy_ok
             )
-        terminate = (~step_nonfinite) & ls_accepted & converged_step
+        terminate = init_converged | ((~step_nonfinite) & ls_accepted & converged_step)
 
-        ls_rejected = (~step_nonfinite) & (~ls_accepted)
+        ls_rejected = (~skip_ls) & (~step_nonfinite) & (~ls_accepted)
+        stalled_any = ls_rejected & (~carry.reset_available)
+        ulp_ok = _ulp_stall_is_successful(
+            cur_grad_inf,
+            next_grad0_inf,
+            step_gtol,
+            carry.step_count,
+            has_explicit_gtol=has_explicit_gtol,
+        )
         next_s, next_y, next_rho, next_count = _update_lbfgs_history(
             carry,
             eff_step,
-            cand_grad - carry.grad,
-            can_update=ls_accepted & (~step_nonfinite),
+            cand_grad - safe_grad,
+            can_update=(~skip_ls) & ls_accepted & (~step_nonfinite),
             reset_memory=ls_rejected | not_descent,
             memory_size=solver.memory_size,
         )
         return _LBFGSCarry(
-            theta=jnp.where(step_nonfinite, carry.theta, cand_theta),
-            value=cand_val,
-            grad=cand_grad,
+            theta=jnp.where(step_nonfinite | init_converged, carry.theta, cand_theta),
+            value=jnp.where(init_converged, safe_val, cand_val),
+            grad=jnp.where(init_converged, safe_grad, cand_grad),
             s_mem=next_s,
             y_mem=next_y,
             rho_mem=next_rho,
             mem_count=next_count,
-            step_count=carry.step_count + jnp.int32(1),
+            step_count=carry.step_count + jnp.where(skip_ls, jnp.int32(0), jnp.int32(1)),
+            initialized=jnp.asarray(True, dtype=jnp.bool_),
+            gtol_eff=step_gtol,
+            grad0_inf=next_grad0_inf,
             converged=terminate,
-            stalled=ls_rejected & (~carry.reset_available),
+            stalled=stalled_any & (~ulp_ok),
+            stalled_success=stalled_any & ulp_ok,
             reset_available=jnp.where(ls_rejected, jnp.asarray(False), jnp.asarray(True)),
             has_nonfinite=carry.has_nonfinite | step_nonfinite,
         )
 
     init_carry = _LBFGSCarry(
         theta=theta0,
-        value=val0,
-        grad=grad0,
+        value=zero,
+        grad=jnp.zeros_like(theta0),
         s_mem=jnp.zeros((solver.memory_size, dim), dtype=dtype),
         y_mem=jnp.zeros((solver.memory_size, dim), dtype=dtype),
         rho_mem=jnp.zeros((solver.memory_size,), dtype=dtype),
         mem_count=jnp.int32(0),
         step_count=jnp.int32(0),
-        converged=jnp.asarray(conv0, dtype=jnp.bool_),
+        initialized=jnp.asarray(False, dtype=jnp.bool_),
+        gtol_eff=init_gtol,
+        grad0_inf=zero,
+        converged=jnp.asarray(dim == 0, dtype=jnp.bool_),
         stalled=jnp.asarray(False, dtype=jnp.bool_),
+        stalled_success=jnp.asarray(False, dtype=jnp.bool_),
         reset_available=jnp.asarray(True, dtype=jnp.bool_),
-        has_nonfinite=jnp.asarray(nonfinite0, dtype=jnp.bool_),
+        has_nonfinite=jnp.asarray(False, dtype=jnp.bool_),
     )
     final = solver.adjoint.while_loop(cond_fn, body_fn, init_carry, max_steps=solver.max_iterations)
     return final.theta, _lbfgs_final_status(final), final.step_count

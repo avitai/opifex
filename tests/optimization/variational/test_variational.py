@@ -6,9 +6,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from flax import nnx
 from substrax.testing import TraceCounter
 from substrax.testing.accuracy import assert_forward_error
 
+from opifex.core.solver import (
+    DirectAdjoint,
+    gmres_tangent_solve,
+    ImplicitAdjoint,
+    lsmr_tangent_solve,
+    RecursiveCheckpointAdjoint,
+)
 from opifex.optimization.variational import (
     BackgroundCovariance,
     DiagonalCovariance,
@@ -19,7 +27,6 @@ from opifex.optimization.variational import (
     VarBCConfig,
     VarBCResult,
     VarConfig,
-    VarTangentSolver,
     weak_constraint_four_dvar,
     WeakConstraint4DVarResult,
 )
@@ -160,16 +167,16 @@ class TestVariationalAssimilation:
             )
 
             u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
-            modes: tuple[tuple[VarAdjoint, VarTangentSolver], ...] = (
-                ("implicit", "lsmr"),
-                ("implicit", "gmres"),
-                ("checkpoint", "lsmr"),
+            modes: tuple[tuple[str, VarAdjoint, bool], ...] = (
+                ("implicit/lsmr", ImplicitAdjoint(linear_solver=lsmr_tangent_solve), True),
+                ("implicit/gmres", ImplicitAdjoint(linear_solver=gmres_tangent_solve), True),
+                ("direct", DirectAdjoint(), True),
+                ("recursive_checkpoint", RecursiveCheckpointAdjoint(), False),
             )
-            for adj, t_solver in modes:
+            for label, adj, supports_fwd in modes:
                 cfg = VarConfig(
                     num_steps=80,
                     adjoint=adj,
-                    tangent_solver=t_solver,
                     rtol=4.0 * u_64,
                     atol=4.0 * u_64,
                 )
@@ -181,32 +188,34 @@ class TestVariationalAssimilation:
                     background_covariance=cov,
                     varbc=varbc_cfg,
                 )
-                res = jax.jit(solve_fn)(bg)
+                with jax.debug_nans(True):
+                    res = jax.jit(solve_fn)(bg)
                 assert isinstance(res, VarBCResult)
                 assert_forward_error(
                     res.analysis,
                     exact_xa,
                     condition=cond_h,
-                    what=f"3DVar+VarBC x ({adj}/{t_solver})",
+                    what=f"3DVar+VarBC x ({label})",
                 )
                 assert_forward_error(
                     res.beta,
                     exact_beta,
                     condition=cond_h,
-                    what=f"3DVar+VarBC beta ({adj}/{t_solver})",
+                    what=f"3DVar+VarBC beta ({label})",
                 )
 
                 jac_rev = jax.jit(jax.jacrev(lambda x_b, fn=solve_fn: fn(x_b).analysis))(bg)
-                jac_fwd = jax.jit(jax.jacfwd(lambda x_b, fn=solve_fn: fn(x_b).analysis))(bg)
                 assert_forward_error(
-                    jac_rev, exact_dx_db, condition=cond_h, what=f"3DVar jacrev ({adj}/{t_solver})"
+                    jac_rev, exact_dx_db, condition=cond_h, what=f"3DVar jacrev ({label})"
                 )
-                assert_forward_error(
-                    jac_fwd, exact_dx_db, condition=cond_h, what=f"3DVar jacfwd ({adj}/{t_solver})"
-                )
+                if supports_fwd:
+                    jac_fwd = jax.jit(jax.jacfwd(lambda x_b, fn=solve_fn: fn(x_b).analysis))(bg)
+                    assert_forward_error(
+                        jac_fwd, exact_dx_db, condition=cond_h, what=f"3DVar jacfwd ({label})"
+                    )
 
-    def test_nan_masked_observations_and_unconverged_tangent_poisoning(self) -> None:
-        """NaN unobserved entries stay finite; unconverged solves poison AD in both modes."""
+    def test_nan_masked_observations_and_adjoint_unconverged_behavior(self) -> None:
+        """NaN unobserved entries stay finite; only ImplicitAdjoint poisons unconverged AD."""
         bg = jnp.array([1.0, -0.5, 0.2], dtype=jnp.float32)
         obs = ObservationData(
             values=jnp.array([1.5, jnp.nan, -0.2], dtype=jnp.float32),
@@ -225,16 +234,45 @@ class TestVariationalAssimilation:
             grad_bg[1], jnp.float32(1.0), condition=1.0, what="masked channel grad"
         )
 
+        # ImplicitAdjoint relies on the implicit function theorem at a stationary point, so an
+        # unconverged solve must poison tangents to NaN. Unrolled adjoints (DirectAdjoint and
+        # RecursiveCheckpointAdjoint) differentiate the exact finite-step map itself, so their
+        # truncated sensitivities remain finite and match central finite differences.
         nl_op = lambda x: x + 0.3 * x**3
-        adjoints: tuple[VarAdjoint, ...] = ("implicit", "checkpoint")
-        for adj in adjoints:
-            starved_cfg = VarConfig(num_steps=1, adjoint=adj, gtol=1e-12)
-            g_unconv = jax.grad(
-                lambda x_b, c=starved_cfg, op=nl_op: jnp.sum(
-                    three_dvar(x_b, jnp.ones(3), op, config=c)
+        starved_implicit = VarConfig(num_steps=1, adjoint=ImplicitAdjoint(), gtol=1e-12)
+        g_implicit = jax.grad(
+            lambda x_b: jnp.sum(three_dvar(x_b, jnp.ones(3), nl_op, config=starved_implicit))
+        )(bg)
+        assert bool(jnp.all(jnp.isnan(g_implicit)))
+
+        with jax.enable_x64(True):
+            bg64 = bg.astype(jnp.float64)
+            obs64 = jnp.ones(3, dtype=jnp.float64)
+            for adj in (DirectAdjoint(), RecursiveCheckpointAdjoint()):
+                starved_unrolled = VarConfig(num_steps=1, adjoint=adj, gtol=1e-12)
+                fn_unrolled = lambda x_b, c=starved_unrolled: jnp.sum(
+                    three_dvar(x_b, obs64, nl_op, config=c)
                 )
-            )(bg)
-            assert bool(jnp.all(jnp.isnan(g_unconv)))
+                g_unrolled = jax.grad(fn_unrolled)(bg64)
+                assert bool(jnp.all(jnp.isfinite(g_unrolled)))
+                eps = 1e-6
+                fd = np.array(
+                    [
+                        (
+                            float(fn_unrolled(bg64.at[i].add(eps)))
+                            - float(fn_unrolled(bg64.at[i].add(-eps)))
+                        )
+                        / (2.0 * eps)
+                        for i in range(3)
+                    ],
+                    dtype=np.float64,
+                )
+                assert_forward_error(
+                    g_unrolled,
+                    fd,
+                    condition=1e6,
+                    what=f"unrolled 1-step grad ({type(adj).__name__})",
+                )
 
     def test_strong_constraint_four_dvar_matches_exact_kalman_smoother(self) -> None:
         """Strong-constraint 4D-Var with step_inputs matches exact smoother and traces once."""
@@ -343,7 +381,11 @@ class TestVariationalAssimilation:
         assert bool(jnp.all(jnp.isfinite(res_4d.analysis)))
         assert bool(jnp.all(jnp.isfinite(res_4d.beta)))
 
-        adam_adjoints: tuple[VarAdjoint, ...] = ("implicit", "checkpoint")
+        adam_adjoints: tuple[VarAdjoint, ...] = (
+            ImplicitAdjoint(linear_solver=lsmr_tangent_solve),
+            RecursiveCheckpointAdjoint(),
+            DirectAdjoint(),
+        )
         for adj in adam_adjoints:
             res_adam = three_dvar(
                 bg,
@@ -360,13 +402,196 @@ class TestVariationalAssimilation:
                 ),
             )
             assert bool(jnp.all(jnp.isfinite(res_adam)))
-            assert_forward_error(res_adam, obs[0], condition=500.0, what=f"Adam 3DVar ({adj})")
+            assert_forward_error(
+                res_adam, obs[0], condition=500.0, what=f"Adam 3DVar ({type(adj).__name__})"
+            )
 
         with pytest.raises(ValueError, match="num_steps"):
             VarConfig(num_steps=0)
         with pytest.raises(ValueError, match="solver"):
             VarConfig(solver="sgd")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="adjoint"):
+            VarConfig(adjoint="implicit")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="leading time axis"):
             four_dvar(lambda x: x, bg, jnp.zeros((0, 2)), lambda x: x)
         with pytest.raises(ValueError, match="observation_variance"):
             three_dvar(bg, ObservationData(values=obs[0], variance=-1.0), lambda x: x)
+
+    def test_covariance_and_varbc_are_tracer_safe_nnx_pytrees(self) -> None:
+        """DiagonalCovariance and VarBCConfig compile once in nnx.jit(graph=True/False) and grad."""
+        bg = jnp.array([0.4, -0.3], dtype=jnp.float32)
+        obs = jnp.array([0.8, -0.1], dtype=jnp.float32)
+        preds = jnp.array([[1.0], [0.5]], dtype=jnp.float32)
+        vbc_a = VarBCConfig(
+            predictors=preds,
+            prior_beta=jnp.asarray([0.1], dtype=jnp.float32),
+            beta_std=jnp.asarray(0.4, dtype=jnp.float32),
+        )
+        vbc_b = VarBCConfig(
+            predictors=preds,
+            prior_beta=jnp.asarray([-0.2], dtype=jnp.float32),
+            beta_std=jnp.asarray(0.6, dtype=jnp.float32),
+        )
+
+        for graph in (True, False):
+            tc = TraceCounter()
+
+            def run_once(cov: DiagonalCovariance, vbc: VarBCConfig) -> jax.Array:
+                return three_dvar(
+                    bg,
+                    obs,
+                    lambda x: x,
+                    config=VarConfig(num_steps=30, gtol=1e-5),
+                    background_covariance=cov,
+                    varbc=vbc,
+                ).analysis
+
+            jitted = nnx.jit(tc.wrap(run_once), graph=graph)
+            cov_a = DiagonalCovariance(std=jnp.asarray(0.5, dtype=jnp.float32))
+            cov_b = DiagonalCovariance(std=jnp.asarray(0.8, dtype=jnp.float32))
+            with jax.debug_nans(True), jax.numpy_dtype_promotion("strict"):
+                with tc.expect(new_traces=1):
+                    out_a = jitted(cov_a, vbc_a)
+                with tc.expect(new_traces=0):
+                    out_b = jitted(cov_b, vbc_b)
+            assert bool(jnp.all(jnp.isfinite(out_a)))
+            assert bool(jnp.all(jnp.isfinite(out_b)))
+
+        # Differentiate directly through DiagonalCovariance and VarBCConfig PyTrees (including
+        # negative cotangents, zeros_like, jacrev/jacfwd, vmap, and closed-over jit/eval_shape).
+        cov_grad = jax.grad(
+            lambda c: (
+                -jnp.sum(
+                    three_dvar(
+                        bg,
+                        obs,
+                        lambda x: x,
+                        config=VarConfig(num_steps=40, gtol=1e-6),
+                        background_covariance=c,
+                    )
+                )
+            )
+        )(DiagonalCovariance(std=jnp.asarray(0.7, dtype=jnp.float32)))
+        assert bool(jnp.isfinite(cov_grad.std)) and float(jnp.abs(cov_grad.std)) > 0.0
+
+        vbc_grad = jax.grad(
+            lambda v: jnp.sum(
+                three_dvar(
+                    bg,
+                    obs,
+                    lambda x: x,
+                    config=VarConfig(num_steps=40, gtol=1e-6),
+                    varbc=v,
+                ).analysis
+            )
+        )(vbc_a)
+        assert bool(jnp.isfinite(vbc_grad.beta_std))
+
+        # zeros_like, closed-over jit/eval_shape, and vmap on DiagonalCovariance & VarBCConfig.
+        chol2 = jnp.eye(2, dtype=jnp.float32)
+        cov_chol = DiagonalCovariance(
+            std=jnp.asarray(0.5, dtype=jnp.float32), channel_cholesky=chol2
+        )
+        zeros_cov = jax.tree.map(jnp.zeros_like, cov_chol)
+        assert float(zeros_cov.std) == 0.0
+        zeros_vbc = jax.tree.map(jnp.zeros_like, vbc_a)
+        assert float(zeros_vbc.beta_std) == 0.0
+
+        std_const = jnp.asarray(0.5, dtype=jnp.float32)
+        out_closed = jax.jit(
+            lambda x: DiagonalCovariance(
+                std=std_const, channel_cholesky=chol2, channel_axis=0
+            ).apply_sqrt(x)
+        )(bg)
+        assert bool(jnp.all(jnp.isfinite(out_closed)))
+        shape_out = jax.eval_shape(
+            lambda s: DiagonalCovariance(std=s, channel_cholesky=chol2), std_const
+        )
+        assert shape_out.std.shape == ()
+
+        batched_cov = jax.vmap(
+            lambda s, ch: DiagonalCovariance(std=s, channel_cholesky=ch, channel_axis=0)
+        )(
+            jnp.array([0.5, 0.8], dtype=jnp.float32),
+            jnp.stack([chol2, 2.0 * chol2]),
+        )
+        vmapped = jax.vmap(lambda c: c.apply_sqrt(bg))(batched_cov)
+        assert vmapped.shape == (2, 2)
+
+        with pytest.raises(TypeError, match="bool"):
+            DiagonalCovariance(std=True)
+
+        # Masked-out slot with zero or NaN variance must stay finite under jax.debug_nans(True).
+        obs_masked_zero_var = ObservationData(
+            values=jnp.array([0.8, jnp.nan], dtype=jnp.float32),
+            variance=jnp.array([0.25, 0.0], dtype=jnp.float32),
+            mask=jnp.array([True, False]),
+        )
+        with jax.debug_nans(True):
+            res_masked = three_dvar(
+                bg, obs_masked_zero_var, lambda x: x, config=VarConfig(num_steps=30, gtol=1e-5)
+            )
+        assert bool(jnp.all(jnp.isfinite(res_masked)))
+
+    def test_four_dvar_observe_initial_remat_policy_and_carry_name(self) -> None:
+        """observe_initial=True scores x_0 against observations[0] and honors custom remat policy."""
+        with jax.enable_x64(True):
+            a_mat, b_in, u_seq, h_mat, bg, obs_steps, a_pow, y_resid = _linear_4d_fixture()
+            obs0 = jnp.array([0.45, -0.25], dtype=jnp.float64)
+            obs_all = jnp.concatenate([obs0[None], obs_steps], axis=0)
+            b_std = 0.6
+            r_var = 0.25
+            h_np = np.asarray(h_mat)
+            h_stack = np.vstack([h_np, *[h_np @ p for p in a_pow]])
+            y_all = np.concatenate([np.asarray(obs0), y_resid])
+            hess = (1.0 / (b_std**2)) * np.eye(2) + (1.0 / r_var) * (h_stack.T @ h_stack)
+            rhs = (1.0 / (b_std**2)) * np.asarray(bg) + (1.0 / r_var) * (h_stack.T @ y_all)
+            x0_exact = np.linalg.solve(hess, rhs)
+
+            u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+            cfg = VarConfig(
+                num_steps=100,
+                rtol=4.0 * u_64,
+                atol=4.0 * u_64,
+                remat=True,
+                remat_policy=jax.checkpoint_policies.save_only_these_names("da_carry"),
+                carry_checkpoint_name="da_carry",
+                observe_initial=True,
+            )
+            with jax.debug_nans(True):
+                x0_hat = jax.jit(
+                    lambda x_b: four_dvar(
+                        lambda s, u: a_mat @ s + b_in @ u,
+                        x_b,
+                        ObservationData(values=obs_all, variance=r_var),
+                        lambda x: h_mat @ x,
+                        step_inputs=u_seq,
+                        config=cfg,
+                        background_covariance=DiagonalCovariance(std=b_std),
+                    )
+                )(bg)
+            assert_forward_error(
+                x0_hat,
+                x0_exact,
+                condition=float(np.linalg.cond(hess, 1)),
+                what="4D-Var observe_initial=True",
+            )
+
+            wc_res = weak_constraint_four_dvar(
+                lambda s, u: a_mat @ s + b_in @ u,
+                bg,
+                ObservationData(values=obs_all, variance=r_var),
+                lambda x: h_mat @ x,
+                step_inputs=u_seq,
+                config=cfg,
+                background_covariance=DiagonalCovariance(std=b_std),
+                model_error_covariance=DiagonalCovariance(std=0.2),
+            )
+            assert wc_res.trajectory.shape == (4, 2)
+            assert wc_res.model_errors.shape == (3, 2)
+            assert_forward_error(
+                wc_res.trajectory[0],
+                wc_res.initial_analysis,
+                condition=1.0,
+                what="weak 4D-Var trajectory[0] == initial_analysis",
+            )

@@ -269,3 +269,111 @@ class TestLBFGSSolver:
             out_b = batched_solve(batch_b)
         assert_forward_error(out_a, batch_a, condition=1.0, what="LBFGS vmap batch A")
         assert_forward_error(out_b, batch_b, condition=1.0, what="LBFGS vmap batch B")
+
+    def test_step0_stationary_warm_start_and_nonfinite(self) -> None:
+        """Step-0 warm starts succeed in 0 steps and NaN step-0 fails fast."""
+        solver = LBFGSSolver(memory_size=5, max_iterations=40, rtol=1e-6, atol=1e-6)
+        target = jnp.array([1.5, -2.0], dtype=jnp.float32)
+
+        # Warm-start at exact stationary point x0 = target: 0 iterations, Status.SUCCESS, exact AD.
+        def solve_from(x_init: jax.Array, tgt: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+            sol = solver.minimise(lambda x, c: 0.5 * jnp.sum((x - c) ** 2), x_init, args=tgt)
+            return sol.fields["params"], sol.status, sol.stats["num_iterations"]
+
+        # Mixed vmap batch: lane 0 already at target (0 steps), lane 1 far from target.
+        inits = jnp.stack([target, jnp.zeros_like(target)])
+        tgts = jnp.stack([target, target])
+        params_b, status_b, steps_b = jax.jit(jax.vmap(solve_from))(inits, tgts)
+        assert int(status_b[0]) == int(Status.SUCCESS)
+        assert int(steps_b[0]) == 0
+        assert int(status_b[1]) == int(Status.SUCCESS)
+        assert int(steps_b[1]) >= 1
+        assert_forward_error(params_b[0], target, condition=1.0, what="warm-start lane 0")
+        assert_forward_error(params_b[1], target, condition=1.0, what="cold-start lane 1")
+
+        # Exact IFT derivative when warm-started at x0 == x*.
+        jac_warm = jax.jacfwd(
+            lambda c: solver.minimise(
+                lambda x, t: 0.5 * jnp.sum((x - t) ** 2), target, args=c
+            ).fields["params"]
+        )(target)
+        assert_forward_error(jac_warm, jnp.eye(2), condition=1.0, what="warm-start IFT jacfwd")
+
+        # Non-finite step 0 returns Status.NONFINITE in 0 steps.
+        sol_nan = solver.minimise(
+            lambda x: jnp.sum(x**2), jnp.array([jnp.nan, 0.0], dtype=jnp.float32)
+        )
+        assert int(sol_nan.status) == int(Status.NONFINITE)
+        assert int(sol_nan.stats["num_iterations"]) == 0
+
+    def test_ulp_stalled_success_shift_invariance_and_mixed_vmap_eval_count(self) -> None:
+        """ULP stalls succeed cleanly, shifted non-stationary stalls fail, and vmap avoids re-evals."""
+        from substrax.solver import is_successful
+
+        target = jnp.array([1.5, -2.0], dtype=jnp.float32)
+
+        # Float32 ULP-floor escape (positive control): smooth anisotropic quartic with tight
+        # rtol/atol reduces gradient >10 orders of magnitude before steepest-descent line search
+        # stalls at the float32 ULP floor -> must report Status.STALLED_SUCCESS with valid IFT.
+        tight_f32 = LBFGSSolver(memory_size=5, max_iterations=40, rtol=1e-12, atol=1e-12)
+        sol_ulp = tight_f32.minimise(
+            lambda x: (
+                jnp.float32(0.5e7) * x[0] ** 2
+                + jnp.float32(0.5) * x[1] ** 2
+                + jnp.float32(0.25) * x[1] ** 4
+            ),
+            jnp.array([5e-6, 100.0], dtype=jnp.float32),
+        )
+        assert bool(is_successful(sol_ulp.status))
+        assert int(sol_ulp.status) == int(Status.STALLED_SUCCESS)
+        assert float(jnp.max(jnp.abs(sol_ulp.fields["params"]))) < 1e-3
+
+        # Negative control (shift invariance): a genuine non-stationary stall with a large
+        # constant offset (+1e8) must still report Status.STALLED and poison IFT tangents.
+        stiff_solver = LBFGSSolver(memory_size=5, max_iterations=20, rtol=1e-6, atol=1e-6)
+        x_stiff0 = jnp.array([5e-5, 2.0], dtype=jnp.float32)
+        c_stiff0 = jnp.zeros((2,), dtype=jnp.float32)
+
+        def shifted_stiff(x: jax.Array, c: jax.Array) -> jax.Array:
+            return (
+                jnp.float32(1e8)
+                + jnp.float32(0.5e7) * (x[0] - c[0]) ** 2
+                + jnp.float32(0.5) * (x[1] - c[1]) ** 2
+                + jnp.float32(0.25) * x[1] ** 4
+                - x[1] * c[1]
+            )
+
+        sol_stiff = stiff_solver.minimise(shifted_stiff, x_stiff0, args=c_stiff0)
+        assert int(sol_stiff.status) == int(Status.STALLED)
+        assert not bool(is_successful(sol_stiff.status))
+        jac_stiff = jax.jacfwd(
+            lambda c: stiff_solver.minimise(shifted_stiff, x_stiff0, args=c).fields["params"]
+        )(c_stiff0)
+        assert bool(jnp.all(jnp.isnan(jac_stiff)))
+
+        # Mixed vmap batch with a warm-started lane must not re-evaluate step-0 val_and_grad
+        # on subsequent iterations (same batched evaluation count as both-cold).
+        eval_counts: list[int] = [0]
+
+        def count_eval(val: jax.Array) -> jax.Array:
+            jax.debug.callback(lambda _: eval_counts.__setitem__(0, eval_counts[0] + 1), val)
+            return val
+
+        def quartic_counted(x: jax.Array, c: jax.Array) -> jax.Array:
+            u = x - c
+            return count_eval(jnp.float32(0.5) * jnp.sum(u**2) + jnp.float32(0.25) * jnp.sum(u**4))
+
+        q_solver = LBFGSSolver(memory_size=5, max_iterations=30, rtol=1e-5, atol=1e-5)
+        batched_q = jax.jit(jax.vmap(lambda x0, c: q_solver.minimise(quartic_counted, x0, args=c)))
+        c_pair = jnp.stack([target, target])
+        eval_counts[0] = 0
+        res_cold = batched_q(jnp.stack([jnp.zeros_like(target), jnp.zeros_like(target)]), c_pair)
+        jax.block_until_ready(res_cold.fields["params"])
+        cold_evals = eval_counts[0]
+        eval_counts[0] = 0
+        res_mixed = batched_q(jnp.stack([target, jnp.zeros_like(target)]), c_pair)
+        jax.block_until_ready(res_mixed.fields["params"])
+        mixed_evals = eval_counts[0]
+        assert int(res_mixed.stats["num_iterations"][0]) == 0
+        assert int(res_mixed.stats["num_iterations"][1]) >= 2
+        assert mixed_evals <= cold_evals

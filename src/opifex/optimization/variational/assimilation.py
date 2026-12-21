@@ -7,12 +7,16 @@ Tremolet 2006).
 
 Inner minimization delegates to :class:`~opifex.optimization.second_order.LBFGSSolver`
 (matrix-free ``O(m N)`` Strong Wolfe L-BFGS) or :func:`optax.adam`, paired with
-either :class:`~opifex.core.solver.ImplicitAdjoint` (selectable matrix-free
-:func:`~opifex.core.solver.lsmr_tangent_solve` or
-:func:`~opifex.core.solver.gmres_tangent_solve`) or bounded forward/reverse
-checkpointed differentiation (:class:`~opifex.core.solver.DirectAdjoint`), with
-:func:`substrax.solver.guard_unconverged_tangents` poisoning tangents whenever
-an inner solve fails to converge.
+:class:`~opifex.core.solver.ImplicitAdjoint` (defaulting to matrix-free
+:func:`~opifex.core.solver.lsmr_tangent_solve`),
+:class:`~opifex.core.solver.RecursiveCheckpointAdjoint` (online treeverse
+checkpointing), or :class:`~opifex.core.solver.DirectAdjoint` (bounded scan AD).
+Under :class:`~opifex.core.solver.ImplicitAdjoint`,
+:func:`substrax.solver.guard_unconverged_tangents` poisons tangents whenever an
+inner solve fails to converge (since the implicit function theorem requires
+stationarity); under :class:`~opifex.core.solver.RecursiveCheckpointAdjoint` or
+:class:`~opifex.core.solver.DirectAdjoint`, exact finite-horizon unrolled
+sensitivities are preserved without poisoning.
 
 References:
     * Courtier, P., Thepaut, J.-N., & Hollingsworth, A. (1994). "A strategy for
@@ -35,24 +39,30 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
-from flax import struct
+from flax import nnx, struct
 from jax import core as jax_core
+from jax.ad_checkpoint import checkpoint_name
 from jax.flatten_util import ravel_pytree
+from substrax.control_flow import scan as control_flow_scan
 from substrax.solver import guard_unconverged_tangents, is_successful
 
-from opifex.core.solver.adjoint import DirectAdjoint, ImplicitAdjoint
+from opifex.core.solver.adjoint import (
+    DirectAdjoint,
+    ImplicitAdjoint,
+    RecursiveCheckpointAdjoint,
+)
 from opifex.core.solver.implicit import (
     call_unary_or_binary,
-    gmres_tangent_solve,
     loop_status,
     lsmr_tangent_solve,
     solve_custom_root_with_aux,
-    TangentSolverFn,
 )
 from opifex.core.solver.problem import solve
 from opifex.optimization.second_order.lbfgs import LBFGSSolver
 from opifex.optimization.second_order.wrappers import OptimizationProblem
 from opifex.optimization.variational.covariance import (
+    _coerce_numeric_leaf,
+    _validate_concrete_positive_finite,
     BackgroundCovariance,
     DiagonalCovariance,
 )
@@ -65,10 +75,14 @@ if TYPE_CHECKING:
 
 
 VarSolver = Literal["lbfgs", "adam"]
-VarAdjoint = Literal["implicit", "checkpoint"]
-VarTangentSolver = Literal["lsmr", "gmres"]
+VarAdjoint = ImplicitAdjoint | RecursiveCheckpointAdjoint | DirectAdjoint
 _HIGHEST = jax.lax.Precision.HIGHEST
 _T = TypeVar("_T")
+
+
+def _default_var_adjoint() -> ImplicitAdjoint:
+    """Return default matrix-free implicit adjoint backed by ``lsmr_tangent_solve``."""
+    return ImplicitAdjoint(linear_solver=lsmr_tangent_solve)
 
 
 def _require_positive_int(value: int, name: str) -> None:
@@ -83,18 +97,18 @@ def _require_positive_float(value: float, name: str) -> None:
         raise ValueError(f"{name} must be finite and > 0, got {value}")
 
 
-def _validate_var_enums(
+def _validate_var_solver_and_adjoint(
     solver: VarSolver,
     adjoint: VarAdjoint,
-    tangent_solver: VarTangentSolver,
 ) -> None:
-    """Validate literal solver, adjoint, and Krylov tangent-solver options."""
+    """Validate literal solver choice and structured adjoint strategy."""
     if solver not in ("lbfgs", "adam"):
         raise ValueError(f"solver must be 'lbfgs' or 'adam', got {solver!r}")
-    if adjoint not in ("implicit", "checkpoint"):
-        raise ValueError(f"adjoint must be 'implicit' or 'checkpoint', got {adjoint!r}")
-    if tangent_solver not in ("lsmr", "gmres"):
-        raise ValueError(f"tangent_solver must be 'lsmr' or 'gmres', got {tangent_solver!r}")
+    if not isinstance(adjoint, (ImplicitAdjoint, RecursiveCheckpointAdjoint, DirectAdjoint)):
+        raise TypeError(
+            "adjoint must be ImplicitAdjoint, RecursiveCheckpointAdjoint, or DirectAdjoint, "
+            f"got {type(adjoint).__name__}."
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -111,15 +125,22 @@ class VarConfig:
         memory_size: Number of curvature pairs retained by L-BFGS (must be ``>= 1``).
         max_linesearch_steps: Maximum Strong Wolfe zoom line-search steps per L-BFGS
             update (must be ``>= 1``).
-        adjoint: Outer differentiation mode: ``"implicit"`` (default, Krylov
-            ``solve_custom_root_with_aux``) or ``"checkpoint"`` (bounded scan AD).
-        tangent_solver: Matrix-free Krylov solver for ``adjoint == "implicit"``:
-            ``"lsmr"`` (default) or ``"gmres"``.
+        adjoint: Outer differentiation strategy (:class:`ImplicitAdjoint`,
+            :class:`RecursiveCheckpointAdjoint`, or :class:`DirectAdjoint`). Defaults to
+            ``ImplicitAdjoint(linear_solver=lsmr_tangent_solve)``.
         rtol: Relative convergence tolerance (``> 0``).
         atol: Absolute convergence tolerance (``> 0``).
         gtol: Optional explicit gradient-infinity-norm ceiling overriding ``(rtol, atol)``.
-            Unconverged solves poison tangents to ``NaN`` via ``guard_unconverged_tangents``.
+            Under :class:`ImplicitAdjoint`, unconverged solves poison tangents to ``NaN``
+            via ``guard_unconverged_tangents``.
         remat: Whether 4D-Var rollout steps are wrapped in :func:`jax.checkpoint`.
+        remat_policy: Optional :func:`jax.checkpoint` rematerialization policy forwarded
+            when ``remat=True``.
+        carry_checkpoint_name: Optional name passed to
+            :func:`jax.ad_checkpoint.checkpoint_name` on each 4D-Var rollout carry state.
+        observe_initial: When ``True``, ``observations[0]`` scores the initial state
+            ``x_0`` before the first dynamics step and ``observations[1:]`` scores the
+            rolled-out states ``x_1, ..., x_W`` (window length ``observations.shape[0] - 1``).
     """
 
     num_steps: int = 50
@@ -128,17 +149,21 @@ class VarConfig:
     solver: VarSolver = "lbfgs"
     memory_size: int = 10
     max_linesearch_steps: int = 20
-    adjoint: VarAdjoint = "implicit"
-    tangent_solver: VarTangentSolver = "lsmr"
+    adjoint: VarAdjoint = dataclasses.field(default_factory=_default_var_adjoint)
     rtol: float = 1e-5
     atol: float = 1e-5
     gtol: float | None = None
     remat: bool = True
+    remat_policy: Any = None
+    carry_checkpoint_name: str | None = None
+    observe_initial: bool = False
 
     def __post_init__(self) -> None:
         """Validate variational optimization hyperparameters.
 
         Raises:
+            TypeError: When ``adjoint`` is not a supported adjoint struct or
+                ``carry_checkpoint_name`` is not a string or ``None``.
             ValueError: When any hyperparameter is out of its valid domain.
         """
         _require_positive_int(self.num_steps, "num_steps")
@@ -149,17 +174,29 @@ class VarConfig:
         _require_positive_float(self.atol, "atol")
         if not math.isfinite(self.background_weight) or self.background_weight < 0.0:
             raise ValueError(f"background_weight must be >= 0, got {self.background_weight}")
-        _validate_var_enums(self.solver, self.adjoint, self.tangent_solver)
+        _validate_var_solver_and_adjoint(self.solver, self.adjoint)
         if self.gtol is not None:
             _require_positive_float(self.gtol, "gtol")
+        if self.carry_checkpoint_name is not None and not isinstance(
+            self.carry_checkpoint_name, str
+        ):
+            raise TypeError(
+                "carry_checkpoint_name must be a str or None, "
+                f"got {type(self.carry_checkpoint_name).__name__}"
+            )
 
 
+@nnx.register_data_type
+@jax.tree_util.register_pytree_node_class
 @dataclasses.dataclass(frozen=True)
 class VarBCConfig:
     """Configuration for joint Variational Bias Correction (Dee 2004).
 
     Models systematic observation bias as ``P @ beta`` with Gaussian prior
-    ``beta ~ N(prior_beta, diag(beta_std^2))``.
+    ``beta ~ N(prior_beta, diag(beta_std^2))``. Registered as a JAX PyTree
+    and Flax NNX data type with all numeric fields stored as JAX arrays;
+    ``tree_unflatten`` bypasses eager value checks so cotangents, Jacobians,
+    and vmapped batches transform cleanly.
 
     Attributes:
         predictors: Predictor array ``(*obs_shape, n_pred)`` (or ``(window, *obs_shape, n_pred)``
@@ -168,28 +205,50 @@ class VarBCConfig:
         beta_std: Positive scalar or ``(n_pred,)`` prior standard deviation for ``beta``.
     """
 
-    predictors: ArrayLike
-    prior_beta: ArrayLike
-    beta_std: float | ArrayLike = 1.0
+    predictors: Any
+    prior_beta: Any
+    beta_std: Any = 1.0
 
     def __post_init__(self) -> None:
-        """Validate predictor and bias-prior dimensions.
+        """Coerce dynamic fields to JAX arrays and validate dimensions and concrete bounds.
 
         Raises:
             ValueError: When predictor/prior shapes mismatch or ``beta_std`` is non-positive.
         """
-        beta_np = np.asarray(self.prior_beta)
-        pred_np = np.asarray(self.predictors)
-        std_np = np.asarray(self.beta_std, dtype=np.float64)
-        if beta_np.ndim != 1 or beta_np.shape[0] < 1:
-            raise ValueError(f"prior_beta must be 1D with length >= 1, got {beta_np.shape}")
-        if pred_np.ndim < 2 or pred_np.shape[-1] != beta_np.shape[0]:
+        pred_arr = _coerce_numeric_leaf(self.predictors, name="predictors")
+        beta_arr = _coerce_numeric_leaf(self.prior_beta, name="prior_beta")
+        std_arr = _coerce_numeric_leaf(self.beta_std, name="beta_std")
+        if isinstance(beta_arr, jax.Array) and (beta_arr.ndim != 1 or beta_arr.shape[0] < 1):
+            raise ValueError(f"prior_beta must be 1D with length >= 1, got {beta_arr.shape}")
+        if (
+            isinstance(pred_arr, jax.Array)
+            and isinstance(beta_arr, jax.Array)
+            and (pred_arr.ndim < 2 or pred_arr.shape[-1] != beta_arr.shape[0])
+        ):
             raise ValueError(
-                f"predictors trailing axis ({pred_np.shape}) must match "
-                f"prior_beta ({beta_np.shape})"
+                f"predictors trailing axis ({pred_arr.shape}) must match "
+                f"prior_beta ({beta_arr.shape})"
             )
-        if not np.all(np.isfinite(std_np)) or bool(np.any(std_np <= 0.0)):
-            raise ValueError("beta_std must be finite and strictly positive")
+        if isinstance(std_arr, jax.Array):
+            _validate_concrete_positive_finite(std_arr, name="beta_std")
+        object.__setattr__(self, "predictors", pred_arr)
+        object.__setattr__(self, "prior_beta", beta_arr)
+        object.__setattr__(self, "beta_std", std_arr)
+
+    def tree_flatten(self) -> tuple[tuple[Any, Any, Any], None]:
+        """Flatten dynamic arrays for JAX PyTree transforms."""
+        return (self.predictors, self.prior_beta, self.beta_std), None
+
+    @classmethod
+    def tree_unflatten(cls, aux_data: None, children: tuple[Any, Any, Any]) -> VarBCConfig:
+        """Reconstruct without re-running eager positivity/rank checks on transform leaves."""
+        del aux_data
+        predictors, prior_beta, beta_std = children
+        obj = object.__new__(cls)
+        object.__setattr__(obj, "predictors", predictors)
+        object.__setattr__(obj, "prior_beta", prior_beta)
+        object.__setattr__(obj, "beta_std", beta_std)
+        return obj
 
 
 @struct.dataclass(slots=True, kw_only=True)
@@ -231,7 +290,7 @@ def _unpack_observations(
     if isinstance(observations, ObservationData):
         return (
             observations.values,
-            _resolve_obs_variance(observations.variance),
+            _resolve_obs_variance(observations.variance, observations.mask),
             observations.mask,
         )
     return observations, 1.0, None
@@ -244,18 +303,28 @@ def _precision_observation_quad(
     mask: ArrayLike | None,
 ) -> jax.Array:
     """Compute Bayesian ``0.5 * (H(x) - y)^T R^{-1} (H(x) - y)`` with double-where masking."""
-    raw_var = jnp.broadcast_to(jnp.asarray(obs_variance, dtype=predicted.dtype), predicted.shape)
-    var_ok = jnp.isfinite(raw_var) & (raw_var > 0.0)
-    safe_var = jnp.where(var_ok, raw_var, jnp.ones_like(raw_var))
-    inv_var = jnp.where(var_ok, 1.0 / safe_var, jnp.asarray(jnp.nan, dtype=predicted.dtype))
+    dtype = predicted.dtype
+    zero = jnp.zeros((), dtype=dtype)
+    half = jnp.asarray(0.5, dtype=dtype)
+    one = jnp.ones((), dtype=dtype)
+    raw_var = jnp.broadcast_to(jnp.asarray(obs_variance, dtype=dtype), predicted.shape)
     if mask is None:
+        var_ok = jnp.isfinite(raw_var) & (raw_var > zero)
+        safe_var = jnp.where(var_ok, raw_var, jnp.ones_like(raw_var))
+        # Avoid eager jnp.nan allocation under jax.debug_nans(True): 1/1 == 1, 0/0 == NaN.
+        var_flag = var_ok.astype(dtype)
+        inv_var = (one / safe_var) * (var_flag / var_flag)
         diff = predicted - observations
-        return 0.5 * jnp.sum(inv_var * diff * diff)
+        return half * jnp.sum(inv_var * diff * diff)
     valid = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), observations.shape)
+    var_ok = (~valid) | (jnp.isfinite(raw_var) & (raw_var > zero))
+    safe_var = jnp.where(valid & var_ok, raw_var, jnp.ones_like(raw_var))
+    var_flag = var_ok.astype(dtype)
+    inv_var = (one / safe_var) * (var_flag / var_flag)
     safe_obs = jnp.where(valid, observations, jax.lax.stop_gradient(predicted))
-    diff = jnp.where(valid, predicted - safe_obs, jnp.zeros((), dtype=predicted.dtype))
-    active_inv_var = jnp.where(valid, inv_var, jnp.zeros((), dtype=predicted.dtype))
-    return 0.5 * jnp.sum(active_inv_var * diff * diff)
+    diff = jnp.where(valid, predicted - safe_obs, zero)
+    active_inv_var = jnp.where(valid, inv_var, zero)
+    return half * jnp.sum(active_inv_var * diff * diff)
 
 
 def _align_window_masks(
@@ -322,20 +391,40 @@ def _resolve_covariance(
     return DiagonalCovariance(std=1.0 / math.sqrt(cfg.background_weight)), True
 
 
-def _resolve_obs_variance(observation_variance: float | ArrayLike | None) -> float | ArrayLike:
-    """Validate concrete ``observation_variance > 0`` and resolve default ``1.0``."""
+def _resolve_obs_variance(
+    observation_variance: float | ArrayLike | None,
+    mask: ArrayLike | None = None,
+) -> float | ArrayLike:
+    """Validate concrete active ``observation_variance > 0`` and resolve default ``1.0``."""
     if observation_variance is None:
         return 1.0
-    if not isinstance(observation_variance, jax_core.Tracer):
-        var_np = np.asarray(observation_variance, dtype=np.float64)
-        if not np.all(np.isfinite(var_np)) or bool(np.any(var_np <= 0.0)):
-            raise ValueError("observation_variance must be finite and strictly positive")
+    if isinstance(observation_variance, jax_core.Tracer) or (
+        mask is not None and isinstance(mask, jax_core.Tracer)
+    ):
+        return observation_variance
+    var_np = np.asarray(observation_variance, dtype=np.float64)
+    if mask is not None:
+        var_b, mask_b = np.broadcast_arrays(var_np, np.asarray(mask, dtype=bool))
+        var_np = var_b[mask_b]
+    if var_np.size > 0 and (not np.all(np.isfinite(var_np)) or bool(np.any(var_np <= 0.0))):
+        raise ValueError("observation_variance must be finite and strictly positive")
     return observation_variance
 
 
-def _select_tangent_solver(name: VarTangentSolver) -> TangentSolverFn:
-    """Select matrix-free Krylov tangent solver from ``opifex.core.solver.implicit``."""
-    return gmres_tangent_solve if name == "gmres" else lsmr_tangent_solve
+def _wrap_rollout_step(step: Callable[..., Any], cfg: VarConfig) -> Callable[..., Any]:
+    """Optionally wrap a 4D-Var scan step in :func:`jax.checkpoint` with ``cfg.remat_policy``."""
+    if not cfg.remat:
+        return step
+    if cfg.remat_policy is None:
+        return jax.checkpoint(step)
+    return jax.checkpoint(step, policy=cfg.remat_policy)
+
+
+def _tag_carry(carry: jax.Array, cfg: VarConfig) -> jax.Array:
+    """Optionally attach ``cfg.carry_checkpoint_name`` to a 4D-Var rollout state."""
+    if cfg.carry_checkpoint_name is None:
+        return carry
+    return checkpoint_name(carry, cfg.carry_checkpoint_name)
 
 
 def _adam_stationarity_status(
@@ -381,8 +470,8 @@ def _minimize_vec_adam(
     optimizer = optax.adam(config.learning_rate)
     grad_fn = jax.grad(cost_vec)
 
-    def run_adam_scan(u0: jax.Array, *, remat_step: bool) -> tuple[jax.Array, jax.Array]:
-        """Run ``config.num_steps`` Adam updates and return ``(final_vec, last_delta)``."""
+    def run_adam_scan(u0: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Run ``config.num_steps`` Adam updates under the configured adjoint scan mode."""
         opt_state0 = optimizer.init(u0)
         init_delta = jnp.full_like(u0, jnp.inf)
 
@@ -396,28 +485,28 @@ def _minimize_vec_adam(
             next_vec = jnp.asarray(optax.apply_updates(vec, updates))
             return (next_vec, next_opt_state, next_vec - vec), None
 
-        step_fn = jax.checkpoint(step) if remat_step else step
+        if isinstance(config.adjoint, RecursiveCheckpointAdjoint):
+            (final_vec, _opt_f, last_delta), _ys = control_flow_scan(
+                step,
+                (u0, opt_state0, init_delta),
+                None,
+                length=config.num_steps,
+                kind="checkpointed",
+                checkpoints=config.adjoint.checkpoints,
+            )
+            return final_vec, last_delta
         (final_vec, _opt_f, last_delta), _ys = jax.lax.scan(
-            step_fn, (u0, opt_state0, init_delta), None, length=config.num_steps
+            step, (u0, opt_state0, init_delta), None, length=config.num_steps
         )
         return final_vec, last_delta
 
-    if config.adjoint == "checkpoint":
-        sol_vec, last_delta = run_adam_scan(init_vec, remat_step=True)
-        _, converged = _adam_stationarity_status(
-            grad_fn,
-            init_vec,
-            sol_vec,
-            last_delta,
-            rtol=config.rtol,
-            atol=config.atol,
-            gtol=config.gtol,
-        )
-        return sol_vec, converged
+    if not isinstance(config.adjoint, ImplicitAdjoint):
+        sol_vec, _last_delta = run_adam_scan(init_vec)
+        return sol_vec, jnp.asarray(True)
 
     def forward_adam(u0: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Run primal Adam scan and evaluate termination status."""
-        final_vec, last_delta = run_adam_scan(u0, remat_step=False)
+        final_vec, last_delta = run_adam_scan(u0)
         has_nonfinite, converged = _adam_stationarity_status(
             grad_fn,
             u0,
@@ -434,7 +523,7 @@ def _minimize_vec_adam(
         grad_fn,
         init_vec,
         forward_adam,
-        _select_tangent_solver(config.tangent_solver),
+        config.adjoint.linear_solver,
     )
     return sol_vec, is_successful(status_i32)
 
@@ -446,11 +535,6 @@ def _minimize_pytree(
 ) -> tuple[_T, jax.Array]:
     """Optimize ``cost_fn`` from ``init_tree`` via :class:`LBFGSSolver` or Adam."""
     if config.solver == "lbfgs":
-        adjoint = (
-            ImplicitAdjoint(linear_solver=_select_tangent_solver(config.tangent_solver))
-            if config.adjoint == "implicit"
-            else DirectAdjoint()
-        )
         solver = LBFGSSolver(
             memory_size=config.memory_size,
             max_iterations=config.num_steps,
@@ -458,7 +542,7 @@ def _minimize_pytree(
             atol=config.atol,
             gtol=config.gtol,
             max_linesearch_steps=config.max_linesearch_steps,
-            adjoint=adjoint,
+            adjoint=config.adjoint,
         )
         sol = solve(OptimizationProblem(objective_fn=cost_fn, initial_params=init_tree), solver)
         return sol.fields["params"], is_successful(sol.status)
@@ -468,8 +552,15 @@ def _minimize_pytree(
     return unravel(sol_vec), ok
 
 
-def _guard_output(output: _T, is_converged: jax.Array) -> _T:
-    """Poison tangents of all leaves in ``output`` when ``~is_converged``."""
+def _guard_output(output: _T, is_converged: jax.Array, cfg: VarConfig) -> _T:
+    """Poison tangents when unconverged under :class:`ImplicitAdjoint` only.
+
+    Under :class:`RecursiveCheckpointAdjoint` or :class:`DirectAdjoint`, AD
+    differentiates the exact finite-step unrolled map, whose derivative is well
+    defined regardless of inner stationarity.
+    """
+    if not isinstance(cfg.adjoint, ImplicitAdjoint):
+        return output
     return jax.tree.map(lambda leaf: guard_unconverged_tangents(leaf, is_converged), output)
 
 
@@ -537,11 +628,14 @@ def three_dvar(
             obs_quad = _precision_observation_quad(
                 observation_operator(state), obs_values, obs_var, obs_mask
             )
-            prior_quad = 0.5 * jnp.sum(z_x * z_x) if has_prior else jnp.zeros((), dtype=state.dtype)
+            half = jnp.asarray(0.5, dtype=state.dtype)
+            prior_quad = (
+                half * jnp.sum(z_x * z_x) if has_prior else jnp.zeros((), dtype=state.dtype)
+            )
             return prior_quad + obs_quad
 
         z_star, ok = _minimize_pytree(precond_cost, z0, cfg)
-        return _guard_output(background + cov.apply_sqrt(z_star), ok)
+        return _guard_output(background + cov.apply_sqrt(z_star), ok, cfg)
 
     prior_beta = jnp.asarray(varbc.prior_beta, dtype=background.dtype)
     beta_std = jnp.asarray(varbc.beta_std, dtype=background.dtype)
@@ -560,8 +654,9 @@ def three_dvar(
         obs_quad = _precision_observation_quad(
             observation_operator(state) + bias, obs_values, obs_var, obs_mask
         )
+        half = jnp.asarray(0.5, dtype=state.dtype)
         state_prior = jnp.sum(z_x * z_x) if has_prior else jnp.zeros((), dtype=state.dtype)
-        return 0.5 * (state_prior + jnp.sum(z_beta * z_beta)) + obs_quad
+        return half * (state_prior + jnp.sum(z_beta * z_beta)) + obs_quad
 
     (z_x_star, z_beta_star), ok = _minimize_pytree(joint_varbc_cost, (z0, z_beta0), cfg)
     return _guard_output(
@@ -570,6 +665,7 @@ def three_dvar(
             beta=prior_beta + beta_std * z_beta_star,
         ),
         ok,
+        cfg,
     )
 
 
@@ -637,52 +733,73 @@ def four_dvar(
     """
     cfg = config or VarConfig()
     obs_values, obs_var, obs_mask = _unpack_observations(observations)
-    eff_window = _resolve_window(obs_values)
-    window_inputs = _slice_step_inputs(step_inputs, eff_window)
+    n_obs = _resolve_window(obs_values)
+    n_steps = n_obs - 1 if cfg.observe_initial else n_obs
+    window_inputs = _slice_step_inputs(step_inputs, n_steps) if n_steps > 0 else None
     cov, has_prior = _resolve_covariance(background_covariance, cfg)
     window_masks = (
         jnp.ones(obs_values.shape, dtype=bool)
         if obs_mask is None
-        else _align_window_masks(obs_mask, obs_values, eff_window)
+        else _align_window_masks(obs_mask, obs_values, n_obs)
     )
     obs_var_arr = jnp.broadcast_to(jnp.asarray(obs_var, dtype=background.dtype), obs_values.shape)
     z0 = cov.zeros_control(background)
+    step_obs = obs_values[1:] if cfg.observe_initial else obs_values
+    step_masks = window_masks[1:] if cfg.observe_initial else window_masks
+    step_vars = obs_var_arr[1:] if cfg.observe_initial else obs_var_arr
 
     if varbc is None:
 
         def bayesian_4d_cost(z_x: jax.Array) -> jax.Array:
             """Evaluate square-root preconditioned Bayesian 4D-Var cost."""
             state0 = background + cov.apply_sqrt(z_x)
+            init_quad = (
+                _precision_observation_quad(
+                    observation_operator(state0), obs_values[0], obs_var_arr[0], window_masks[0]
+                )
+                if cfg.observe_initial
+                else jnp.zeros((), dtype=state0.dtype)
+            )
 
             def step(
                 carry: jax.Array,
                 step_data: tuple[jax.Array, jax.Array, jax.Array, Any],
             ) -> tuple[jax.Array, jax.Array]:
                 """Advance one window step and evaluate precision-weighted misfit."""
+                tagged = _tag_carry(carry, cfg)
                 target, mask_t, var_t, step_in_t = step_data
-                advanced = call_unary_or_binary(step_fn, carry, step_in_t)
+                advanced = call_unary_or_binary(step_fn, tagged, step_in_t)
                 quad = _precision_observation_quad(
                     observation_operator(advanced), target, var_t, mask_t
                 )
                 return advanced, quad
 
-            scan_step = jax.checkpoint(step) if cfg.remat else step
-            _, quads = jax.lax.scan(
-                scan_step, state0, (obs_values, window_masks, obs_var_arr, window_inputs)
+            scan_quads = (
+                jnp.sum(
+                    jax.lax.scan(
+                        _wrap_rollout_step(step, cfg),
+                        state0,
+                        (step_obs, step_masks, step_vars, window_inputs),
+                    )[1]
+                )
+                if n_steps > 0
+                else jnp.zeros((), dtype=state0.dtype)
             )
+            half = jnp.asarray(0.5, dtype=state0.dtype)
             prior_quad = (
-                0.5 * jnp.sum(z_x * z_x) if has_prior else jnp.zeros((), dtype=state0.dtype)
+                half * jnp.sum(z_x * z_x) if has_prior else jnp.zeros((), dtype=state0.dtype)
             )
-            return prior_quad + jnp.sum(quads)
+            return prior_quad + init_quad + scan_quads
 
         z_star, ok = _minimize_pytree(bayesian_4d_cost, z0, cfg)
-        return _guard_output(background + cov.apply_sqrt(z_star), ok)
+        return _guard_output(background + cov.apply_sqrt(z_star), ok, cfg)
 
     prior_beta = jnp.asarray(varbc.prior_beta, dtype=background.dtype)
     beta_std = jnp.asarray(varbc.beta_std, dtype=background.dtype)
     window_preds = _align_window_predictors(
-        varbc.predictors, obs_values, eff_window, prior_beta.shape[0], background.dtype
+        varbc.predictors, obs_values, n_obs, prior_beta.shape[0], background.dtype
     )
+    step_preds = window_preds[1:] if cfg.observe_initial else window_preds
     z_beta0 = jnp.zeros_like(prior_beta)
 
     def varbc_4d_cost(ctrl: tuple[jax.Array, jax.Array]) -> jax.Array:
@@ -690,28 +807,46 @@ def four_dvar(
         z_x, z_beta = ctrl
         state0 = background + cov.apply_sqrt(z_x)
         beta = prior_beta + beta_std * z_beta
+        init_quad = (
+            _precision_observation_quad(
+                observation_operator(state0)
+                + jnp.einsum("...p,p->...", window_preds[0], beta, precision=_HIGHEST),
+                obs_values[0],
+                obs_var_arr[0],
+                window_masks[0],
+            )
+            if cfg.observe_initial
+            else jnp.zeros((), dtype=state0.dtype)
+        )
 
         def step(
             carry: jax.Array,
             step_data: tuple[jax.Array, jax.Array, jax.Array, jax.Array, Any],
         ) -> tuple[jax.Array, jax.Array]:
             """Advance one window step and evaluate bias-corrected misfit."""
+            tagged = _tag_carry(carry, cfg)
             target, mask_t, var_t, pred_t, step_in_t = step_data
-            advanced = call_unary_or_binary(step_fn, carry, step_in_t)
+            advanced = call_unary_or_binary(step_fn, tagged, step_in_t)
             bias_t = jnp.einsum("...p,p->...", pred_t, beta, precision=_HIGHEST)
             quad = _precision_observation_quad(
                 observation_operator(advanced) + bias_t, target, var_t, mask_t
             )
             return advanced, quad
 
-        scan_step = jax.checkpoint(step) if cfg.remat else step
-        _, quads = jax.lax.scan(
-            scan_step,
-            state0,
-            (obs_values, window_masks, obs_var_arr, window_preds, window_inputs),
+        scan_quads = (
+            jnp.sum(
+                jax.lax.scan(
+                    _wrap_rollout_step(step, cfg),
+                    state0,
+                    (step_obs, step_masks, step_vars, step_preds, window_inputs),
+                )[1]
+            )
+            if n_steps > 0
+            else jnp.zeros((), dtype=state0.dtype)
         )
+        half = jnp.asarray(0.5, dtype=state0.dtype)
         state_prior = jnp.sum(z_x * z_x) if has_prior else jnp.zeros((), dtype=state0.dtype)
-        return 0.5 * (state_prior + jnp.sum(z_beta * z_beta)) + jnp.sum(quads)
+        return half * (state_prior + jnp.sum(z_beta * z_beta)) + init_quad + scan_quads
 
     (z_x_star, z_beta_star), ok = _minimize_pytree(varbc_4d_cost, (z0, z_beta0), cfg)
     return _guard_output(
@@ -720,6 +855,7 @@ def four_dvar(
             beta=prior_beta + beta_std * z_beta_star,
         ),
         ok,
+        cfg,
     )
 
 
@@ -756,21 +892,25 @@ def weak_constraint_four_dvar(
     """
     cfg = config or VarConfig()
     obs_values, obs_var, obs_mask = _unpack_observations(observations)
-    eff_window = _resolve_window(obs_values)
+    n_obs = _resolve_window(obs_values)
+    n_steps = n_obs - 1 if cfg.observe_initial else n_obs
     b_cov, has_prior = _resolve_covariance(background_covariance, cfg)
     q_cov = model_error_covariance or DiagonalCovariance(std=0.1)
 
-    window_inputs = _slice_step_inputs(step_inputs, eff_window)
+    window_inputs = _slice_step_inputs(step_inputs, n_steps) if n_steps > 0 else None
     window_masks = (
         jnp.ones(obs_values.shape, dtype=bool)
         if obs_mask is None
-        else _align_window_masks(obs_mask, obs_values, eff_window)
+        else _align_window_masks(obs_mask, obs_values, n_obs)
     )
     obs_var_arr = jnp.broadcast_to(jnp.asarray(obs_var, dtype=background.dtype), obs_values.shape)
+    step_obs = obs_values[1:] if cfg.observe_initial else obs_values
+    step_masks = window_masks[1:] if cfg.observe_initial else window_masks
+    step_vars = obs_var_arr[1:] if cfg.observe_initial else obs_var_arr
 
     z0_init = b_cov.zeros_control(background)
     w_single = q_cov.zeros_control(background)
-    w_seq_init = jnp.zeros((eff_window, *w_single.shape), dtype=background.dtype)
+    w_seq_init = jnp.zeros((n_steps, *w_single.shape), dtype=background.dtype)
 
     def rollout_with_errors(
         z_0: jax.Array,
@@ -778,34 +918,53 @@ def weak_constraint_four_dvar(
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
         """Roll out trajectory ``x_{t+1} = step_fn(x_t, u_t) + Q^{1/2} w_t`` and misfits."""
         x_0 = background + b_cov.apply_sqrt(z_0)
+        init_quad = (
+            _precision_observation_quad(
+                observation_operator(x_0), obs_values[0], obs_var_arr[0], window_masks[0]
+            )
+            if cfg.observe_initial
+            else jnp.zeros((), dtype=x_0.dtype)
+        )
 
         def step(
             carry: jax.Array,
             step_data: tuple[jax.Array, jax.Array, jax.Array, jax.Array, Any],
         ) -> tuple[jax.Array, tuple[jax.Array, jax.Array, jax.Array]]:
             """Advance one weak-constraint step with model-error increment ``eta_t``."""
+            tagged = _tag_carry(carry, cfg)
             w_t, target, mask_t, var_t, step_in_t = step_data
             eta_t = q_cov.apply_sqrt(w_t)
-            next_state = call_unary_or_binary(step_fn, carry, step_in_t) + eta_t
+            next_state = call_unary_or_binary(step_fn, tagged, step_in_t) + eta_t
             quad = _precision_observation_quad(
                 observation_operator(next_state), target, var_t, mask_t
             )
             return next_state, (next_state, eta_t, quad)
 
-        scan_step = jax.checkpoint(step) if cfg.remat else step
-        _, (traj, etas, quads) = jax.lax.scan(
-            scan_step,
-            x_0,
-            (w_seq, obs_values, window_masks, obs_var_arr, window_inputs),
-        )
-        return x_0, traj, etas, quads
+        if n_steps > 0:
+            _, (traj_steps, etas, step_quads) = jax.lax.scan(
+                _wrap_rollout_step(step, cfg),
+                x_0,
+                (w_seq, step_obs, step_masks, step_vars, window_inputs),
+            )
+            total_quad = init_quad + jnp.sum(step_quads)
+            traj = (
+                jnp.concatenate([x_0[None], traj_steps], axis=0)
+                if cfg.observe_initial
+                else traj_steps
+            )
+        else:
+            traj = x_0[None]
+            etas = jnp.zeros((0, *x_0.shape), dtype=x_0.dtype)
+            total_quad = init_quad
+        return x_0, traj, etas, total_quad
 
     def weak_cost(ctrl: tuple[jax.Array, jax.Array]) -> jax.Array:
         """Evaluate joint weak-constraint 4D-Var MAP objective."""
         z_0, w_seq = ctrl
-        _, _, _, quads = rollout_with_errors(z_0, w_seq)
+        _, _, _, total_quad = rollout_with_errors(z_0, w_seq)
+        half = jnp.asarray(0.5, dtype=background.dtype)
         state_prior = jnp.sum(z_0 * z_0) if has_prior else jnp.zeros((), dtype=background.dtype)
-        return 0.5 * (state_prior + jnp.sum(w_seq * w_seq)) + jnp.sum(quads)
+        return half * (state_prior + jnp.sum(w_seq * w_seq)) + total_quad
 
     (z0_star, w_seq_star), ok = _minimize_pytree(weak_cost, (z0_init, w_seq_init), cfg)
     x0_star, traj_star, eta_star, _ = rollout_with_errors(z0_star, w_seq_star)
@@ -816,6 +975,7 @@ def weak_constraint_four_dvar(
             model_errors=eta_star,
         ),
         ok,
+        cfg,
     )
 
 
@@ -826,7 +986,6 @@ __all__ = [
     "VarBCResult",
     "VarConfig",
     "VarSolver",
-    "VarTangentSolver",
     "WeakConstraint4DVarResult",
     "four_dvar",
     "three_dvar",

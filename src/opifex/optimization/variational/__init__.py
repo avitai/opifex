@@ -15,7 +15,6 @@ from opifex.optimization.variational.assimilation import (
     VarBCResult,
     VarConfig,
     VarSolver,
-    VarTangentSolver,
     weak_constraint_four_dvar,
     WeakConstraint4DVarResult,
 )
@@ -36,7 +35,6 @@ __all__ = [
     "VarBCResult",
     "VarConfig",
     "VarSolver",
-    "VarTangentSolver",
     "WeakConstraint4DVarResult",
     "apply_channel_factor",
     "four_dvar",
