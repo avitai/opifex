@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.29] - 2026-12-22
+
 ### Added
 
 - `opifex.neural.operators.fno`: unified single-class Shardy/SPMD execution on
@@ -55,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated sibling dependency pins to closed ranges `substrax>=0.1.50,<0.1.51`,
+  `calibrax[publication]>=0.1.37,<0.1.38`, `datarax>=0.1.25,<0.1.26`, and
+  `avitai-artifex>=0.1.26,<0.1.27`, and upgraded locked `docutils` to `0.23.1`
+  (`CVE-2026-144963`, `CVE-2026-144966`).
 - `opifex.neural.operators`: renamed the `"global_climate"` recommendation key to
   `"spherical_domains"` and generalized SFNO documentation and metadata to domain-agnostic
   spherical PDE terminology.
