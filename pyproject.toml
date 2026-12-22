@@ -54,11 +54,11 @@ dependencies = [
   # loads triton's 441 MB native library in every CPU test process, which segfaults
   # the pytest workers during collection. The floor states that requirement so a
   # conservative re-lock cannot silently drop back to 0.1.0.
-  "avitai-artifex>=0.1.25,<0.1.26",
-  "calibrax[publication]>=0.1.35,<0.1.36",
+  "avitai-artifex>=0.1.26,<0.1.27",
+  "calibrax[publication]>=0.1.37,<0.1.38",
   # 0.1.18 moves shuffling to Pipeline(..., shuffle=True), makes DataSourceModule.record_identity
   # abstract, and yields typed Batch instances from Pipeline iteration.
-  "datarax>=0.1.23,<0.1.24",
+  "datarax>=0.1.25,<0.1.26",
   # 0.1.6 adds substrax.runtime, substrax.artifacts and substrax.testing; 0.1.8 substrax.rng
   # and substrax.optim; 0.1.41 substrax.control_flow, the loops the adaptive solvers run on;
   # 0.1.42 the forward-mode gradient in substrax.testing.gradients; 0.1.43 substrax.jacobians,
@@ -67,7 +67,7 @@ dependencies = [
   # substrax.solver (Status, is_successful, combine_statuses, message, guard_unconverged_tangents)
   # and substrax.testing.accuracy.mixed_condition_number; 0.1.46 lifts the jax cap and adds
   # substrax.solver.guard_nonfinite_tangents for JAX 0.12+ custom_root transposition.
-  "substrax>=0.1.47,<0.1.48",
+  "substrax>=0.1.50,<0.1.51",
   # opifex.neural.bayesian scores variational posteriors with distrax. Up to 0.1.8 distrax calls
   # jax.core.valid_jaxtype, which jax 0.11 removed, so a distribution returned from jax.jit or
   # jax.vmap raises AttributeError.
@@ -81,7 +81,7 @@ license = {file = "LICENSE"}
 name = "opifex"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
-version = "0.2.28"
+version = "0.2.29"
 
 [project.optional-dependencies]
 all = ["opifex[cuda12,dev,docs,mlflow,platform,profiling,scientific-data,test]"]
@@ -171,7 +171,7 @@ dev = [
   # deliberate change, not something a Tuesday should do to the gate.
   "ruff>=0.15.2,<0.16",
   # `substrax-compute` runs the examples on a GPU; the Modal backend needs Modal
-  "substrax[modal]>=0.1.47,<0.1.48",
+  "substrax[modal]>=0.1.50,<0.1.51",
   "twine>=4.0.2"
 ]
 docs = [
@@ -191,7 +191,7 @@ metal = [
 ]
 mlflow = [
   # The MLflow experiment backend records through substrax's MLFlowLogger.
-  "substrax[mlflow]>=0.1.47,<0.1.48"
+  "substrax[mlflow]>=0.1.50,<0.1.51"
 ]
 neural-dft = [
   # Neural DFT specific dependencies for quantum chemistry
@@ -276,7 +276,7 @@ test = [
   "pytest-split>=0.10.0",
   "pytest-timeout>=2.4.0",
   "pytest-xdist>=3.8.0",
-  "substrax[notebooks,testing]>=0.1.47,<0.1.48"
+  "substrax[notebooks,testing]>=0.1.50,<0.1.51"
 ]
 
 [project.scripts]
@@ -929,6 +929,12 @@ max-args = 8 # Allow more arguments for scientific functions
 keep-runtime-typing = false
 
 [tool.substrax]
+
+[tool.substrax.audit-lock.ignore]
+# pillow<=13.0.0 (GHSA-rr9w-vmjp-9cg9): local DoS in PIL.ImageMath integer
+# division/modulo; no upstream fix published yet on PyPI. opifex does not
+# import or invoke PIL.ImageMath. Remove once a fixed pillow release ships.
+"CVE-2026-137940" = "No upstream pillow fix published yet (affects <=13.0.0); PIL.ImageMath is unused."
 
 [tool.substrax.compute]
 backend = "modal"
