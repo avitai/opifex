@@ -78,6 +78,18 @@ class TestCensoredScoreAndQuantilePrimitives:
         dominant = jnp.array([1e6, 1.0, 1.0])
         assert 1.0 <= float(effective_sample_size(dominant)) < 1.01
 
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            for w_arr, expected_dt in (
+                (jnp.array([True, True, False, True, False, True]), jnp.float32),
+                (jnp.array([2, 2, 0, 2, 0, 2], dtype=jnp.int32), jnp.float32),
+                (jnp.array([2.5, 2.5, 0.0, 2.5, 0.0, 2.5], dtype=jnp.bfloat16), jnp.float32),
+                (jnp.array([2.5, 2.5, 0.0, 2.5, 0.0, 2.5], dtype=jnp.float32), jnp.float32),
+                (jnp.array([2.5, 2.5, 0.0, 2.5, 0.0, 2.5], dtype=jnp.float64), jnp.float64),
+            ):
+                ess = effective_sample_size(w_arr)
+                assert ess.dtype == expected_dt
+                assert float(ess) == 4.0
+
     def test_ipcw_quantile_matches_exact_unweighted_conformal_under_constant_survival(
         self,
     ) -> None:

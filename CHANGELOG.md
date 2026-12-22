@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   joint `value_and_constraints_fn`; De Marchi et al. 2023), supporting decaying inner tolerance
   schedules, Krylov `ImplicitAdjoint(lsmr_tangent_solve)` implicit KKT differentiation, and
   `RecursiveCheckpointAdjoint` unrolled AD, re-exported from `opifex.solvers`.
+- `opifex.geometry.algebra.SO3Group.random_element`: added optional `batch_shape` and `dtype`
+  arguments for batched Haar-uniform rotation sampling without manual `vmap`/casting.
 - `opifex.optimization.control.pytree_mpc`: added nonlinear `inequality_constraint_fn` /
   `equality_constraint_fn` ALM dispatch with single-rollout objective/constraint sharing,
   optional `nonsmooth_fn` for `PANOCPlus` composite solves, matrix-free `solver="lbfgs"`
@@ -63,6 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.geometry.algebra.groups` and `opifex.uncertainty.conformal.scores`: sanitize masked
+  non-finite coordinates in `weighted_kabsch_align` so zero-weighted `NaN`/`Inf` rows cannot
+  contaminate gradients, and scope dtype promotion inside `kabsch_rotation`,
+  `principal_axis_rotations`, and `effective_sample_size` so `bfloat16`, `float64`, and
+  `bool`/`int32` weights execute cleanly under `jax.numpy_dtype_promotion("strict")`.
 - `opifex.neural.operators.fno.MultiScaleFourierNeuralOperator`: accept `Sequence[int]` for
   `modes_per_scale` and `num_layers_per_scale` and store immutable `tuple[int, ...]` attributes so
   `nnx.split(model)[0]` (`GraphDef`) is hashable.

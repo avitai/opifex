@@ -8,9 +8,59 @@ proper principal-axis frame rotations for multi-start rigid alignment.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
 from substrax.math import safe_atan2, safe_norm, safe_sqrt
+
+
+if TYPE_CHECKING:
+    from jax.typing import DTypeLike
+
+
+def _working_float_dtype(*dtypes: DTypeLike) -> jnp.dtype:
+    """Promote ``dtypes`` to at least ``float32`` safely under strict dtype promotion."""
+    with jax.numpy_dtype_promotion("standard"):
+        return jnp.result_type(*dtypes, jnp.float32)
+
+
+def _valid_mask_and_weights(
+    weights: jax.Array | None,
+    shape: tuple[int, ...],
+    dtype: jnp.dtype,
+) -> tuple[jax.Array, jax.Array]:
+    """Derive a boolean validity mask in native weight dtype and sanitized positive weights."""
+    zero = jnp.asarray(0.0, dtype=dtype)
+    if weights is None:
+        return jnp.ones(shape, dtype=jnp.bool_), jnp.ones(shape, dtype=dtype)
+    w_raw = _as_array(weights)
+    if w_raw.dtype == jnp.bool_:
+        valid = w_raw
+        w_pos = w_raw.astype(dtype)
+        return valid, w_pos
+    valid = w_raw > jnp.asarray(0, dtype=w_raw.dtype)
+    w_safe = jnp.where(valid, w_raw, jnp.zeros((), dtype=w_raw.dtype))
+    w_pos = w_safe if w_safe.dtype == dtype else w_safe.astype(dtype)
+    return valid, jnp.where(valid, w_pos, zero)
+
+
+def _sanitize_and_cast(
+    arr: jax.Array,
+    valid_xyz: jax.Array,
+    dtype: jnp.dtype,
+    *,
+    preserve_finite_masked: bool = False,
+) -> jax.Array:
+    """Sanitize masked non-finite entries in native dtype before any cast (debug_nans-safe)."""
+    keep = (valid_xyz | jnp.isfinite(arr)) if preserve_finite_masked else valid_xyz
+    safe_raw = jnp.where(keep, arr, jnp.zeros((), dtype=arr.dtype))
+    return safe_raw if safe_raw.dtype == dtype else safe_raw.astype(dtype)
+
+
+def _as_array(x: jax.Array) -> jax.Array:
+    """Return ``x`` unchanged if already a ``jax.Array`` (avoids spurious debug_nans casts)."""
+    return x if isinstance(x, jax.Array) else jnp.asarray(x)
 
 
 _KLEIN_V4_SIGNS: tuple[tuple[float, float, float], ...] = (
@@ -166,27 +216,15 @@ def kabsch_rotation(
         ``source @ swapaxes(R, -2, -1) + t[..., None, :]`` aligns ``source``
         onto ``target``.
     """
-    src_raw = jnp.asarray(source)
-    tgt_raw = jnp.asarray(target)
-    if weights is None:
-        dtype = jnp.result_type(src_raw.dtype, tgt_raw.dtype, jnp.float32)
-        src = src_raw.astype(dtype)
-        tgt = tgt_raw.astype(dtype)
-        w = jnp.ones(src.shape[:-1], dtype=dtype)
-    else:
-        w_raw = jnp.asarray(weights)
-        dtype = jnp.result_type(src_raw.dtype, tgt_raw.dtype, w_raw.dtype, jnp.float32)
-        src = src_raw.astype(dtype)
-        tgt = tgt_raw.astype(dtype)
-        w = w_raw.astype(dtype)
-
+    src_raw = _as_array(source)
+    tgt_raw = _as_array(target)
+    dtype = _working_float_dtype(src_raw.dtype, tgt_raw.dtype)
     zero = jnp.asarray(0.0, dtype=dtype)
     one = jnp.asarray(1.0, dtype=dtype)
-    valid = w > zero
-    w_pos = jnp.where(valid, w, zero)
+    valid, w_pos = _valid_mask_and_weights(weights, src_raw.shape[:-1], dtype)
     valid_xyz = valid[..., None]
-    safe_src = jnp.where(valid_xyz, src, zero)
-    safe_tgt = jnp.where(valid_xyz, tgt, zero)
+    safe_src = _sanitize_and_cast(src_raw, valid_xyz, dtype)
+    safe_tgt = _sanitize_and_cast(tgt_raw, valid_xyz, dtype)
 
     w_sum = jnp.sum(w_pos, axis=-1, keepdims=True)
     has_weight = w_sum > zero
@@ -249,7 +287,15 @@ def weighted_kabsch_align(
     if stop_gradient:
         rot = jax.lax.stop_gradient(rot)
         trans = jax.lax.stop_gradient(trans)
-    src = jnp.asarray(source, dtype=rot.dtype)
+    src_raw = _as_array(source)
+    if weights is not None:
+        w_raw = _as_array(weights)
+        valid_xyz = (
+            w_raw if w_raw.dtype == jnp.bool_ else (w_raw > jnp.asarray(0, dtype=w_raw.dtype))
+        )[..., None]
+        src = _sanitize_and_cast(src_raw, valid_xyz, rot.dtype, preserve_finite_masked=True)
+    else:
+        src = src_raw if src_raw.dtype == rot.dtype else src_raw.astype(rot.dtype)
     return (
         jnp.matmul(src, jnp.swapaxes(rot, -2, -1), precision=jax.lax.Precision.HIGHEST)
         + trans[..., None, :]
@@ -278,22 +324,12 @@ def principal_axis_rotations(
         Array of shape ``(4, 3, 3)`` whose slices are proper rotation matrices
         in SO(3) (``det == +1``, ``R @ R.T == I``).
     """
-    pts_raw = jnp.asarray(coords)
-    if weights is None:
-        dtype = jnp.result_type(pts_raw.dtype, jnp.float32)
-        pts = pts_raw.astype(dtype)
-        w = jnp.ones(pts.shape[0], dtype=dtype)
-    else:
-        w_raw = jnp.asarray(weights)
-        dtype = jnp.result_type(pts_raw.dtype, w_raw.dtype, jnp.float32)
-        pts = pts_raw.astype(dtype)
-        w = w_raw.astype(dtype)
-
+    pts_raw = _as_array(coords)
+    dtype = _working_float_dtype(pts_raw.dtype)
     zero = jnp.asarray(0.0, dtype=dtype)
     one = jnp.asarray(1.0, dtype=dtype)
-    valid = w > zero
-    w_pos = jnp.where(valid, w, zero)
-    safe_pts = jnp.where(valid[:, None], pts, zero)
+    valid, w_pos = _valid_mask_and_weights(weights, (pts_raw.shape[0],), dtype)
+    safe_pts = _sanitize_and_cast(pts_raw, valid[:, None], dtype)
 
     w_sum = jnp.sum(w_pos)
     has_weight = w_sum > zero
@@ -333,26 +369,41 @@ class SO3Group:
         """Identity element of SO(3)."""
         return jnp.eye(3)
 
-    def random_element(self, key: jax.Array) -> jax.Array:
-        """Generate a Haar-uniform random rotation matrix on SO(3).
+    def random_element(
+        self,
+        key: jax.Array,
+        batch_shape: tuple[int, ...] = (),
+        dtype: DTypeLike | None = None,
+    ) -> jax.Array:
+        """Generate Haar-uniform random rotation matrix(es) on SO(3).
 
-        Uses the Mezzadri (2007) QR sign-normalization procedure to draw a
-        uniformly distributed orthogonal matrix in O(3) and maps reflections
+        Uses the Mezzadri (2007) QR sign-normalization procedure to draw
+        uniformly distributed orthogonal matrices in O(3) and maps reflections
         bijectively into SO(3).
 
         Args:
             key: JAX random key.
+            batch_shape: Optional leading batch dimensions (default ``()``).
+            dtype: Optional floating-point output dtype (defaults to JAX's
+                canonical float dtype).
 
         Returns:
-            Random 3x3 proper rotation matrix with ``det == +1``.
+            Random proper rotation matrix(es) of shape ``(*batch_shape, 3, 3)``
+            with ``det == +1``.
         """
-        random_matrix = jax.random.normal(key, (3, 3))
+        target_dtype = jax.dtypes.canonicalize_dtype(jnp.float_ if dtype is None else dtype)
+        work_dtype = _working_float_dtype(target_dtype)
+        random_matrix = jax.random.normal(key, (*batch_shape, 3, 3), dtype=work_dtype)
         q, r = jnp.linalg.qr(random_matrix)
-        diag = jnp.diag(r)
-        signs = jnp.where(diag >= 0.0, 1.0, -1.0)
-        q = q * signs[None, :]
+        zero = jnp.zeros((), dtype=q.dtype)
+        one = jnp.ones((), dtype=q.dtype)
+        diag = jnp.diagonal(r, axis1=-2, axis2=-1)
+        signs = jnp.where(diag >= zero, one, -one)
+        q = q * signs[..., None, :]
         det_q = jnp.linalg.det(q)
-        return q.at[:, 0].set(q[:, 0] * jnp.where(det_q < 0.0, -1.0, 1.0))
+        flip = jnp.where(det_q < zero, -one, one)[..., None]
+        rot = q.at[..., :, 0].set(q[..., :, 0] * flip)
+        return rot if rot.dtype == target_dtype else rot.astype(target_dtype)
 
     def quaternion_to_matrix(self, q: jax.Array) -> jax.Array:
         """Convert quaternion(s) ``[w, x, y, z]`` to rotation matrix(es).
