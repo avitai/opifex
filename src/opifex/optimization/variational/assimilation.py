@@ -423,8 +423,8 @@ def _wrap_rollout_step(step: Callable[..., Any], cfg: VarConfig) -> Callable[...
     if not cfg.remat:
         return step
     if cfg.remat_policy is None:
-        return jax.checkpoint(step)
-    return jax.checkpoint(step, policy=cfg.remat_policy)
+        return jax.checkpoint(step, prevent_cse=False)
+    return jax.checkpoint(step, policy=cfg.remat_policy, prevent_cse=False)
 
 
 def _tag_carry(carry: jax.Array, cfg: VarConfig) -> jax.Array:

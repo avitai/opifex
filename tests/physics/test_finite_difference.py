@@ -135,3 +135,18 @@ class TestSBP4AndSymmetricLaplacians:
             laplacian_sbp4(jnp.ones((8, 8), dtype=jnp.int32), 1.0, 1.0)
         with pytest.raises(TypeError, match="floating or complex dtype"):
             laplacian_4th(jnp.ones((6, 6), dtype=jnp.int32), 1.0, 1.0)
+
+    def test_laplacians_avoid_transposes_and_request_highest_matmul_precision(self) -> None:
+        """Both 4th-order Laplacians emit zero transposes and Precision.HIGHEST on dot_general."""
+        sample = jnp.ones((12, 14), dtype=jnp.float32)
+        for fn in (laplacian_sbp4, laplacian_4th):
+            jaxpr = jax.make_jaxpr(lambda u, op=fn: op(u, 0.5, 0.25))(sample)
+            primitives = [eqn.primitive.name for eqn in jaxpr.jaxpr.eqns]
+            assert "transpose" not in primitives
+            dot_eqns = [eqn for eqn in jaxpr.jaxpr.eqns if eqn.primitive.name == "dot_general"]
+            assert len(dot_eqns) == 4
+            for eqn in dot_eqns:
+                assert eqn.params.get("precision") == (
+                    jax.lax.Precision.HIGHEST,
+                    jax.lax.Precision.HIGHEST,
+                )

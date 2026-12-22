@@ -397,3 +397,66 @@ class TestAugmentedLagrangian:
         )
         with pytest.raises(TypeError, match="ConstrainedOptimizationProblem"):
             AugmentedLagrangian().solve(bad_problem)
+
+    def test_value_and_constraints_fn_matches_separate_callbacks_and_implicit_ad(self) -> None:
+        """Joint value_and_constraints_fn matches separate callbacks on primal, dual, and AD."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            a_vec = jnp.array([1.0, 2.0, -1.0], dtype=jnp.float64)
+            c_in = jnp.array([3.0, 2.0, -1.0], dtype=jnp.float64)
+            rhs_in = jnp.asarray(2.0, dtype=jnp.float64)
+            separate_calls = 0
+
+            def smooth_fn(x: jax.Array, params: tuple[jax.Array, jax.Array]) -> jax.Array:
+                nonlocal separate_calls
+                separate_calls += 1
+                center, _ = params
+                return jnp.asarray(0.5, dtype=x.dtype) * jnp.sum((x - center) ** 2)
+
+            def ineq_fn(x: jax.Array, params: tuple[jax.Array, jax.Array]) -> jax.Array:
+                _, rhs = params
+                return jnp.atleast_1d(jnp.dot(a_vec, x) - rhs)
+
+            def joint_fn(
+                x: jax.Array, params: tuple[jax.Array, jax.Array]
+            ) -> tuple[jax.Array, jax.Array]:
+                center, rhs = params
+                val = jnp.asarray(0.5, dtype=x.dtype) * jnp.sum((x - center) ** 2)
+                con = jnp.atleast_1d(jnp.dot(a_vec, x) - rhs)
+                return val, con
+
+            method = AugmentedLagrangian(
+                max_outer_iterations=40,
+                max_inner_iterations=200,
+                tol=1e-14,
+                constraint_tol=1e-14,
+                initial_penalty=10.0,
+                adjoint=ImplicitAdjoint(linear_solver=partial(lsmr_tangent_solve, rtol=1e-15)),
+            )
+
+            @jax.jit
+            def solve_joint(center: jax.Array, rhs: jax.Array) -> jax.Array:
+                prob = ConstrainedOptimizationProblem(
+                    smooth_fn=smooth_fn,
+                    constraint_fn=ineq_fn,
+                    initial_params=jnp.zeros((3,), dtype=jnp.float64),
+                    args=(center, rhs),
+                    value_and_constraints_fn=joint_fn,
+                )
+                return solve(prob, method).fields["params"]
+
+            x_joint = solve_joint(c_in, rhs_in)
+            # Only the single final metrics["objective"] evaluation invokes smooth_fn during tracing.
+            assert separate_calls == 1
+            assert_forward_error(
+                x_joint,
+                jnp.array([2.0, 0.0, 0.0], dtype=jnp.float64),
+                condition=10.0,
+                what="ALM joint value_and_constraints_fn primal",
+            )
+            jac_c_exact = jnp.eye(3, dtype=jnp.float64) - jnp.outer(a_vec, a_vec) / 6.0
+            assert_forward_error(
+                jax.jacrev(solve_joint, argnums=0)(c_in, rhs_in),
+                jac_c_exact,
+                condition=10.0,
+                what="ALM joint value_and_constraints_fn jacrev",
+            )

@@ -112,6 +112,12 @@ class ConstrainedOptimizationProblem(Problem):
         args: Optional problem arguments PyTree forwarded to ``smooth_fn``, ``constraint_fn``,
             ``prox_fn``, and ``nonsmooth_fn``.
         initial_duals: Optional initial multiplier PyTree matching ``constraint_fn`` output.
+        value_and_constraints_fn: Optional joint evaluator ``(params, args) -> (loss, c)`` or
+            ``(params,) -> (loss, c)`` computing both ``smooth_fn`` and ``constraint_fn`` in one
+            shared forward pass (e.g., a single dynamics rollout in optimal control). When
+            provided, :class:`AugmentedLagrangian` evaluates it once per augmented objective and
+            once per KKT residual instead of invoking ``smooth_fn`` and ``constraint_fn``
+            separately.
     """
 
     smooth_fn: Callable[..., jax.Array] = struct.field(pytree_node=False)
@@ -122,6 +128,9 @@ class ConstrainedOptimizationProblem(Problem):
     nonsmooth_fn: Callable[..., jax.Array] | None = struct.field(pytree_node=False, default=None)
     args: Any = None
     initial_duals: Any = None
+    value_and_constraints_fn: Callable[..., tuple[jax.Array, Any]] | None = struct.field(
+        pytree_node=False, default=None
+    )
 
 
 class _LBFGSState(struct.PyTreeNode):
@@ -827,6 +836,27 @@ class PANOCPlus(Method[CompositeOptimizationProblem]):
         )
 
 
+def _make_joint_evaluator(
+    joint_fn: Callable[..., tuple[jax.Array, Any]] | None,
+    f_flat: Callable[[jax.Array], jax.Array],
+    h_flat: Callable[[jax.Array], jax.Array],
+    unravel_x: Callable[[jax.Array], Any],
+    args_typed: Any,
+    dtype: jnp.dtype,
+) -> Callable[[jax.Array], tuple[jax.Array, jax.Array]]:
+    """Build flattened ``x_vec -> (f_val, h_val)`` using ``joint_fn`` when supplied."""
+    if joint_fn is None:
+        return lambda x_vec: (f_flat(x_vec), h_flat(x_vec))
+
+    def _fh_flat(x_vec: jax.Array) -> tuple[jax.Array, jax.Array]:
+        f_raw, c_tree = call_unary_or_binary(joint_fn, unravel_x(x_vec), args_typed)
+        f_val = jnp.asarray(f_raw, dtype=dtype).reshape(())
+        h_val = ravel_pytree(cast_inexact_pytree(c_tree, dtype))[0]
+        return f_val, h_val
+
+    return _fh_flat
+
+
 def _default_nonpositive_proj(c: Any) -> Any:
     """Default constraint set projection onto the non-positive orthant ``c <= 0``."""
     return jax.tree.map(lambda leaf: jnp.minimum(leaf, jnp.zeros((), dtype=leaf.dtype)), c)
@@ -834,7 +864,7 @@ def _default_nonpositive_proj(c: Any) -> Any:
 
 def _al_outer_loop(
     *,
-    f_flat: Callable[[jax.Array], jax.Array],
+    fh_flat: Callable[[jax.Array], tuple[jax.Array, jax.Array]],
     h_flat: Callable[[jax.Array], jax.Array],
     proj_d_flat: Callable[[jax.Array], jax.Array],
     prox_x_flat: Callable[[jax.Array, jax.Array], jax.Array],
@@ -899,9 +929,10 @@ def _al_outer_loop(
         y_hat_in = jnp.where(lane_done, jax.lax.stop_gradient(c.y_hat), c.y_hat)
 
         def _al_smooth(x_vec: jax.Array) -> jax.Array:
-            shifted = h_flat(x_vec) + y_hat_in / safe_rho
+            f_val, h_val = fh_flat(x_vec)
+            shifted = h_val + y_hat_in / safe_rho
             dist_vec = shifted - proj_d_flat(shifted)
-            return f_flat(x_vec) + half * safe_rho * jnp.dot(dist_vec, dist_vec)
+            return f_val + half * safe_rho * jnp.dot(dist_vec, dist_vec)
 
         inner_opts = _PANOCOptions(
             max_iterations=method.max_inner_iterations,
@@ -1061,7 +1092,7 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
     def _solve_implicit(
         self,
         *,
-        f_flat: Callable[[jax.Array], jax.Array],
+        fh_flat: Callable[[jax.Array], tuple[jax.Array, jax.Array]],
         h_flat: Callable[[jax.Array], jax.Array],
         proj_d_flat: Callable[[jax.Array], jax.Array],
         prox_x_flat: Callable[[jax.Array, jax.Array], jax.Array],
@@ -1075,7 +1106,7 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
         z_fwd, status_fwd, outer_fwd, inner_fwd, prim_viol_fwd, inner_res_fwd, gamma_fwd = (
             jax.lax.stop_gradient(
                 _al_outer_loop(
-                    f_flat=f_flat,
+                    fh_flat=fh_flat,
                     h_flat=h_flat,
                     proj_d_flat=proj_d_flat,
                     prox_x_flat=prox_x_flat,
@@ -1087,14 +1118,18 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
             )
         )
         eta_opt = jax.lax.stop_gradient(gamma_fwd)
-        grad_lag_x = jax.grad(
-            lambda x_vec, y_vec: f_flat(x_vec) + jnp.dot(h_flat(x_vec), y_vec), argnums=0
-        )
+
+        def _lagrangian_with_constraints(
+            x_vec: jax.Array, y_vec: jax.Array
+        ) -> tuple[jax.Array, jax.Array]:
+            f_val, h_val = fh_flat(x_vec)
+            return f_val + jnp.dot(h_val, y_vec), h_val
+
+        val_and_grad_lag = jax.value_and_grad(_lagrangian_with_constraints, argnums=0, has_aux=True)
 
         def _kkt_residual(z_vec: jax.Array) -> jax.Array:
             x_vec, y_vec = z_vec[:n_x], z_vec[n_x:]
-            g_x = grad_lag_x(x_vec, y_vec)
-            h_val = h_flat(x_vec)
+            (_, h_val), g_x = val_and_grad_lag(x_vec, y_vec)
             f_x = x_vec - prox_x_flat(x_vec - eta_opt * g_x, eta_opt)
             f_y = h_val - proj_d_flat(h_val + y_vec)
             return jnp.concatenate([f_x, f_y], axis=0)
@@ -1158,6 +1193,10 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
             c_tree = call_unary_or_binary(problem.constraint_fn, unravel_x(x_vec), args_typed)
             return ravel_pytree(cast_inexact_pytree(c_tree, dtype))[0]
 
+        _fh_flat = _make_joint_evaluator(
+            problem.value_and_constraints_fn, _f_flat, _h_flat, unravel_x, args_typed, dtype
+        )
+
         def _proj_d_flat(z_vec: jax.Array) -> jax.Array:
             return ravel_pytree(cast_inexact_pytree(constraint_proj(unravel_c(z_vec)), dtype))[0]
 
@@ -1174,7 +1213,7 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
         n_x = x0_flat.shape[0]
         if isinstance(self.adjoint, ImplicitAdjoint):
             z_opt, status, outer_iters, inner_iters, prim_viol, inner_res = self._solve_implicit(
-                f_flat=_f_flat,
+                fh_flat=_fh_flat,
                 h_flat=_h_flat,
                 proj_d_flat=_proj_d_flat,
                 prox_x_flat=_prox_x_flat,
@@ -1185,7 +1224,7 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
             )
         else:
             z_raw, status, outer_iters, inner_iters, prim_viol, inner_res, _ = _al_outer_loop(
-                f_flat=_f_flat,
+                fh_flat=_fh_flat,
                 h_flat=_h_flat,
                 proj_d_flat=_proj_d_flat,
                 prox_x_flat=_prox_x_flat,

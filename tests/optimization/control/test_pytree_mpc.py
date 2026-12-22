@@ -584,3 +584,118 @@ class TestPyTreeMPC:
                 condition=4.0,
                 what="L-BFGS MPC LQR implicit jacrev",
             )
+
+    def test_box_constrained_16var_mpc_uses_panoc_krylov_and_converges_tightly(self) -> None:
+        """16-var active box-constrained MPC converges via PANOC+ + LSMR with exact implicit AD."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            # Coupled horizon-8, 2-DOF LQR with active bounds on the first two steps.
+            # Run at the float64 working-precision floor so stopping error stays
+            # below the true Hessian condition number kappa_1(H) = 135.54.
+            cfg = PyTreeMPCConfig(
+                horizon=8,
+                max_iterations=250,
+                atol=1e-14,
+                lbfgs_memory=10,
+                solver="lbfgs",
+            )
+            a_diag = jnp.array([0.9, 1.05], dtype=jnp.float64)
+
+            def step(s: jax.Array, u: jax.Array) -> jax.Array:
+                return a_diag * s + u
+
+            def cost(states: jax.Array, ctrls: jax.Array) -> jax.Array:
+                return jnp.sum(states**2) + jnp.asarray(0.2, dtype=states.dtype) * jnp.sum(ctrls**2)
+
+            def solve_u0(x0: jax.Array) -> tuple[jax.Array, jax.Array]:
+                res = solve_pytree_mpc(
+                    x0,
+                    jnp.zeros((8, 2), dtype=jnp.float64),
+                    step,
+                    cost,
+                    cfg,
+                    control_bounds=(-0.5, 0.5),
+                )
+                return res.control_action, res.converged
+
+            x0_in = jnp.array([2.0, -0.1], dtype=jnp.float64)
+            u0, conv = jax.jit(solve_u0)(x0_in)
+            assert bool(conv)
+
+            # Exact 8-step scalar Riccati feedback gain for the decoupled interior coordinate
+            # (a=1.05, q=1.0, r=0.2): M_8 = 1.0, M_t = 1 + r*a^2*M_{t+1} / (M_{t+1} + r).
+            a_int, r_cost = 1.05, 0.2
+            m_riccati = 1.0
+            for _ in range(7):
+                m_riccati = 1.0 + (r_cost * (a_int**2) * m_riccati) / (m_riccati + r_cost)
+            k0_exact = -(a_int * m_riccati) / (m_riccati + r_cost)
+            u0_ref = jnp.array([-0.5, k0_exact * float(x0_in[1])], dtype=jnp.float64)
+            jac_ref = jnp.array([[0.0, 0.0], [0.0, k0_exact]], dtype=jnp.float64)
+
+            assert float(u0[0]) == -0.5
+            # Exact Hessian 1-norm condition number of the 8-step a=1.05, q=1.0, r=0.2 LQR is 135.54.
+            assert_forward_error(
+                u0,
+                u0_ref,
+                condition=136.0,
+                what="16-var active box-constrained PANOC+ MPC control action",
+            )
+            jac_rev = jax.jacrev(lambda x: solve_u0(x)[0])(x0_in)
+            jac_fwd = jax.jacfwd(lambda x: solve_u0(x)[0])(x0_in)
+            assert bool(jnp.all(jnp.isfinite(jac_rev)))
+            assert_forward_error(
+                jac_rev,
+                jac_ref,
+                condition=136.0,
+                what="16-var active box-constrained PANOC+ MPC implicit jacrev",
+            )
+            assert_forward_error(
+                jac_fwd,
+                jac_ref,
+                condition=136.0,
+                what="16-var active box-constrained PANOC+ MPC implicit jacfwd",
+            )
+
+    def test_l1_proximal_mpc_converges_with_and_without_nonsmooth_fn(self) -> None:
+        """Non-indicator l1 prox_fn converges via ProximalGradient alone and PANOC+ with g(u)."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            lam = 1.0
+            # Run at the float64 working-precision floor; true Hessian kappa_1(H) = 12.09.
+            cfg = PyTreeMPCConfig(horizon=4, max_iterations=250, atol=1e-14)
+
+            def step(s: jax.Array, u: jax.Array) -> jax.Array:
+                return jnp.asarray(0.9, dtype=s.dtype) * s + u
+
+            def cost(states: jax.Array, ctrls: jax.Array) -> jax.Array:
+                return jnp.sum(states**2) + jnp.asarray(0.5, dtype=states.dtype) * jnp.sum(ctrls**2)
+
+            def l1_prox(u: jax.Array, gamma: jax.Array) -> jax.Array:
+                thresh = jnp.asarray(lam, dtype=u.dtype) * gamma
+                return jnp.sign(u) * jnp.maximum(jnp.abs(u) - thresh, jnp.zeros((), dtype=u.dtype))
+
+            def l1_nonsmooth(u: jax.Array) -> jax.Array:
+                return jnp.asarray(lam, dtype=u.dtype) * jnp.sum(jnp.abs(u))
+
+            x0_in = jnp.array([2.5, -1.5], dtype=jnp.float64)
+            u_init = jnp.zeros((4, 2), dtype=jnp.float64)
+
+            res_pg = solve_pytree_mpc(x0_in, u_init, step, cost, cfg, prox_fn=l1_prox)
+            res_panoc = solve_pytree_mpc(
+                x0_in,
+                u_init,
+                step,
+                cost,
+                cfg,
+                prox_fn=l1_prox,
+                nonsmooth_fn=l1_nonsmooth,
+            )
+            assert bool(res_pg.converged)
+            assert bool(res_panoc.converged)
+            assert int(res_panoc.iterations) < int(res_pg.iterations)
+            assert_forward_error(
+                res_panoc.control_sequence,
+                res_pg.control_sequence,
+                condition=13.0,
+                what="l1 PANOC+ with nonsmooth_fn vs ProximalGradient MPC solution",
+            )
+            with pytest.raises(ValueError, match="nonsmooth_fn requires prox_fn"):
+                solve_pytree_mpc(x0_in, u_init, step, cost, cfg, nonsmooth_fn=l1_nonsmooth)
