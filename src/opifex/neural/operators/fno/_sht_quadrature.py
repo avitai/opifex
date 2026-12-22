@@ -231,8 +231,14 @@ def _place_table_on_mesh(
     sharding: NamedSharding,
     dtype: jnp.dtype,
 ) -> Array:
-    """Materialize a static NumPy table with ``sharding`` across Auto and Explicit meshes."""
-    return jax.device_put(jnp.asarray(table, dtype=dtype), sharding)
+    """Materialize a static NumPy table per local shard across Auto and Explicit meshes."""
+    target_dtype = np.dtype(dtype)
+    return jax.make_array_from_callback(
+        table.shape,
+        sharding,
+        lambda index: np.asarray(table[index], dtype=target_dtype),
+        dtype=dtype,
+    )
 
 
 def _validate_mesh_axes(

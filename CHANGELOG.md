@@ -7,12 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- `opifex.neural.operators.fno.MultiScaleFourierNeuralOperator`: accept `Sequence[int]` for
-  `modes_per_scale` and `num_layers_per_scale` and store immutable `tuple[int, ...]` attributes so
-  `nnx.split(model)[0]` (`GraphDef`) is hashable.
-
 ### Added
 
 - `opifex.neural.operators.fno`: unified single-class Shardy/SPMD execution on
@@ -20,19 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SphericalFourierNeuralOperator` via optional `mesh`, `lat_axis`, `lon_axis`, `batch_axis`,
   `pad_to_mesh`, and `strategy: SHTCollectiveStrategy` (`"auto"`, `"reduce_scatter"`,
   `"all_to_all"`), supporting single-device (`mesh=None`), 1D latitude-slab, and 2D lat/lon
-  pencil sharding with zero-redundancy `all_to_all` longitudinal FFTs, sharded Legendre
-  tables, automatic `batch_axis` sharding for rank `>= 4` tensors, and explicit `shard_batch=True`
-  support for batched 2D inputs. Re-exported `SHTCollectiveStrategy` from `opifex.neural.operators.fno` and
-  `opifex.neural.operators`.
+  pencil sharding with zero-redundancy `all_to_all` longitudinal FFTs, per-shard
+  `jax.make_array_from_callback` Legendre tables for multi-host SPMD safety, automatic
+  `batch_axis` sharding for rank `>= 4` tensors, and explicit `shard_batch=True`
+  support for batched 2D inputs. Re-exported `SHTCollectiveStrategy` from
+  `opifex.neural.operators.fno` and `opifex.neural.operators`.
 - `opifex.neural.operators.fno.spherical`: added optional `so3_equivariant: bool = False`
   (real degree-only weights shared across azimuthal orders per Bonev et al. 2023, Section 3.3)
   and `param_dtype: DTypeLike = jnp.float32` to `SphericalHarmonicConvolution` and
   `SphericalFourierNeuralOperator`.
 - `opifex.solvers.projections`: added dtype-strict, scale-safe Euclidean and metric-weighted
   projections (`projection_simplex`, `projection_weighted_simplex`, `projection_metric_simplex`,
-  `projection_weighted_mean`, `projection_l1_ball`, `projection_l2_ball`,
-  `projection_hyperplane`, `projection_halfspace`, plus re-exported `projection_box`),
-  re-exported from `opifex.solvers`.
+  `projection_weighted_mean` with zero-masked inactive cells, `projection_l1_ball`,
+  `projection_l2_ball`, `projection_hyperplane`, `projection_halfspace`, plus re-exported
+  `projection_box`), re-exported from `opifex.solvers`.
 - `opifex.fields.interpolation`: added reciprocal 2D bilinear grid operators
   (`BilinearStencil`, `bilinear_stencil`, `scale_bilinear_stencil`, `bilinear_gather`,
   `bilinear_gather_stencil`, `bilinear_splat`, `bilinear_splat_stencil`) with exact algebraic
@@ -41,28 +36,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `opifex.physics.absorbing` and `opifex.physics.finite_difference`: added `cerjan_sponge_profile`,
   `telegrapher_sponge_profile`, clean-room unsplit CFS-PML (`CFSPMLConfig`, `CFSPMLCoefficients`,
   `build_cfs_pml_coefficients`, `cfs_pml_update_memory`, `cfs_pml_scaled_derivative`;
-  Komatitsch & Martin 2007), and fused `4x6` boundary-matmul Mattsson–Nordström (2004) SBP-4-2 /
-  symmetric 4th-order Laplacians (`sbp4_norm_weights`, `laplacian_sbp4`, `laplacian_4th`),
-  re-exported from `opifex.physics`.
+  Komatitsch & Martin 2007), and transpose-free `Precision.HIGHEST` `4x6` boundary-matmul
+  Mattsson–Nordström (2004) SBP-4-2 / symmetric 4th-order Laplacians (`sbp4_norm_weights`,
+  `laplacian_sbp4`, `laplacian_4th`), re-exported from `opifex.physics`.
 - `opifex.solvers.panoc`: added matrix-free `PANOCPlus` (De Marchi & Themelis 2022) and
-  safeguarded `AugmentedLagrangian` with `ConstrainedOptimizationProblem` (De Marchi et al. 2023),
-  supporting decaying inner tolerance schedules, Krylov `ImplicitAdjoint(lsmr_tangent_solve)`
-  implicit KKT differentiation, and `RecursiveCheckpointAdjoint` unrolled AD, re-exported from
-  `opifex.solvers`.
+  safeguarded `AugmentedLagrangian` with `ConstrainedOptimizationProblem` (including optional
+  joint `value_and_constraints_fn`; De Marchi et al. 2023), supporting decaying inner tolerance
+  schedules, Krylov `ImplicitAdjoint(lsmr_tangent_solve)` implicit KKT differentiation, and
+  `RecursiveCheckpointAdjoint` unrolled AD, re-exported from `opifex.solvers`.
 - `opifex.optimization.control.pytree_mpc`: added nonlinear `inequality_constraint_fn` /
-  `equality_constraint_fn` ALM dispatch, matrix-free `solver="lbfgs"` backend option,
-  `fallback_controls` non-convergence fallback via `substrax.solver.select_converged_or_fallback`,
-  optional `cbf_filter`, and differentiable `project_cbf_action` QP safety filter, re-exported
-  from `opifex.optimization.control`.
+  `equality_constraint_fn` ALM dispatch with single-rollout objective/constraint sharing,
+  optional `nonsmooth_fn` for `PANOCPlus` composite solves, matrix-free `solver="lbfgs"`
+  backend option, `fallback_controls` non-convergence fallback via
+  `substrax.solver.select_converged_or_fallback`, optional `cbf_filter`, and differentiable
+  `project_cbf_action` QP safety filter, re-exported from `opifex.optimization.control`.
 
 ### Changed
 
 - `opifex.neural.operators`: renamed the `"global_climate"` recommendation key to
   `"spherical_domains"` and generalized SFNO documentation and metadata to domain-agnostic
   spherical PDE terminology.
+- `opifex.optimization.control.pytree_mpc`: dispatch box-constrained (and `prox_fn` +
+  `nonsmooth_fn`) `solve_pytree_mpc` problems to matrix-free `PANOCPlus` with Krylov
+  `lsmr_tangent_solve` implicit AD, and use Krylov implicit AD on bare `prox_fn`
+  `ProximalGradient` solves.
 
 ### Fixed
 
+- `opifex.neural.operators.fno.MultiScaleFourierNeuralOperator`: accept `Sequence[int]` for
+  `modes_per_scale` and `num_layers_per_scale` and store immutable `tuple[int, ...]` attributes so
+  `nnx.split(model)[0]` (`GraphDef`) is hashable.
+- `opifex.optimization.variational.assimilation`: pass `prevent_cse=False` to `jax.checkpoint`
+  inside scanned 4D-Var rollouts, and cast `observations` to `predicted.dtype` (after applying
+  optional observation masks) in `_precision_observation_quad` so mixed-precision 3D-Var/4D-Var
+  calls work cleanly under `jax.numpy_dtype_promotion("strict")` and `jax.debug_nans(True)`.
 - `opifex.neural.operators.fno.spherical`: added optional `dtype: DTypeLike | None = None` and
   explicit strict-safe parameter casting on `SphericalFourierNeuralOperator` linear layers so
   mixed-precision inputs (e.g., `bfloat16` or `float64` with `float32` parameters) execute cleanly
@@ -70,10 +77,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `opifex.solvers._box_bounds`: guarded `coleman_li_scaling` and `solve_scaled_qr_step` with
   `substrax.math.safe_sqrt` so active box bounds under `RecursiveCheckpointAdjoint` and
   `jax.debug_nans(True)` never emit `NaN` reverse-mode cotangents at `v == 0`.
-- `opifex.optimization.variational.assimilation`: cast `observations` to `predicted.dtype` (after
-  applying optional observation masks) in `_precision_observation_quad` so mixed-precision
-  3D-Var/4D-Var calls work cleanly under `jax.numpy_dtype_promotion("strict")` and
-  `jax.debug_nans(True)`.
 - `opifex.core.solver.implicit` and `opifex.solvers.qp._equilibration`: replaced implicit
   `jnp.promote_types(..., jnp.float32)` and `float * bool` expressions with explicit dtype checks
   so solvers execute cleanly under `jax.numpy_dtype_promotion("strict")` across `float64`,

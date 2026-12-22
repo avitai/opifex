@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+import jax
 import jax.numpy as jnp
 
 
@@ -46,12 +47,14 @@ _SBP4_LEFT_ROWS: tuple[tuple[float, ...], ...] = (
     (-4.0 / 43.0, 59.0 / 43.0, -110.0 / 43.0, 59.0 / 43.0, -4.0 / 43.0, 0.0),
     (-1.0 / 49.0, 0.0, 59.0 / 49.0, -118.0 / 49.0, 64.0 / 49.0, -4.0 / 49.0),
 )
+_SBP4_LEFT_COLS: tuple[tuple[float, ...], ...] = tuple(zip(*_SBP4_LEFT_ROWS, strict=True))
 
 # 4th-order half-cell symmetric Neumann boundary rows (2x4, scaled by 1/12).
 _SYM4_LEFT_ROWS: tuple[tuple[float, ...], ...] = (
     (-14.0, 15.0, -1.0, 0.0),
     (15.0, -30.0, 16.0, -1.0),
 )
+_SYM4_LEFT_COLS: tuple[tuple[float, ...], ...] = tuple(zip(*_SYM4_LEFT_ROWS, strict=True))
 
 
 def _validate_positive_spacing(name: str, spacing: float) -> None:
@@ -103,17 +106,35 @@ def _d2_sbp4_axis0(u: Array, h: float) -> Array:
     b_left = jnp.asarray(_SBP4_LEFT_ROWS, dtype=dtype)
     b_right = b_left[::-1, ::-1]
 
-    top = b_left @ u[:6, :]
+    top = jnp.matmul(b_left, u[:6, :], precision=jax.lax.Precision.HIGHEST)
     interior = (-u[2:-6] + c16 * u[3:-5] - c30 * u[4:-4] + c16 * u[5:-3] - u[6:-2]) * inv_12
-    bottom = b_right @ u[-6:, :]
+    bottom = jnp.matmul(b_right, u[-6:, :], precision=jax.lax.Precision.HIGHEST)
     return jnp.concatenate((top, interior, bottom), axis=0) * inv_h2
+
+
+def _d2_sbp4_axis1(u: Array, h: float) -> Array:
+    """Apply Mattsson–Nordström (2004) SBP-4-2 Neumann 1D second derivative along axis 1."""
+    dtype = u.dtype
+    inv_h2 = jnp.asarray(1.0 / (h * h), dtype=dtype)
+    inv_12 = jnp.asarray(1.0 / 12.0, dtype=dtype)
+    c16 = jnp.asarray(16.0, dtype=dtype)
+    c30 = jnp.asarray(30.0, dtype=dtype)
+    b_left_t = jnp.asarray(_SBP4_LEFT_COLS, dtype=dtype)
+    b_right_t = b_left_t[::-1, ::-1]
+
+    left = jnp.matmul(u[:, :6], b_left_t, precision=jax.lax.Precision.HIGHEST)
+    interior = (
+        -u[:, 2:-6] + c16 * u[:, 3:-5] - c30 * u[:, 4:-4] + c16 * u[:, 5:-3] - u[:, 6:-2]
+    ) * inv_12
+    right = jnp.matmul(u[:, -6:], b_right_t, precision=jax.lax.Precision.HIGHEST)
+    return jnp.concatenate((left, interior, right), axis=1) * inv_h2
 
 
 def laplacian_sbp4(u: Array, dx: float, dz: float) -> Array:
     """Compute the 4th-order Mattsson–Nordström (2004) SBP-4-2 Neumann 2D Laplacian.
 
-    Uses fused ``4 x 6`` boundary matrix multiplies and a 3-way concatenation per
-    dimension to avoid multi-way concat overhead on XLA CPU while preserving exact
+    Uses fused ``4 x 6`` boundary matrix multiplies with ``jax.lax.Precision.HIGHEST``
+    and direct axis-1 slicing (zero full-grid transposes) while preserving exact
     ``H``-self-adjointness (``H L = (H L)^T <= 0`` for ``H`` from
     :func:`sbp4_norm_weights`), constant nullspace, spectral radius ``<= 16/3`` per
     axis, and 4th-order global convergence even when ``u'''(x_b) != 0``.
@@ -138,7 +159,7 @@ def laplacian_sbp4(u: Array, dx: float, dz: float) -> Array:
         raise ValueError(f"laplacian_sbp4 requires shape >= (8, 8); got {u.shape}.")
     _validate_positive_spacing("dx", dx)
     _validate_positive_spacing("dz", dz)
-    return _d2_sbp4_axis0(u, dx) + _d2_sbp4_axis0(u.T, dz).T
+    return _d2_sbp4_axis0(u, dx) + _d2_sbp4_axis1(u, dz)
 
 
 def _d2_symmetric_axis0(u: Array, h: float) -> Array:
@@ -150,18 +171,35 @@ def _d2_symmetric_axis0(u: Array, h: float) -> Array:
     b_left = jnp.asarray(_SYM4_LEFT_ROWS, dtype=dtype)
     b_right = b_left[::-1, ::-1]
 
-    top = b_left @ u[:4, :]
+    top = jnp.matmul(b_left, u[:4, :], precision=jax.lax.Precision.HIGHEST)
     interior = -u[:-4] + c16 * u[1:-3] - c30 * u[2:-2] + c16 * u[3:-1] - u[4:]
-    bottom = b_right @ u[-4:, :]
+    bottom = jnp.matmul(b_right, u[-4:, :], precision=jax.lax.Precision.HIGHEST)
     return jnp.concatenate((top, interior, bottom), axis=0) * inv_12h2
+
+
+def _d2_symmetric_axis1(u: Array, h: float) -> Array:
+    """Apply 4th-order central 1D second derivative with symmetric 2-cell ghosts along axis 1."""
+    dtype = u.dtype
+    inv_12h2 = jnp.asarray(1.0 / (12.0 * h * h), dtype=dtype)
+    c16 = jnp.asarray(16.0, dtype=dtype)
+    c30 = jnp.asarray(30.0, dtype=dtype)
+    b_left_t = jnp.asarray(_SYM4_LEFT_COLS, dtype=dtype)
+    b_right_t = b_left_t[::-1, ::-1]
+
+    left = jnp.matmul(u[:, :4], b_left_t, precision=jax.lax.Precision.HIGHEST)
+    interior = -u[:, :-4] + c16 * u[:, 1:-3] - c30 * u[:, 2:-2] + c16 * u[:, 3:-1] - u[:, 4:]
+    right = jnp.matmul(u[:, -4:], b_right_t, precision=jax.lax.Precision.HIGHEST)
+    return jnp.concatenate((left, interior, right), axis=1) * inv_12h2
 
 
 def laplacian_4th(u: Array, dx: float, dz: float) -> Array:
     """Compute the 4th-order central 2D Laplacian with symmetric 2-cell rim ghosts.
 
     Uses half-cell homogeneous Neumann reflection (``u[-1] = u[0]``,
-    ``u[-2] = u[1]``) via fused ``2 x 4`` boundary matrix multiplies, keeping the
-    discrete operator Euclidean self-adjoint (``L = L^T <= 0``) and constant-nullspace.
+    ``u[-2] = u[1]``) via fused ``2 x 4`` boundary matrix multiplies with
+    ``jax.lax.Precision.HIGHEST`` and direct axis-1 slicing (zero full-grid
+    transposes), keeping the discrete operator Euclidean self-adjoint
+    (``L = L^T <= 0``) and constant-nullspace.
 
     Args:
         u: 2D array of shape ``(nx, nz)`` with ``nx >= 5`` and ``nz >= 5``.
@@ -183,7 +221,7 @@ def laplacian_4th(u: Array, dx: float, dz: float) -> Array:
         raise ValueError(f"laplacian_4th requires shape >= (5, 5); got {u.shape}.")
     _validate_positive_spacing("dx", dx)
     _validate_positive_spacing("dz", dz)
-    return _d2_symmetric_axis0(u, dx) + _d2_symmetric_axis0(u.T, dz).T
+    return _d2_symmetric_axis0(u, dx) + _d2_symmetric_axis1(u, dz)
 
 
 __all__ = [

@@ -703,3 +703,33 @@ class TestMetricSimplexAndWeightedMean:
                     )
                 )
             )
+
+        # Zero-weight cells zero masked NaNs cleanly and carry exact 0.0 gradient
+        # under strict dtype promotion and jax.debug_nans(True) (both jit and eager).
+        with jax.enable_x64(True):
+            x_masked = jnp.array([1.0, jnp.nan, 3.0], dtype=jnp.float64)
+            r_masked = jnp.array([0.0, jnp.nan, 0.0], dtype=jnp.float64)
+            w_masked = jnp.array([1.0, 0.0, 1.0], dtype=jnp.float64)
+
+            def _masked_loss(z: jax.Array) -> jax.Array:
+                return jnp.sum(projection_weighted_mean(z, r_masked, weights=w_masked) ** 2)
+
+            with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+                out_masked = projection_weighted_mean(x_masked, r_masked, weights=w_masked)
+                assert bool(jnp.all(jnp.isfinite(out_masked)))
+                assert float(out_masked[1]) == 0.0
+                assert_forward_error(
+                    out_masked,
+                    jnp.array([-1.0, 0.0, 1.0], dtype=jnp.float64),
+                    condition=4.0,
+                    what="weighted mean masked NaN at zero weight",
+                )
+                for grad_fn in (
+                    jax.grad(_masked_loss),
+                    jax.jit(jax.grad(_masked_loss)),
+                    jax.jacrev(_masked_loss),
+                    jax.jacfwd(_masked_loss),
+                ):
+                    grad_masked = grad_fn(x_masked)
+                    assert bool(jnp.all(jnp.isfinite(grad_masked)))
+                    assert float(grad_masked[1]) == 0.0

@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
 def _as_floating_array(x: ArrayLike) -> Array:
     """Convert real ``x`` to a floating JAX array safely under strict dtype promotion."""
-    arr = jnp.asarray(x)
+    arr = x if isinstance(x, jax.Array) else jnp.asarray(x)
     if jnp.issubdtype(arr.dtype, jnp.complexfloating):
         raise TypeError(f"Euclidean projections require real-valued inputs, got {arr.dtype}.")
     if not jnp.issubdtype(arr.dtype, jnp.floating):
@@ -638,7 +638,7 @@ def projection_weighted_mean(
     catastrophic background cancellation (e.g., ``1e5`` offset fields in ``float32``).
 
     Zero-weight entries (:math:`w_i = 0`) are excluded from the weighted mean with
-    ``stop_gradient`` double-where NaN protection and left unchanged in the output.
+    ``stop_gradient`` double-where NaN protection and zeroed in the output.
 
     Args:
         x: Input array of rank ``>= 1``.
@@ -661,7 +661,11 @@ def projection_weighted_mean(
     x_flat, batch_shape, red_shape, inv_perm = _flatten_reduction_axes(arr, red_axes)
     k_len = x_flat.shape[-1]
 
-    ref_raw = jnp.asarray(reference, dtype=dtype)
+    ref_raw = (
+        reference
+        if isinstance(reference, jax.Array) and reference.dtype == dtype
+        else jnp.asarray(reference, dtype=dtype)
+    )
     if ref_raw.ndim == 0:
         ref_flat = jnp.broadcast_to(ref_raw, (*batch_shape, k_len))
     elif ref_raw.ndim <= len(batch_shape) and all(
@@ -701,7 +705,7 @@ def projection_weighted_mean(
     delta1 = jnp.sum((safe_ref - safe_x) * w_norm, axis=-1, keepdims=True) / safe_w_sum
     x_mid_active = safe_x + delta1
     delta2 = jnp.sum((safe_ref - x_mid_active) * w_norm, axis=-1, keepdims=True) / safe_w_sum
-    proj_flat = jnp.where(has_w, x_mid_active + delta2, x_flat)
+    proj_flat = jnp.where(has_w, x_mid_active + delta2, zero)
     out_flat = nan_when_false(valid, proj_flat)
     return jnp.transpose(out_flat.reshape((*batch_shape, *red_shape)), inv_perm)
 
