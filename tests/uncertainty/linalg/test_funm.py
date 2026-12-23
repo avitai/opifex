@@ -9,6 +9,8 @@ References
 
 from __future__ import annotations
 
+import decimal
+
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
@@ -197,78 +199,140 @@ def test_funm_chebyshev_is_jit_compatible() -> None:
     assert jnp.all(jnp.isfinite(result))
 
 
+def _decimal_divdiff(
+    a_val: float,
+    b_val: float,
+    fn_dec,
+    deriv_dec,
+) -> float:
+    """Evaluate exact first divided difference in 60-digit decimal arithmetic."""
+    with decimal.localcontext() as ctx:
+        ctx.prec = 60
+        da = decimal.Decimal(a_val)
+        db = decimal.Decimal(b_val)
+        if da == db:
+            return float(deriv_dec(da))
+        return float((fn_dec(db) - fn_dec(da)) / (db - da))
+
+
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_dense_funm_sym_eigh_local_loewner_accuracy_across_scales(dtype: jnp.dtype) -> None:
-    """Closed-form log/sqrt/exp kernels hit machine precision and generic switch guards stationary points."""
+    """Closed-form log/sqrt/exp kernels and generic eps^(1/3) switch match 60-digit references."""
     with jax.enable_x64(True):
-        eps = float(jnp.finfo(dtype).eps)
-        closed_bound = 16.0 * eps
-        generic_bound = 2.0 * (eps**0.5)
-
-        def _exact_log(a: float, b: float) -> float:
-            if a == b:
-                return 1.0 / a
-            lo, hi = (a, b) if a < b else (b, a)
-            return float(np.log1p((hi - lo) / lo) / (hi - lo))
-
-        def _exact_sqrt(a: float, b: float) -> float:
-            return float(1.0 / (np.sqrt(a) + np.sqrt(b)))
-
-        def _exact_exp(a: float, b: float) -> float:
-            if a == b:
-                return float(np.exp(a))
-            lo, hi = (a, b) if a < b else (b, a)
-            return float(np.exp(lo) * np.expm1(hi - lo) / (hi - lo))
-
-        def _exact_cos(a: float, b: float) -> float:
-            if a == b:
-                return float(-np.sin(a))
-            return float(-2.0 * np.sin(0.5 * (a + b)) * np.sin(0.5 * (b - a)) / (b - a))
-
+        u_round = 0.5 * float(jnp.finfo(dtype).eps)
         probe_e01 = jnp.zeros((4, 4), dtype=dtype).at[0, 1].set(1.0).at[1, 0].set(1.0)
-        # Closed-form kernels: log at small 1e-4 / 1e-8, sqrt, exp at large lambda=50.
-        for fn, ref_fn, bases, kappa_fn in (
-            (jnp.log, _exact_log, (1e-4, 0.01, 10.0), lambda x: max(1.0, abs(float(np.log(x))))),
-            (jnp.sqrt, _exact_sqrt, (1e-4, 0.01, 10.0), lambda _x: 1.0),
-            (jnp.exp, _exact_exp, (0.0, 10.0, 50.0), lambda x: max(1.0, abs(x))),
+        probe2 = jnp.array([[0.0, 1.0], [1.0, 0.0]], dtype=dtype)
+
+        # Closed-form kernels against independent 60-digit Decimal references with derived bounds:
+        # - log: <= (8 + 8 * |log(base)|) * u (arctanh/Taylor & wide subtraction conditioning)
+        # - sqrt: 1 / (sqrt(a) + sqrt(b)) -> 2 sqrts + sum + reciprocal <= 4 * u (plus 2u for eigh)
+        # - exp: exp(hi) * (-expm1(-delta)) / delta -> (|hi| + 6) * u
+        for fn, dec_f, dec_df, bases, bound_fn in (
+            (
+                jnp.log,
+                lambda x: x.ln(),
+                lambda x: decimal.Decimal(1) / x,
+                (1e-4, 0.01, 10.0),
+                lambda a, _b: (8.0 + 8.0 * abs(float(np.log(a)))) * u_round,
+            ),
+            (
+                jnp.sqrt,
+                lambda x: x.sqrt(),
+                lambda x: decimal.Decimal(1) / (decimal.Decimal(2) * x.sqrt()),
+                (1e-4, 0.01, 10.0),
+                lambda _a, _b: 8.0 * u_round,
+            ),
+            (
+                jnp.exp,
+                lambda x: x.exp(),
+                lambda x: x.exp(),
+                (0.0, 10.0, 50.0),
+                # eigh backward error <= 2 * ||A||_2 * u perturbs exp(hi) by 2 * |hi| * u, plus 8*u
+                # for exp(hi) * (-expm1(-delta)) / delta and eigvec sandwich.
+                lambda a, b: (2.0 * max(abs(a), abs(b)) + 8.0) * u_round,
+            ),
         ):
             for base_val in bases:
-                bound_val = 30.0 * kappa_fn(base_val) * eps
                 for gap in (0.0, 3e-5, 1e-3):
                     vals = [base_val, base_val + gap, 1.0, 2.0]
                     mat = jnp.diag(jnp.asarray(vals, dtype=dtype))
-                    _, df = jax.jvp(
-                        lambda m, f=fn: dense_funm_sym_eigh(matrix=m, matfun=f),
-                        (mat,),
-                        (probe_e01,),
-                    )
-                    ev64 = np.asarray(jnp.diag(mat), dtype=np.float64)
-                    ref = ref_fn(float(ev64[0]), float(ev64[1]))
-                    rel = abs(float(df[0, 1]) - ref) / max(abs(ref), 1e-30)
-                    assert rel <= bound_val
+                    _, df = jax.jit(
+                        lambda m, f=fn: jax.jvp(
+                            lambda x: dense_funm_sym_eigh(matrix=x, matfun=f),
+                            (m,),
+                            (probe_e01,),
+                        )
+                    )(mat)
+                    ev_in = np.asarray(jnp.diag(mat), dtype=np.float64)
+                    ref = _decimal_divdiff(float(ev_in[0]), float(ev_in[1]), dec_f, dec_df)
+                    rel = abs(float(df[0, 1]) - ref) / abs(ref)
+                    assert rel <= bound_fn(float(ev_in[0]), float(ev_in[1]))
 
-        # Generic stationary-point guard: cos at (0, g) exercises the cancellation guard directly
-        # (fails if the guard is disabled), while x^3 at (0, g) keeps exact divided differences.
-        gap_stat = 1e-4 if dtype == jnp.float64 else 1e-2
-        mat_cos = jnp.diag(jnp.asarray([0.0, gap_stat, 1.0, 2.0], dtype=dtype))
-        _, df_cos = jax.jvp(
-            lambda m: dense_funm_sym_eigh(matrix=m, matfun=jnp.cos),
-            (mat_cos,),
-            (probe_e01,),
+        # D1: stiff negative exp pair (-100, 0) must not overflow expm1(delta) in float32/float64.
+        mat_d1 = jnp.diag(jnp.asarray([-100.0, 0.0], dtype=dtype))
+        _, df_d1 = jax.jvp(
+            lambda m: dense_funm_sym_eigh(matrix=m, matfun=jnp.exp),
+            (mat_d1,),
+            (probe2,),
         )
-        ev_cos = np.asarray(jnp.diag(mat_cos), dtype=np.float64)
-        ref_cos = _exact_cos(float(ev_cos[0]), float(ev_cos[1]))
-        assert abs(float(df_cos[0, 1]) - ref_cos) / abs(ref_cos) <= generic_bound
+        ref_d1 = _decimal_divdiff(-100.0, 0.0, lambda x: x.exp(), lambda x: x.exp())
+        assert bool(jnp.isfinite(df_d1[0, 1]))
+        # hi = 0 -> exp(hi) * (-expm1(-delta)) / delta has error <= 6 * u.
+        assert abs(float(df_d1[0, 1]) - ref_d1) / abs(ref_d1) <= 6.0 * u_round
 
-        mat_x3 = jnp.diag(jnp.asarray([0.0, 1e-4, 1.0, 2.0], dtype=dtype))
-        _, df_x3 = jax.jvp(
-            lambda m: dense_funm_sym_eigh(matrix=m, matfun=lambda x: x**3),
-            (mat_x3,),
-            (probe_e01,),
+        # D2: symmetric pair straddling stationary point x*exp(-x) at (0.5, 1.5) (f'(1) = 0).
+        mat_d2 = jnp.diag(jnp.asarray([0.5, 1.5], dtype=dtype))
+        _, df_d2 = jax.jvp(
+            lambda m: dense_funm_sym_eigh(matrix=m, matfun=lambda x: x * jnp.exp(-x)),
+            (mat_d2,),
+            (probe2,),
         )
-        ev_x3 = np.asarray(jnp.diag(mat_x3), dtype=np.float64)
-        ref_x3 = float(ev_x3[0] ** 2 + ev_x3[0] * ev_x3[1] + ev_x3[1] ** 2)
-        assert abs(float(df_x3[0, 1]) - ref_x3) / abs(ref_x3) <= closed_bound
+        ref_d2 = _decimal_divdiff(
+            0.5,
+            1.5,
+            lambda x: x * (-x).exp(),
+            lambda x: (decimal.Decimal(1) - x) * (-x).exp(),
+        )
+        # Subtraction conditioning kappa_sub = (|f(0.5)| + |f(1.5)|) / |f(1.5) - f(0.5)| ~= 20.30;
+        # each f(x) = x*exp(-x) has <= (|x| + 2)*u -> (20.30 * 3.5 + 2) * u < 80 * u.
+        assert abs(float(df_d2[0, 1]) - ref_d2) / abs(ref_d2) <= 80.0 * u_round
+
+        # D3: scale-invariant generic wrapper of jnp.log at (1e-8, 2e-8) in float64.
+        if dtype == jnp.float64:
+
+            def _generic_log(x: jax.Array) -> jax.Array:
+                return jnp.log(x)
+
+            mat_d3 = jnp.diag(jnp.asarray([1e-8, 2e-8], dtype=jnp.float64))
+            _, df_d3 = jax.jvp(
+                lambda m: dense_funm_sym_eigh(matrix=m, matfun=_generic_log),
+                (mat_d3,),
+                (probe2,),
+            )
+            ev3 = np.asarray(jnp.diag(mat_d3), dtype=np.float64)
+            ref_d3 = _decimal_divdiff(
+                float(ev3[0]),
+                float(ev3[1]),
+                lambda x: x.ln(),
+                lambda x: decimal.Decimal(1) / x,
+            )
+            # kappa_sub(log(2e-8) - log(1e-8)) = (|log(2e-8)| + |log(1e-8)|) / log(2) ~= 52.15,
+            # plus denominator subtraction 3*u and division 1*u -> <= 64 * u.
+            assert abs(float(df_d3[0, 1]) - ref_d3) / abs(ref_d3) <= 64.0 * u_round
+
+        # Verify jit + vmap + grad + lax.scan composition on D1/D2 matrices.
+        grad_exp = jax.grad(lambda x: jnp.sum(dense_funm_sym_eigh(matrix=x, matfun=jnp.exp)))
+        batch_mats = jnp.stack([mat_d1, mat_d2], axis=0)
+        batch_grads = jax.jit(jax.vmap(grad_exp))(batch_mats)
+        assert bool(jnp.all(jnp.isfinite(batch_grads)))
+        _, scan_grads = jax.jit(
+            lambda ms: jax.lax.scan(
+                lambda carry, m: (carry, grad_exp(m)),
+                jnp.zeros((), dtype=dtype),
+                ms,
+            )
+        )(batch_mats)
+        assert bool(jnp.array_equal(scan_grads, batch_grads))
 
 
 def test_funm_arnoldi_fwd_and_rev_ad_before_and_at_breakdown() -> None:

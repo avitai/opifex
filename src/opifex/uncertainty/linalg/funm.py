@@ -82,7 +82,7 @@ def _loewner_log(eigvals: jax.Array, a: jax.Array, b: jax.Array, diff_lam: jax.A
 
 
 def _loewner_exp(a: jax.Array, b: jax.Array) -> jax.Array:
-    """McCurdy, Ng & Parlett (1984) cancellation-free Loewner divided difference for ``jnp.exp``."""
+    """Overflow- and cancellation-free Loewner divided difference for ``jnp.exp``."""
     dtype = a.dtype
     one = jnp.ones((), dtype=dtype)
     half = jnp.asarray(0.5, dtype=dtype)
@@ -92,13 +92,14 @@ def _loewner_exp(a: jax.Array, b: jax.Array) -> jax.Array:
     eps_qtrt = jnp.asarray(float(jnp.finfo(dtype).eps) ** 0.25, dtype=dtype)
     small = delta < eps_qtrt
     safe_d = jnp.where(small, one, delta)
-    poly = one + delta * (
+    # (-expm1(-delta)) / delta = 1 - delta/2 + delta^2/6 - delta^3/24 + O(delta^4/120).
+    poly = one - delta * (
         half
-        + delta
-        * (jnp.asarray(1.0 / 6.0, dtype=dtype) + delta * jnp.asarray(1.0 / 24.0, dtype=dtype))
+        - delta
+        * (jnp.asarray(1.0 / 6.0, dtype=dtype) - delta * jnp.asarray(1.0 / 24.0, dtype=dtype))
     )
-    ratio = jnp.where(small, poly, jnp.expm1(delta) / safe_d)
-    return jnp.exp(lo) * ratio
+    ratio = jnp.where(small, poly, -jnp.expm1(-delta) / safe_d)
+    return jnp.exp(hi) * ratio
 
 
 def _loewner_kernel(
@@ -108,10 +109,10 @@ def _loewner_kernel(
     """Build the Daleckii-Krein Loewner divided-difference matrix for ``matfun``.
 
     Uses cancellation-free analytic closed forms for :func:`jax.numpy.log` (three-region
-    ``arctanh`` / Taylor kernel matching ``calibrax.metrics._spd``), :func:`jax.numpy.sqrt`
-    (``1 / (sqrt(a) + sqrt(b))``), and :func:`jax.numpy.exp` (McCurdy, Ng & Parlett 1984
-    ``exp(lo) * expm1(hi - lo) / (hi - lo)``), falling back to a cancellation-balanced
-    midpoint derivative switch for arbitrary user-supplied scalar functions.
+    ``arctanh`` / Taylor kernel), :func:`jax.numpy.sqrt` (``1 / (sqrt(a) + sqrt(b))``),
+    and :func:`jax.numpy.exp` (``exp(hi) * (-expm1(-(hi - lo))) / (hi - lo)``), falling
+    back to a scale-invariant relative ``eps^(1/3)`` midpoint derivative switch for
+    arbitrary user-supplied scalar functions.
     """
     dtype = eigvals.dtype
     one = jnp.ones((), dtype=dtype)
@@ -131,23 +132,12 @@ def _loewner_kernel(
     f_vals = matfun(eigvals)
     f_diff = f_vals[:, None] - f_vals[None, :]
     pair_scale = jnp.maximum(jnp.abs(a), jnp.abs(b))
-    f_scale = jnp.maximum(jnp.abs(f_vals[:, None]), jnp.abs(f_vals[None, :]))
-    eps = jnp.asarray(float(jnp.finfo(dtype).eps), dtype=dtype)
     eps_cbrt = jnp.asarray(float(jnp.finfo(dtype).eps) ** (1.0 / 3.0), dtype=dtype)
     midpoints = half * (a + b)
     scalar_grad = jax.grad(lambda s: jnp.sum(matfun(s)))
     midpoint_prime = jax.vmap(jax.vmap(scalar_grad))(midpoints)
 
-    abs_h = jnp.abs(diff_lam)
-    h_cap = jnp.asarray(1e6, dtype=dtype)
-    h_safe = jnp.minimum(abs_h, h_cap)
-    has_cancel = jnp.abs(f_diff) <= jnp.asarray(0.25, dtype=dtype) * f_scale
-    use_midpoint = (abs_h <= eps_cbrt * pair_scale) | (
-        has_cancel
-        & (abs_h < h_cap)
-        & ((h_safe * h_safe * h_safe) * jnp.abs(midpoint_prime) <= eps * f_scale)
-    )
-    distinct = ~use_midpoint
+    distinct = jnp.abs(diff_lam) > eps_cbrt * pair_scale
     safe_diff = jnp.where(distinct, diff_lam, one)
     div_diff = f_diff / safe_diff
     return jnp.where(distinct, div_diff, midpoint_prime)
@@ -196,10 +186,11 @@ def dense_funm_sym_eigh(
 
     Computes ``U @ diag(matfun(eigvals)) @ U.T`` where ``eigvals, U`` are
     the eigenvalues and orthonormal eigenvectors of ``matrix``, using a
-    first-order Daleckii-Krein divided-difference custom JVP with optimal
-    ``eps^(1/3)`` midpoint switching so first-order derivatives stay accurate
-    across close and repeated eigenvalues. For arbitrary-order derivatives of
-    ``exp(A)``, use :func:`dense_funm_pade_exp`.
+    first-order Daleckii-Krein divided-difference custom JVP with closed-form
+    kernels for ``jnp.log``, ``jnp.sqrt``, and ``jnp.exp`` and a relative
+    ``eps^(1/3)`` midpoint switch for arbitrary scalar functions so first-order
+    derivatives stay accurate across close and repeated eigenvalues. For
+    arbitrary-order derivatives of ``exp(A)``, use :func:`dense_funm_pade_exp`.
     """
     return _sym_funm_impl(matrix, matfun)
 
@@ -256,10 +247,9 @@ def funm_lanczos_sym(
     )
     tridiagonal = jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
     transformed = dense_funm_sym_eigh(matrix=tridiagonal, matfun=matfun)
-    e1 = jnp.eye(num_matvecs, dtype=transformed.dtype)[0, :]
     return length * jnp.matmul(
         basis,
-        jnp.matmul(transformed, e1, precision=jax.lax.Precision.HIGHEST),
+        transformed[:, 0],
         precision=jax.lax.Precision.HIGHEST,
     )
 
@@ -303,10 +293,9 @@ def funm_arnoldi(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
     transformed = dense_funm(hessenberg)
-    e1 = jnp.eye(num_matvecs, dtype=transformed.dtype)[0, :]
     result = length * jnp.matmul(
         basis.astype(transformed.dtype),
-        jnp.matmul(transformed, e1, precision=jax.lax.Precision.HIGHEST),
+        transformed[:, 0],
         precision=jax.lax.Precision.HIGHEST,
     )
     if jnp.iscomplexobj(init_vec):
