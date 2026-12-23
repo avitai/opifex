@@ -1008,3 +1008,30 @@ def test_three_group_y0_params_teval_central_finite_difference_parity(factory: t
         r_tb = math.log2(errs_tb[0] / errs_tb[1])
         bar_tb = (f_tb / errs_tb[0] + f_tb / errs_tb[1]) / math.log(2.0)
         assert 1.9 <= r_tb <= 2.15, f"r_tb={r_tb:.4f}+-{bar_tb:.4f}"
+
+
+def test_kvaerno3_reports_max_iters_with_insufficient_newton_iterations() -> None:
+    """Kvaerno3 reports ``Status.MAX_ITERS`` when chord-Newton fails to converge."""
+    with jax.enable_x64(True):
+        y0 = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
+        rates = jnp.array([0.04, 3e7, 1e4], dtype=jnp.float64)
+        sol_under = solve_stiff_ode(
+            _robertson_rhs,
+            y0,
+            t0=0.0,
+            t1=1.0,
+            args=rates,
+            method=Kvaerno3(num_steps=64, grid="geometric", newton_iterations=1),
+        )
+        assert int(sol_under.status) == int(Status.MAX_ITERS)
+        assert bool(jnp.all(jnp.isfinite(sol_under.fields["y"])))
+
+        sol_ok = solve_stiff_ode(
+            _robertson_rhs,
+            y0,
+            t0=0.0,
+            t1=1.0,
+            args=rates,
+            method=Kvaerno3(num_steps=64, grid="geometric", newton_iterations=8),
+        )
+        assert int(sol_ok.status) == int(Status.SUCCESS)

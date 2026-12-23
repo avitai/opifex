@@ -49,11 +49,10 @@ References:
       fast-slow wave problems." *Mon. Wea. Rev.* 141(10), 3426-3434.
 """
 
-from __future__ import annotations
-
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final, Literal, TYPE_CHECKING
+from typing import Any, Final, Literal
 
 import jax
 import jax.numpy as jnp
@@ -68,18 +67,14 @@ from opifex.core.solver.implicit import (
 )
 from opifex.core.solver.integrate import FINAL_STATE, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
+from opifex.core.solver.solution import Solution
 from opifex.solvers.stiff_ode import (
+    check_chord_newton_step,
     execute_stiff_scan,
     GridKind,
     StiffScanSchedule,
     validate_stiff_schedule,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from opifex.core.solver.solution import Solution
 
 
 LinearSolverKind = Literal["dense", "gmres"]
@@ -297,6 +292,16 @@ def _from_real_split(vec_real: jax.Array, is_complex: bool) -> jax.Array:
     return vec_real
 
 
+@dataclass(frozen=True, slots=True)
+class _ImexGmresOptions:
+    """Bundled GMRES configuration forwarded to stage solves when ``linear_solver == 'gmres'``."""
+
+    restart: int = 32
+    max_cycles: int | None = None
+    rtol: float | None = None
+    preconditioner: Callable[[jax.Array, jax.Array], jax.Array] | None = None
+
+
 def _make_stage_linear_solver(
     lin_im_real: Callable[[jax.Array], jax.Array],
     dt_real: jax.Array,
@@ -305,13 +310,23 @@ def _make_stage_linear_solver(
     real_dim: int,
     real_dtype: jnp.dtype,
     linear_solver: LinearSolverKind,
+    gmres_options: _ImexGmresOptions,
 ) -> Callable[[float, jax.Array], jax.Array]:
     """Build a per-stage solver for ``(I - dt * a_ii * J) delta = residual`` in real view."""
     if linear_solver == "gmres":
 
         def _solve_gmres(diag_a: float, rhs_real: jax.Array) -> jax.Array:
             dt_diag = dt_real * jnp.asarray(diag_a, dtype=real_dtype)
-            return gmres_tangent_solve(lambda v: v - dt_diag * lin_im_real(v), rhs_real)
+            precond_fn = gmres_options.preconditioner
+            right_precond = None if precond_fn is None else (lambda v: precond_fn(dt_diag, v))
+            return gmres_tangent_solve(
+                lambda v: v - dt_diag * lin_im_real(v),
+                rhs_real,
+                restart=gmres_options.restart,
+                max_cycles=gmres_options.max_cycles,
+                rtol=gmres_options.rtol,
+                right_preconditioner=right_precond,
+            )
 
         return _solve_gmres
 
@@ -337,6 +352,54 @@ def _make_stage_linear_solver(
     return _solve_dense
 
 
+def _solve_imex_stage(  # noqa: PLR0913
+    implicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
+    stage_solve: Callable[[float, jax.Array], jax.Array],
+    t_stage: jax.Array,
+    y_k: jax.Array,
+    z_base: jax.Array,
+    f_init: jax.Array,
+    *,
+    diag_a: float,
+    dt_diag: jax.Array,
+    newton_iterations: int,
+    eff_rtol: jax.Array,
+    eff_atol: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Run chord-Newton iterations for one IMEX stage and verify ``y``-space convergence."""
+    is_complex = bool(jnp.iscomplexobj(y_k))
+    real_dtype = jnp.finfo(y_k.dtype).dtype
+    f_stage = f_init
+    stage_lin_ok = jnp.asarray(True)
+    d_prev = jnp.asarray(jnp.inf, dtype=real_dtype)
+    for _ in range(newton_iterations):
+        y_curr = y_k + (z_base + dt_diag * f_stage)
+        residual = implicit_vec(t_stage, y_curr) - f_stage
+        delta_real = stage_solve(diag_a, _to_real_split(residual))
+        lin_ok = jnp.all(jnp.isfinite(delta_real))
+        stage_lin_ok = stage_lin_ok & lin_ok
+        safe_delta = jnp.where(lin_ok, delta_real, jnp.zeros_like(delta_real))
+        delta_f = _from_real_split(safe_delta, is_complex)
+        scale = eff_atol + eff_rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_curr))
+        d_prev = jnp.sqrt(jnp.mean(jnp.abs((dt_diag * delta_f) / scale) ** 2)).astype(real_dtype)
+        f_stage = f_stage + delta_f
+
+    stage_y = y_k + (z_base + dt_diag * f_stage)
+    final_res = implicit_vec(t_stage, stage_y) - f_stage
+    delta_post_real = stage_solve(diag_a, _to_real_split(final_res))
+    lin_ok_post = jnp.all(jnp.isfinite(delta_post_real))
+    safe_post = jnp.where(lin_ok_post, delta_post_real, jnp.zeros_like(delta_post_real))
+    df_post = _from_real_split(safe_post, is_complex)
+    stage_ok = (
+        stage_lin_ok
+        & lin_ok_post
+        & check_chord_newton_step(
+            y_k, stage_y, dt_diag, d_prev, df_post, rtol=eff_rtol, atol=eff_atol
+        )
+    )
+    return f_stage, stage_y, stage_ok
+
+
 def _imex_single_step(  # noqa: PLR0913
     explicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
     implicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
@@ -346,14 +409,22 @@ def _imex_single_step(  # noqa: PLR0913
     *,
     tableau: ImexArkTableau,
     newton_iterations: int,
-    newton_rtol: float,
-    newton_atol: float,
+    newton_rtol: float | None,
+    newton_atol: float | None,
     linear_solver: LinearSolverKind,
+    gmres_options: _ImexGmresOptions,
 ) -> tuple[jax.Array, jax.Array]:
     """Advance one IMEX-ARK step and return ``(y_next, all_stages_converged)``."""
     dtype = y_k.dtype
     is_complex = bool(jnp.iscomplexobj(y_k))
     real_dtype = jnp.finfo(dtype).dtype
+    u_round = float(jnp.finfo(real_dtype).eps)
+    eff_rtol = jnp.asarray(
+        max(1e-6, 32.0 * u_round) if newton_rtol is None else newton_rtol, dtype=real_dtype
+    )
+    eff_atol = jnp.asarray(
+        max(1e-8, 32.0 * u_round) if newton_atol is None else newton_atol, dtype=real_dtype
+    )
     dt_real = (t_next - t_curr).astype(real_dtype)
     dt = dt_real.astype(dtype)
     t_dtype = t_curr.dtype
@@ -368,7 +439,6 @@ def _imex_single_step(  # noqa: PLR0913
     )
     f_im0 = _from_real_split(f_im0_real, is_complex)
     k_imp: list[jax.Array] = [f_im0 if tableau.explicit_first_stage else zero_vec]
-
     stage_solve = _make_stage_linear_solver(
         lin_im_real,
         dt_real,
@@ -376,13 +446,10 @@ def _imex_single_step(  # noqa: PLR0913
         real_dim=y_real.shape[0],
         real_dtype=real_dtype,
         linear_solver=linear_solver,
+        gmres_options=gmres_options,
     )
 
-    rtol_r = jnp.asarray(newton_rtol, dtype=real_dtype)
-    atol_r = jnp.asarray(newton_atol, dtype=real_dtype)
-    one_r = jnp.ones((), dtype=real_dtype)
     all_converged = jnp.asarray(True)
-
     num_stages = len(tableau.c_nodes)
     for stage_idx in range(1, num_stages):
         z_base = zero_vec
@@ -399,23 +466,22 @@ def _imex_single_step(  # noqa: PLR0913
             t_next if node == 1.0 else t_curr + jnp.asarray(node, dtype=t_dtype) * (t_next - t_curr)
         )
         diag_a = tableau.diag_implicit[stage_idx]
-        dt_diag = dt * jnp.asarray(diag_a, dtype=dtype)
-
-        f_stage = k_imp[-1] if (stage_idx > 1 or tableau.explicit_first_stage) else f_im0
-        for _ in range(newton_iterations):
-            residual = implicit_vec(t_stage, y_k + (z_base + dt_diag * f_stage)) - f_stage
-            delta_real = stage_solve(diag_a, _to_real_split(residual))
-            f_stage = f_stage + _from_real_split(delta_real, is_complex)
-
-        # Verify stage convergence after the final Newton iterate.
-        final_res = implicit_vec(t_stage, y_k + (z_base + dt_diag * f_stage)) - f_stage
-        res_norm = jnp.linalg.norm(final_res).astype(real_dtype)
-        f_norm = jnp.linalg.norm(f_stage).astype(real_dtype)
-        stage_ok = res_norm <= atol_r + rtol_r * (one_r + f_norm)
+        f_init = k_imp[-1] if (stage_idx > 1 or tableau.explicit_first_stage) else f_im0
+        f_stage, stage_y, stage_ok = _solve_imex_stage(
+            implicit_vec,
+            stage_solve,
+            t_stage,
+            y_k,
+            z_base,
+            f_init,
+            diag_a=diag_a,
+            dt_diag=dt * jnp.asarray(diag_a, dtype=dtype),
+            newton_iterations=newton_iterations,
+            eff_rtol=eff_rtol,
+            eff_atol=eff_atol,
+        )
         all_converged = all_converged & stage_ok
-
         k_imp.append(f_stage)
-        stage_y = y_k + (z_base + dt_diag * f_stage)
         needs_exp = tableau.b_explicit[stage_idx] != 0.0 or any(
             tableau.a_explicit[later][stage_idx] != 0.0
             for later in range(stage_idx + 1, num_stages)
@@ -438,9 +504,15 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
 
     num_steps: int = struct.field(pytree_node=False, default=128)
     newton_iterations: int = struct.field(pytree_node=False, default=4)
-    newton_rtol: float = struct.field(pytree_node=False, default=1e-6)
-    newton_atol: float = struct.field(pytree_node=False, default=1e-8)
+    newton_rtol: float | None = struct.field(pytree_node=False, default=None)
+    newton_atol: float | None = struct.field(pytree_node=False, default=None)
     linear_solver: LinearSolverKind = struct.field(pytree_node=False, default="dense")
+    gmres_restart: int = struct.field(pytree_node=False, default=32)
+    gmres_max_cycles: int | None = struct.field(pytree_node=False, default=None)
+    gmres_rtol: float | None = struct.field(pytree_node=False, default=None)
+    gmres_preconditioner: Callable[[jax.Array, Any], Any] | None = struct.field(
+        pytree_node=False, default=None
+    )
     grid: GridKind = struct.field(pytree_node=False, default="uniform")
     geometric_ratio: float = struct.field(pytree_node=False, default=1e6)
     save: Snapshots = struct.field(pytree_node=False, default=FINAL_STATE)
@@ -454,6 +526,10 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
         """Validate hyperparameters and integrate ``problem`` with ``tableau``."""
         if self.newton_iterations < 1:
             raise ValueError(f"newton_iterations must be at least 1, got {self.newton_iterations}")
+        if self.newton_rtol is not None and self.newton_rtol <= 0.0:
+            raise ValueError(f"newton_rtol must be positive, got {self.newton_rtol}")
+        if self.newton_atol is not None and self.newton_atol < 0.0:
+            raise ValueError(f"newton_atol must be non-negative, got {self.newton_atol}")
         if self.linear_solver not in ("dense", "gmres"):
             raise ValueError(
                 f"linear_solver must be 'dense' or 'gmres', got {self.linear_solver!r}"
@@ -461,6 +537,7 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
         validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
 
         dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
+        is_complex = bool(jnp.issubdtype(dtype, jnp.complexfloating))
         _, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
 
         def explicit_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
@@ -470,6 +547,24 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
         def implicit_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
             dy_flat, _ = ravel_pytree(problem.implicit_field(tau, unravel(u_vec), problem.args))
             return dy_flat.astype(dtype)
+
+        user_precond = self.gmres_preconditioner
+        precond_real: Callable[[jax.Array, jax.Array], jax.Array] | None = None
+        if user_precond is not None:
+
+            def _precond_real(dt_diag: jax.Array, v_real: jax.Array) -> jax.Array:
+                v_tree = unravel(_from_real_split(v_real, is_complex))
+                out_flat, _ = ravel_pytree(user_precond(dt_diag, v_tree))
+                return _to_real_split(out_flat.astype(dtype))
+
+            precond_real = _precond_real
+
+        gmres_opts = _ImexGmresOptions(
+            restart=self.gmres_restart,
+            max_cycles=self.gmres_max_cycles,
+            rtol=self.gmres_rtol,
+            preconditioner=precond_real,
+        )
 
         def step_vec_fn(
             t_curr: jax.Array, t_next: jax.Array, y_k: jax.Array
@@ -485,6 +580,7 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
                 newton_rtol=self.newton_rtol,
                 newton_atol=self.newton_atol,
                 linear_solver=self.linear_solver,
+                gmres_options=gmres_opts,
             )
 
         return execute_stiff_scan(
