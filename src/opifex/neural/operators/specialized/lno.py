@@ -191,7 +191,7 @@ class LaplaceLayer(nnx.Module):
         _B, _C_in, N = x.shape
         poles, residues = self._build_complex_weights()
         complex_dtype = (
-            jnp.complex64 if self.compute_dtype == jnp.dtype(jnp.float32) else jnp.complex128
+            jnp.complex128 if self.compute_dtype == jnp.dtype(jnp.float64) else jnp.complex64
         )
 
         # --- Step 1: FFT to get input spectral coefficients ---

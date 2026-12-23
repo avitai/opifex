@@ -55,6 +55,7 @@ Design notes
 from __future__ import annotations
 
 import logging
+import math
 
 import jax
 import jax.numpy as jnp
@@ -96,7 +97,7 @@ class _MultiHeadSelfAttention(nnx.Module):
         """Build the bias-free Q/K/V and output projections."""
         self.num_heads = num_heads
         self.head_dim = head_dim
-        self._scale = 1.0 / jnp.sqrt(jnp.asarray(head_dim, dtype=jnp.float64))
+        self._scale = 1.0 / math.sqrt(head_dim)
         inner = num_heads * head_dim
         self.query = nnx.Linear(feature_dim, inner, use_bias=False, rngs=rngs)
         self.key = nnx.Linear(feature_dim, inner, use_bias=False, rngs=rngs)

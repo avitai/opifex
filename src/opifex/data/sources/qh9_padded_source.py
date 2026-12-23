@@ -449,8 +449,9 @@ class QH9PaddedSource(DataSourceModule):
         max_ao = self.config.max_ao
         max_atoms = self.config.max_atoms
         max_edges = self.config.max_edges
-        f64 = jnp.float64
-        i64 = jnp.int64
+        # Use NumPy dtypes matching _read_padded without triggering JAX x64=False truncation.
+        f64 = np.dtype(np.float64)
+        i64 = np.dtype(np.int64)
         return {
             "native_fock": jax.ShapeDtypeStruct((max_ao, max_ao), f64),
             "decode_perm": jax.ShapeDtypeStruct((max_ao,), i64),

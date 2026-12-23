@@ -75,6 +75,7 @@ class TestCensoredScoreAndQuantilePrimitives:
         assert float(effective_sample_size(equal_active)) == pytest.approx(4.0, rel=1e-6)
         assert float(effective_sample_size(7.3 * equal_active)) == pytest.approx(4.0, rel=1e-6)
         assert float(effective_sample_size(jnp.zeros(5))) == 0.0
+        assert bool(jnp.isnan(effective_sample_size(jnp.array([1.0, jnp.nan, 2.0]))))
         dominant = jnp.array([1e6, 1.0, 1.0])
         assert 1.0 <= float(effective_sample_size(dominant)) < 1.01
 
