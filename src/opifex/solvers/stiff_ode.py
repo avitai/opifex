@@ -218,7 +218,7 @@ class EventSchedule:
     apply_before_save: bool = struct.field(pytree_node=False, default=True)
 
 
-def _validate_stiff_schedule(
+def validate_stiff_schedule(
     num_steps: int,
     grid: str,
     geometric_ratio: float,
@@ -235,7 +235,7 @@ def _validate_stiff_schedule(
         raise ValueError(msg)
 
 
-def _grid_time_at_index(
+def grid_time_at_index(
     index: jax.Array,
     t0: jax.Array,
     t1: jax.Array,
@@ -332,6 +332,80 @@ def _kvaerno3_single_step(
     return y_next
 
 
+@dataclass(frozen=True, slots=True)
+class StiffScanSchedule:
+    """Grid, snapshot, and checkpointing configuration for :func:`execute_stiff_scan`."""
+
+    num_steps: int
+    grid: GridKind
+    geometric_ratio: float
+    save: Snapshots
+    checkpoint: bool
+
+
+def execute_stiff_scan(
+    y0: Any,
+    t0_val: jax.Array | float,
+    t1_val: jax.Array | float,
+    step_vec_fn: Callable[[jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array]],
+    *,
+    dtype: jnp.dtype,
+    schedule: StiffScanSchedule,
+) -> Solution:
+    """Shared scan driver bridging flat vector steps ``(t_curr, t_next, y) -> (y_next, ok)``."""
+    time_dtype = jnp.finfo(dtype).dtype
+    y0_vec, unravel = ravel_pytree(cast_inexact_pytree(y0, dtype))
+    t0 = jnp.asarray(t0_val, dtype=time_dtype)
+    t1 = jnp.asarray(t1_val, dtype=time_dtype)
+
+    def advance(state: dict[str, jax.Array], index: jax.Array) -> dict[str, jax.Array]:
+        """Advance ``(y, t, converged)`` across global grid step ``index``."""
+        t_curr = grid_time_at_index(
+            index,
+            t0,
+            t1,
+            num_steps=schedule.num_steps,
+            grid=schedule.grid,
+            geometric_ratio=schedule.geometric_ratio,
+        )
+        t_next = grid_time_at_index(
+            index + 1,
+            t0,
+            t1,
+            num_steps=schedule.num_steps,
+            grid=schedule.grid,
+            geometric_ratio=schedule.geometric_ratio,
+        )
+        y_next, step_converged = step_vec_fn(t_curr, t_next, state["y"])
+        return {"y": y_next, "t": t_next, "converged": state["converged"] & step_converged}
+
+    saved = integrate(
+        advance,
+        {"y": y0_vec, "t": t0, "converged": jnp.asarray(True)},
+        num_steps=schedule.num_steps,
+        save=schedule.save,
+        checkpoint=schedule.checkpoint,
+    )
+    saved_y_tree = jax.vmap(unravel)(saved["y"])
+    finite_ok = jnp.all(jnp.isfinite(saved["y"])) & jnp.all(jnp.isfinite(saved["t"]))
+    all_converged = jnp.all(saved["converged"])
+    status = jnp.where(
+        ~finite_ok,
+        jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
+        jnp.where(
+            all_converged,
+            jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
+            jnp.asarray(Status.MAX_ITERS, dtype=jnp.int32),
+        ),
+    )
+    return Solution(
+        fields={"y": saved_y_tree, "t": saved["t"]},
+        metrics={"final_norm": optax.safe_norm(saved["y"][-1], 0.0)},
+        status=status,
+        stats={"num_steps": jnp.asarray(schedule.num_steps, dtype=jnp.int32)},
+    )
+
+
 def _execute_stiff_integration(
     problem: InitialValueProblem,
     step_fn: Callable[
@@ -345,12 +419,9 @@ def _execute_stiff_integration(
     save: Snapshots,
     checkpoint: bool,
 ) -> Solution:
-    """Shared driver bridging flat vector-field steps to :func:`opifex.core.solver.integrate`."""
+    """Shared driver bridging flat vector-field steps to :func:`execute_stiff_scan`."""
     dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
-    y0_typed = cast_inexact_pytree(problem.y0, dtype)
-    y0_vec, unravel = ravel_pytree(y0_typed)
-    t0 = jnp.asarray(problem.t0, dtype=dtype)
-    t1 = jnp.asarray(problem.t1, dtype=dtype)
+    _, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
 
     def rhs_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
         """Evaluate flattened ODE vector field at ``(tau, u_vec)``."""
@@ -358,46 +429,26 @@ def _execute_stiff_integration(
         dy_flat, _ = ravel_pytree(dy_tree)
         return dy_flat.astype(dtype)
 
-    def advance(state: dict[str, jax.Array], index: jax.Array) -> dict[str, jax.Array]:
-        """Advance ``(y, t)`` across global grid step ``index``."""
-        t_curr = _grid_time_at_index(
-            index,
-            t0,
-            t1,
-            num_steps=num_steps,
-            grid=grid,
-            geometric_ratio=geometric_ratio,
-        )
-        t_next = _grid_time_at_index(
-            index + 1,
-            t0,
-            t1,
-            num_steps=num_steps,
-            grid=grid,
-            geometric_ratio=geometric_ratio,
-        )
-        y_next = step_fn(rhs_vec, t_curr, t_next, state["y"])
-        return {"y": y_next, "t": t_next}
+    def step_vec_fn(
+        t_curr: jax.Array,
+        t_next: jax.Array,
+        y_k: jax.Array,
+    ) -> tuple[jax.Array, jax.Array]:
+        return step_fn(rhs_vec, t_curr, t_next, y_k), jnp.asarray(True)
 
-    saved = integrate(
-        advance,
-        {"y": y0_vec, "t": t0},
-        num_steps=num_steps,
-        save=save,
-        checkpoint=checkpoint,
-    )
-    saved_y_tree = jax.vmap(unravel)(saved["y"])
-    finite_ok = jnp.all(jnp.isfinite(saved["y"])) & jnp.all(jnp.isfinite(saved["t"]))
-    status = jnp.where(
-        finite_ok,
-        jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
-        jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
-    )
-    return Solution(
-        fields={"y": saved_y_tree, "t": saved["t"]},
-        metrics={"final_norm": optax.safe_norm(saved["y"][-1], 0.0)},
-        status=status,
-        stats={"num_steps": jnp.asarray(num_steps, dtype=jnp.int32)},
+    return execute_stiff_scan(
+        problem.y0,
+        problem.t0,
+        problem.t1,
+        step_vec_fn,
+        dtype=dtype,
+        schedule=StiffScanSchedule(
+            num_steps=num_steps,
+            grid=grid,
+            geometric_ratio=geometric_ratio,
+            save=save,
+            checkpoint=checkpoint,
+        ),
     )
 
 
@@ -416,7 +467,7 @@ class _RosenbrockMethodBase(Method[InitialValueProblem]):
         tableau: _RosenbrockTableau,
     ) -> Solution:
         """Validate static grid parameters and integrate ``problem`` with ``tableau``."""
-        _validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
+        validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
 
         def step_fn(
             rhs_vec: Callable[[jax.Array, jax.Array], jax.Array],
@@ -526,7 +577,7 @@ class Kvaerno3(Method[InitialValueProblem]):
         if self.newton_iterations < 1:
             msg = f"newton_iterations must be at least 1, got {self.newton_iterations}"
             raise ValueError(msg)
-        _validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
+        validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
         n_iters = self.newton_iterations
 
         def step_fn(
@@ -595,7 +646,7 @@ def _resolve_event_method(
 ]:
     """Validate stiff method and return ``(step_fn, num_steps, grid, ratio, checkpoint)``."""
     if isinstance(method, Rodas4):
-        _validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+        validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
         return (
             lambda rhs, t_c, t_n, y_k: _rosenbrock_single_step(rhs, t_c, t_n, y_k, _RODAS4_TABLEAU),
             method.num_steps,
@@ -604,7 +655,7 @@ def _resolve_event_method(
             method.checkpoint,
         )
     if isinstance(method, Ros34PW2):
-        _validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+        validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
         return (
             lambda rhs, t_c, t_n, y_k: _rosenbrock_single_step(
                 rhs, t_c, t_n, y_k, _ROS34PW2_TABLEAU
@@ -618,7 +669,7 @@ def _resolve_event_method(
         if method.newton_iterations < 1:
             msg = f"newton_iterations must be at least 1, got {method.newton_iterations}"
             raise ValueError(msg)
-        _validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+        validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
         n_iters = method.newton_iterations
         return (
             lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(rhs, t_c, t_n, y_k, n_iters),
@@ -812,7 +863,7 @@ def solve_event_stiff_ode(
             y_init, t_start, t_end = operands
 
             def _one_substep(y_k: jax.Array, idx: jax.Array) -> tuple[jax.Array, None]:
-                t_c = _grid_time_at_index(
+                t_c = grid_time_at_index(
                     idx,
                     t_start,
                     t_end,
@@ -820,7 +871,7 @@ def solve_event_stiff_ode(
                     grid=grid,
                     geometric_ratio=geometric_ratio,
                 )
-                t_n = _grid_time_at_index(
+                t_n = grid_time_at_index(
                     idx + 1,
                     t_start,
                     t_end,
