@@ -2,8 +2,10 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from flax import nnx
+from substrax.testing.accuracy import assert_forward_error
 
 from opifex.core.training.config import MetaOptimizerConfig
 from opifex.optimization.meta_optimization.meta_optimizer import MetaOptimizer
@@ -40,13 +42,26 @@ class TestMetaOptimizerInit:
         assert opt.current_step == 0
         assert opt.l2o_engine is None
         assert opt.base_optimizer is not None
-        assert float(jnp.asarray(opt.learning_rate_schedule(0))) == pytest.approx(1e-3, rel=1e-6)
-        assert float(jnp.asarray(opt.learning_rate_schedule(50))) == pytest.approx(
-            0.5 * (1e-3 + 1e-6), rel=1e-5
+        assert_forward_error(
+            jnp.asarray(opt.learning_rate_schedule(0)),
+            np.float64(1e-3),
+            condition=1.0,
+            what="cosine schedule step 0",
         )
-        assert float(jnp.asarray(opt.learning_rate_schedule(100))) == pytest.approx(1e-6, rel=1e-5)
+        assert_forward_error(
+            jnp.asarray(opt.learning_rate_schedule(50)),
+            np.float64(0.5 * (1e-3 + 1e-6)),
+            condition=2.0,
+            what="cosine schedule midpoint",
+        )
+        assert_forward_error(
+            jnp.asarray(opt.learning_rate_schedule(100)),
+            np.float64(1e-6),
+            condition=1.0,
+            what="cosine schedule step 100",
+        )
 
-        # Sub-1e-6 initial learning rate must not be clamped upward by an obsolete floor.
+        # Sub-1e-6 initial learning rate stays flat (alpha = min(1e-6 / lr, 1.0) = 1.0).
         small_cfg = MetaOptimizerConfig(
             meta_algorithm="adaptive_lr",
             base_optimizer="adam",
@@ -54,10 +69,12 @@ class TestMetaOptimizerInit:
             performance_tracking=False,
         )
         small_opt = MetaOptimizer(small_cfg, rngs=nnx.Rngs(1))
-        assert float(jnp.asarray(small_opt.learning_rate_schedule(0))) == pytest.approx(
-            1e-8, rel=1e-6
-        )
-        assert float(jnp.asarray(small_opt.learning_rate_schedule(100))) <= 1e-8
+        lr_0 = jnp.asarray(small_opt.learning_rate_schedule(0))
+        lr_50 = jnp.asarray(small_opt.learning_rate_schedule(50))
+        lr_100 = jnp.asarray(small_opt.learning_rate_schedule(100))
+        assert_forward_error(lr_0, np.float64(1e-8), condition=1.0, what="flat sub-1e-6 step 0")
+        assert bool(jnp.array_equal(lr_50, lr_0))
+        assert bool(jnp.array_equal(lr_100, lr_0))
 
     def test_creates_with_l2o(self, l2o_config):
         """Initializes L2O engine when algorithm is 'l2o'."""

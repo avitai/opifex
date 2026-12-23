@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from calibrax.metrics._spd import matrix_inv_sqrtm
 from jax.test_util import check_grads
 from substrax.testing.accuracy import assert_forward_error
 
@@ -24,7 +25,6 @@ from opifex.uncertainty.statespace import (
     ukf_predict,
     ukf_update,
 )
-from opifex.uncertainty.statespace.ensemble import _sakov_oke_phi, _spd_inv_sqrt
 
 
 def _sample_moments(ensemble: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -538,71 +538,127 @@ class TestUnscentedKalmanFilter:
         assert assim_ukf_predict is ukf_predict
         assert assim_ukf_update is ukf_update
 
-    def test_spd_inv_sqrt_and_sakov_oke_degenerate_jvp_matches_analytic(self) -> None:
-        """Division-free Daleckii-Krein JVPs match exact analytic derivatives at degenerate spectra."""
+    def test_etkf_degenerate_first_derivative_matches_closed_form(self) -> None:
+        """Public ``etkf_update`` matches exact closed-form primal and JVP at degenerate spectra."""
         with jax.enable_x64(True):
             rng = np.random.default_rng(202)
-            raw = rng.standard_normal((4, 4))
-            direction = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
-            c = 3.0
-            base = c * jnp.eye(4, dtype=jnp.float64)
+            raw_d = rng.standard_normal((3, 3))
+            direction = jnp.asarray(0.25 * (raw_d + raw_d.T), dtype=jnp.float64)
+            inv_sqrt2 = 1.0 / math.sqrt(2.0)
 
-            # At c * I, d/dt (c I + t H)^{-1/2}|_{t=0} = -0.5 * c^{-3/2} * H.
-            primal, tangent = jax.jvp(_spd_inv_sqrt, (base,), (direction,))
-            np.testing.assert_allclose(
-                np.asarray(primal), np.eye(4) / np.sqrt(c), rtol=1e-13, atol=1e-13
-            )
-            np.testing.assert_allclose(
-                np.asarray(tangent),
-                -0.5 * (c**-1.5) * np.asarray(direction),
-                rtol=1e-13,
-                atol=1e-13,
-            )
+            for num_members, obs_dim in ((6, 3), (4, 6)):
+                # Orthonormal centered ensemble X with X^T X / (M - 1) = I_3.
+                raw_x = rng.standard_normal((num_members, 3))
+                raw_x -= raw_x.mean(axis=0, keepdims=True)
+                q_mat, _ = np.linalg.qr(raw_x, mode="reduced")
+                ens = jnp.asarray(q_mat * math.sqrt(num_members - 1), dtype=jnp.float64)
+                obs = jnp.zeros((obs_dim,), dtype=jnp.float64)
+                if obs_dim == 3:
+                    h_mat = jnp.eye(3, dtype=jnp.float64)
+                else:
+                    h_mat = (
+                        jnp.concatenate(
+                            [jnp.eye(3, dtype=jnp.float64), jnp.eye(3, dtype=jnp.float64)], axis=0
+                        )
+                        * inv_sqrt2
+                    )
 
-            # At 0 * I, phi(s) = 1 / (r * (1 + r)) has phi(0) = 1/2, phi'(0) = -3/8.
-            phi_p, phi_t = jax.jvp(
-                _sakov_oke_phi, (jnp.zeros((4, 4), dtype=jnp.float64),), (direction,)
-            )
-            np.testing.assert_allclose(np.asarray(phi_p), 0.5 * np.eye(4), rtol=1e-13, atol=1e-13)
-            np.testing.assert_allclose(
-                np.asarray(phi_t), -0.375 * np.asarray(direction), rtol=1e-13, atol=1e-13
-            )
+                def _etkf_of_t(
+                    t: jax.Array,
+                    *,
+                    e_cur: jax.Array = ens,
+                    y_cur: jax.Array = obs,
+                    h_cur: jax.Array = h_mat,
+                    k_cur: int = obs_dim,
+                ) -> jax.Array:
+                    r_blk = jnp.eye(3, dtype=jnp.float64) + t * direction
+                    r_mat = r_blk if k_cur == 3 else jax.scipy.linalg.block_diag(r_blk, r_blk)
+                    return etkf_update(
+                        ensemble=e_cur,
+                        observation=y_cur,
+                        observation_matrix=h_cur,
+                        observation_cov=r_mat,
+                    )
+
+                # For g(u) = sqrt((1 + u) / (2 + u)): g(0) = 1/sqrt(2), g'(0) = 1/(4 sqrt(2)).
+                primal, tangent = jax.jvp(_etkf_of_t, (jnp.float64(0.0),), (jnp.float64(1.0),))
+                assert_forward_error(
+                    primal,
+                    inv_sqrt2 * ens,
+                    condition=2.0,
+                    what=f"ETKF degenerate primal (M={num_members}, k={obs_dim})",
+                )
+                assert_forward_error(
+                    tangent,
+                    (0.25 * inv_sqrt2) * (ens @ direction),
+                    condition=4.0,
+                    what=f"ETKF degenerate first JVP (M={num_members}, k={obs_dim})",
+                )
 
     @pytest.mark.xfail(
         strict=True,
         reason="Pending avitai/substrax#161 public higher-order SPD matrix roots",
     )
-    def test_spd_roots_and_sakov_oke_high_order_degenerate_ad(self) -> None:
-        """Order-2 and order-3 derivatives of ``_spd_inv_sqrt`` and ``_sakov_oke_phi`` match exact refs."""
+    def test_etkf_degenerate_high_order_ad_matches_closed_form(self) -> None:
+        """Order-2 and order-3 derivatives of public ``etkf_update`` match closed-form Taylor."""
         with jax.enable_x64(True):
             rng = np.random.default_rng(203)
-            raw = rng.standard_normal((4, 4))
-            direction = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
-            base = 2.0 * jnp.eye(4, dtype=jnp.float64)
+            raw_d = rng.standard_normal((3, 3))
+            direction = jnp.asarray(0.25 * (raw_d + raw_d.T), dtype=jnp.float64)
+            d2_mat = direction @ direction
+            d3_mat = d2_mat @ direction
+            inv_sqrt2 = 1.0 / math.sqrt(2.0)
 
-            def _scalar_inv_sqrt(t: jax.Array) -> jax.Array:
-                return jnp.sum(_spd_inv_sqrt(base + t * direction))
+            for num_members, obs_dim in ((6, 3), (4, 6)):
+                raw_x = rng.standard_normal((num_members, 3))
+                raw_x -= raw_x.mean(axis=0, keepdims=True)
+                q_mat, _ = np.linalg.qr(raw_x, mode="reduced")
+                ens = jnp.asarray(q_mat * math.sqrt(num_members - 1), dtype=jnp.float64)
+                obs = jnp.zeros((obs_dim,), dtype=jnp.float64)
+                if obs_dim == 3:
+                    h_mat = jnp.eye(3, dtype=jnp.float64)
+                else:
+                    h_mat = (
+                        jnp.concatenate(
+                            [jnp.eye(3, dtype=jnp.float64), jnp.eye(3, dtype=jnp.float64)], axis=0
+                        )
+                        * inv_sqrt2
+                    )
 
-            def _ref_inv_sqrt(t: jax.Array) -> jax.Array:
-                return jnp.sum(matrix_inv_sqrtm(base + t * direction))
+                def _scalar_etkf(
+                    t: jax.Array,
+                    *,
+                    e_cur: jax.Array = ens,
+                    y_cur: jax.Array = obs,
+                    h_cur: jax.Array = h_mat,
+                    k_cur: int = obs_dim,
+                ) -> jax.Array:
+                    r_blk = jnp.eye(3, dtype=jnp.float64) + t * direction
+                    r_mat = r_blk if k_cur == 3 else jax.scipy.linalg.block_diag(r_blk, r_blk)
+                    return jnp.sum(
+                        etkf_update(
+                            ensemble=e_cur,
+                            observation=y_cur,
+                            observation_matrix=h_cur,
+                            observation_cov=r_mat,
+                        )
+                    )
 
-            d2_ref = float(jax.grad(jax.grad(_ref_inv_sqrt))(jnp.float64(0.0)))
-            d3_ref = float(jax.grad(jax.grad(jax.grad(_ref_inv_sqrt)))(jnp.float64(0.0)))
-            d2 = float(jax.grad(jax.grad(_scalar_inv_sqrt))(jnp.float64(0.0)))
-            d3 = float(jax.grad(jax.grad(jax.grad(_scalar_inv_sqrt)))(jnp.float64(0.0)))
-            np.testing.assert_allclose(d2, d2_ref, rtol=1e-11, atol=1e-11)
-            np.testing.assert_allclose(d3, d3_ref, rtol=1e-10, atol=1e-10)
-
-            # At 0 * I, phi(s) = 1 / (r * (1 + r)) = 1/2 - 3/8 s + 5/16 s^2 - 35/128 s^3 + ...,
-            # so phi''(0)[H, H] = (5/8) H^2 and phi'''(0)[H, H, H] = -(105/64) H^3.
-            def _scalar_phi(t: jax.Array) -> jax.Array:
-                return jnp.sum(_sakov_oke_phi(t * direction))
-
-            h2 = direction @ direction
-            h3 = h2 @ direction
-            phi_d2_ref = float((5.0 / 8.0) * jnp.sum(h2))
-            phi_d3_ref = float((-105.0 / 64.0) * jnp.sum(h3))
-            phi_d2 = float(jax.grad(jax.grad(_scalar_phi))(jnp.float64(0.0)))
-            phi_d3 = float(jax.grad(jax.grad(jax.grad(_scalar_phi)))(jnp.float64(0.0)))
-            np.testing.assert_allclose(phi_d2, phi_d2_ref, rtol=1e-11, atol=1e-11)
-            np.testing.assert_allclose(phi_d3, phi_d3_ref, rtol=1e-10, atol=1e-10)
+                # For g(u) = sqrt((1 + u) / (2 + u)):
+                # g''(0) = -5 / (16 sqrt(2)), g'''(0) = 39 / (64 sqrt(2)).
+                d2_ref = np.float64((-5.0 / 16.0) * inv_sqrt2 * float(jnp.sum(ens @ d2_mat)))
+                d3_ref = np.float64((39.0 / 64.0) * inv_sqrt2 * float(jnp.sum(ens @ d3_mat)))
+                d2 = jax.grad(jax.grad(_scalar_etkf))(jnp.float64(0.0))
+                d3 = jax.grad(jax.grad(jax.grad(_scalar_etkf)))(jnp.float64(0.0))
+                assert_forward_error(
+                    d2,
+                    d2_ref,
+                    condition=8.0,
+                    what=f"ETKF degenerate order-2 AD (M={num_members}, k={obs_dim})",
+                )
+                assert_forward_error(
+                    d3,
+                    d3_ref,
+                    condition=16.0,
+                    what=f"ETKF degenerate order-3 AD (M={num_members}, k={obs_dim})",
+                )

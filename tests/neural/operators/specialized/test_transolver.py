@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import pytest
 from flax import nnx
 from substrax.testing import TraceCounter
+from substrax.testing.gradients import check_parameter_gradients
 
 from opifex.neural.operators.specialized.transolver import (
     create_transolver,
@@ -239,6 +240,34 @@ class TestPhysicsAttention:
             assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(grads2))
             assert float(jnp.linalg.norm(grads.to_q.kernel[...])) > 0.0
             assert float(jnp.linalg.norm(grads.to_k.kernel[...])) > 0.0
+
+    def test_dropout_train_gradients_match_finite_differences(self):
+        """Train-mode dropout gradients match finite differences under a fixed RNG mask."""
+        with jax.enable_x64(True):
+            dim = 16
+            attn_drop = PhysicsAttention(
+                dim=dim,
+                num_heads=4,
+                dim_head=4,
+                slice_num=6,
+                dropout_rate=0.5,
+                compute_dtype=jnp.float64,
+                rngs=nnx.Rngs(101),
+            )
+            attn_drop.train()
+            x_dup = jax.random.normal(jax.random.PRNGKey(5), (2, 12, dim), dtype=jnp.float64)
+
+            # Bind a fresh trace-local Rngs(101) inside each merged call so the dropout mask is
+            # identical across every finite-difference and AD evaluation with no cross-trace RngCount
+            # mutation. A mutant that halves the gradient while keeping the forward pass fails here.
+            def _fixed_mask_loss(mod: PhysicsAttention) -> jax.Array:
+                assert mod.dropout is not None
+                mod.dropout.rngs = nnx.Rngs(101).default
+                return jnp.sum(mod(x_dup) ** 2)
+
+            grads = check_parameter_gradients(attn_drop, _fixed_mask_loss)
+            for name in ("to_q", "to_k", "to_v", "out_proj"):
+                assert float(jnp.linalg.norm(jnp.asarray(grads[name]["kernel"]))) > 0.0
 
     def test_dropout_masks_are_independent_across_heads(self):
         """Identical head projections receive independent dropout masks in training mode."""
