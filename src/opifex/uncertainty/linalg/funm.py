@@ -26,16 +26,72 @@ References:
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import safe_eigh
 from opifex.uncertainty.linalg.krylov import arnoldi_hessenberg, lanczos_tridiag
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
+def _sym_funm_impl(matrix: jax.Array, matfun: Callable[[jax.Array], jax.Array]) -> jax.Array:
+    """Apply ``matfun`` to symmetric ``matrix`` with Daleckii-Krein divided-difference JVP."""
+    sym = 0.5 * (matrix + matrix.T)
+    eigvals, eigvecs = safe_eigh(sym)
+    transformed = matfun(eigvals)
+    return jnp.matmul(
+        eigvecs * transformed[None, :], eigvecs.T, precision=jax.lax.Precision.HIGHEST
+    )
+
+
+def _sym_funm_jvp(
+    matfun: Callable[[jax.Array], jax.Array],
+    primals: tuple[jax.Array],
+    tangents: tuple[jax.Array],
+) -> tuple[jax.Array, jax.Array]:
+    """Exact Daleckii-Krein JVP using divided differences and ``grad(matfun)`` on degeneracies."""
+    (matrix,) = primals
+    (dmatrix,) = tangents
+    sym = 0.5 * (matrix + matrix.T)
+    dsym = 0.5 * (dmatrix + dmatrix.T)
+    eigvals, eigvecs = safe_eigh(sym)
+    f_vals = matfun(eigvals)
+    f_mat = jnp.matmul(eigvecs * f_vals[None, :], eigvecs.T, precision=jax.lax.Precision.HIGHEST)
+
+    dtype = eigvals.dtype
+    one = jnp.asarray(1.0, dtype=dtype)
+    diff_lam = eigvals[:, None] - eigvals[None, :]
+    scale = jnp.maximum(one, jnp.max(jnp.abs(eigvals)))
+    tol = jnp.asarray(16.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * scale
+    distinct = jnp.abs(diff_lam) > tol
+    safe_diff = jnp.where(distinct, diff_lam, one)
+    div_diff = (f_vals[:, None] - f_vals[None, :]) / safe_diff
+
+    f_prime = jax.vmap(jax.grad(lambda s: jnp.sum(matfun(s))))(eigvals)
+    midpoint_prime = 0.5 * (f_prime[:, None] + f_prime[None, :])
+    loewner = jnp.where(distinct, div_diff, midpoint_prime)
+
+    vt_da_v = jnp.matmul(
+        jnp.matmul(eigvecs.T, dsym, precision=jax.lax.Precision.HIGHEST),
+        eigvecs,
+        precision=jax.lax.Precision.HIGHEST,
+    )
+    df = jnp.matmul(
+        jnp.matmul(eigvecs, loewner * vt_da_v, precision=jax.lax.Precision.HIGHEST),
+        eigvecs.T,
+        precision=jax.lax.Precision.HIGHEST,
+    )
+    return f_mat, df
+
+
+_sym_funm_impl.defjvp(_sym_funm_jvp)
 
 
 def dense_funm_sym_eigh(
@@ -46,12 +102,12 @@ def dense_funm_sym_eigh(
     """Apply ``matfun`` to a dense symmetric matrix via eigendecomposition.
 
     Computes ``U @ diag(matfun(eigvals)) @ U.T`` where ``eigvals, U`` are
-    the eigenvalues and orthonormal eigenvectors of ``matrix``. ``matfun``
-    must be jittable and broadcast over the eigenvalue array.
+    the eigenvalues and orthonormal eigenvectors of ``matrix``, using a
+    Daleckii-Krein divided-difference custom JVP so derivatives remain exact
+    even on repeated eigenvalues. ``matfun`` must be jittable and broadcast
+    over the eigenvalue array.
     """
-    eigvals, eigvecs = jnp.linalg.eigh(matrix)
-    transformed = matfun(eigvals)
-    return eigvecs @ jnp.diag(transformed) @ eigvecs.T
+    return _sym_funm_impl(matrix, matfun)
 
 
 def funm_lanczos_sym(

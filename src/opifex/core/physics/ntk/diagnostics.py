@@ -28,6 +28,7 @@ from opifex.core.physics.ntk.spectral_analysis import (
     compute_effective_rank,
 )
 from opifex.core.physics.ntk.wrapper import NTKWrapper
+from opifex.linalg import safe_eigh
 
 
 def compute_mode_coefficients(
@@ -230,7 +231,7 @@ class NTKTrainingDiagnostics:
         self.learning_rate = learning_rate
 
         # Compute eigendecomposition
-        eigenvalues, eigenvectors = jnp.linalg.eigh(ntk)
+        eigenvalues, eigenvectors = safe_eigh(ntk)
 
         # Sort descending
         idx = jnp.argsort(eigenvalues)[::-1]

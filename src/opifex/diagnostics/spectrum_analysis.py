@@ -13,6 +13,8 @@ References:
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import safe_eigh
+
 
 def compute_ntk_spectrum(ntk_matrix: jax.Array) -> tuple[jax.Array, jax.Array]:
     """Compute eigenvalues and eigenvectors of the NTK matrix.
@@ -26,7 +28,7 @@ def compute_ntk_spectrum(ntk_matrix: jax.Array) -> tuple[jax.Array, jax.Array]:
     """
     # jnp.linalg.eigh is for Hermitian/Symmetric matrices
     # It returns eigenvalues in ascending order
-    eigenvalues, eigenvectors = jnp.linalg.eigh(ntk_matrix)
+    eigenvalues, eigenvectors = safe_eigh(ntk_matrix)
 
     # Sort descending
     eigenvalues = eigenvalues[::-1]

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import safe_eigh, safe_svd
 from opifex.uncertainty.linalg.krylov import (
     arnoldi_hessenberg,
     golub_kahan_bidiag,
@@ -63,7 +64,7 @@ def eigh_partial(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
     tridiagonal = jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
-    eigenvalues, small_eigenvectors = jnp.linalg.eigh(tridiagonal)
+    eigenvalues, small_eigenvectors = safe_eigh(tridiagonal)
     eigenvectors = basis @ small_eigenvectors
     return eigenvalues, eigenvectors
 
@@ -121,7 +122,7 @@ def svd_partial(
         init_vec=init_vec,
         num_matvecs=num_matvecs,
     )
-    small_left, singvals, small_right_t = jnp.linalg.svd(bidiag, full_matrices=False)
+    small_left, singvals, small_right_t = safe_svd(bidiag, full_matrices=False)
     left_singvecs = left_basis @ small_left
     right_singvecs = right_basis @ small_right_t.T
     return left_singvecs, singvals, right_singvecs

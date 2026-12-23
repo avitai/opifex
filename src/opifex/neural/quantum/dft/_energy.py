@@ -46,6 +46,7 @@ from opifex.core.quantum.basis import AtomicOrbitalBasis
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import loop_status
+from opifex.linalg import safe_eigh, spd_inv_sqrt
 from opifex.neural.quantum.dft._fixed_point import (
     anderson_fixed_point,
     AndersonAcceleration,
@@ -280,9 +281,8 @@ class _Integrals:
 
 
 def _symmetric_orthogonaliser(overlap: Array) -> Array:
-    r"""Lowdin :math:`S^{-1/2}` via eigendecomposition of the overlap matrix."""
-    eigenvalues, eigenvectors = jnp.linalg.eigh(overlap)
-    return eigenvectors @ jnp.diag(eigenvalues ** (-0.5)) @ eigenvectors.T
+    r"""Lowdin :math:`S^{-1/2}` via degeneracy-safe SPD inverse square root."""
+    return spd_inv_sqrt(overlap)
 
 
 def assemble_integrals(
@@ -352,7 +352,7 @@ def _density_from_fock(
         ``(density, coefficients, orbital_energies)``.
     """
     fock_orthonormal = orthogonaliser.T @ fock @ orthogonaliser
-    orbital_energies, orthonormal_coeffs = jnp.linalg.eigh(fock_orthonormal)
+    orbital_energies, orthonormal_coeffs = safe_eigh(fock_orthonormal)
     coefficients = orthogonaliser @ orthonormal_coeffs
     occupied = coefficients[:, :n_occupied]
     density = 2.0 * occupied @ occupied.T

@@ -57,6 +57,8 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import safe_eigh
+
 
 # probdiffeq ``pade_and_legendre_9``: Pade coefficients b_0..b_9, Legendre expansion coefficients of
 # the Gramian factor, the squared Legendre norms, and the largest scaled 1-norm per precision.
@@ -238,7 +240,7 @@ def diffusion_factor(dispersion_matrix: jax.Array, diffusion: jax.Array | None) 
     spectral_input = jnp.where(
         is_definite, jnp.diag(jnp.arange(1, size + 1, dtype=dtype)), diffusion
     )
-    eigenvalues, eigenvectors = jnp.linalg.eigh(spectral_input)
+    eigenvalues, eigenvectors = safe_eigh(spectral_input)
     is_positive = eigenvalues > 0.0
     roots = jnp.where(is_positive, jnp.sqrt(jnp.where(is_positive, eigenvalues, 1.0)), 0.0)
     square_root = eigenvectors * roots

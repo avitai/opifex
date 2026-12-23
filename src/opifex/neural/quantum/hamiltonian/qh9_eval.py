@@ -57,6 +57,7 @@ from jaxtyping import Array, Float, Float64, Int, Int32  # noqa: TC002
 from numpy.typing import NDArray  # noqa: TC002
 
 from opifex.core.quantum.ao_layout import ao_permutation, BACK2PYSCF
+from opifex.linalg import safe_eigh
 from opifex.neural.quantum.hamiltonian.block_predictor import (
     BlockHamiltonianPredictor,  # noqa: TC001
 )
@@ -116,11 +117,11 @@ def cal_orbital_and_energies(
         ``(n_ao,)`` and AO-basis coefficients ``(n_ao, n_ao)`` whose column ``k``
         is orbital ``k``.
     """
-    eigenvalues, eigenvectors = jnp.linalg.eigh(overlap)
+    eigenvalues, eigenvectors = safe_eigh(overlap)
     floored = jnp.maximum(eigenvalues, _OVERLAP_EIGENVALUE_FLOOR)
     frac_overlap = eigenvectors / jnp.sqrt(floored)[..., None, :]
     transformed = jnp.swapaxes(frac_overlap, -1, -2) @ hamiltonian @ frac_overlap
-    orbital_energies, orth_coefficients = jnp.linalg.eigh(transformed)
+    orbital_energies, orth_coefficients = safe_eigh(transformed)
     orbital_coefficients = frac_overlap @ orth_coefficients
     return orbital_energies, orbital_coefficients
 

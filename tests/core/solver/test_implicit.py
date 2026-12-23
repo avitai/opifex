@@ -1233,3 +1233,158 @@ def test_all_tangent_solvers_transpose_linearly_under_custom_root(
         cond_1**2 * float(np.linalg.norm(expected_hess, 1)) * u_32
     )
     assert hess_err < _LAPACK_C
+
+
+class TestRightPreconditionedAndComplexGmres:
+    """Verify right-preconditioned real/complex GMRES, defect-correction restarts, and complex VJP."""
+
+    def test_right_preconditioned_restarted_gmres_converges_and_matches_vjp(self) -> None:
+        """Right-preconditioned restarted GMRES solves multi-cycle systems and exact transpose VJP."""
+        with jax.enable_x64(True):
+            rng = np.random.default_rng(123)
+            dim = 20
+            # Strongly non-normal right-scaled + perturbed operator A = (I + pert) @ D.
+            diag_scale = np.geomspace(1.0, 1e3, dim)
+            pert = 0.08 * rng.standard_normal((dim, dim))
+            mat_np = (np.eye(dim) + pert) @ np.diag(diag_scale)
+            # Genuine right preconditioner M = D^{-1} @ (I - 0.5 * pert) => A @ M ≈ I.
+            inv_diag = 1.0 / diag_scale
+            precond_np = np.diag(inv_diag) @ (np.eye(dim) - 0.5 * pert)
+
+            mat = jnp.asarray(mat_np, dtype=jnp.float64)
+            precond = jnp.asarray(precond_np, dtype=jnp.float64)
+            rhs = jnp.asarray(rng.standard_normal(dim), dtype=jnp.float64)
+            weights = jnp.asarray(rng.standard_normal(dim), dtype=jnp.float64)
+
+            u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+            solver = functools.partial(
+                gmres_tangent_solve,
+                restart=5,
+                rtol=16.0 * u_64,
+                right_preconditioner=lambda v: precond @ v,
+            )
+            sol = jax.jit(lambda b: solver(lambda x: mat @ x, b))(rhs)
+            bwd = float(np.linalg.norm(np.asarray(rhs - mat @ sol), 1)) / (
+                float(np.linalg.norm(mat_np, 1)) * float(np.linalg.norm(np.asarray(sol), 1)) * u_64
+            )
+            assert bwd < _LAPACK_C
+
+            def root_loss(theta: jax.Array) -> jax.Array:
+                y_star = jax.lax.custom_root(
+                    lambda y: mat @ y - theta,
+                    jnp.zeros_like(theta),
+                    lambda _f, _x0: jnp.linalg.solve(mat, theta),
+                    solver,
+                )
+                return jnp.dot(y_star, weights)
+
+            grad_theta = jax.jit(jax.grad(root_loss))(rhs)
+            expected_grad = np.linalg.solve(mat_np.T, np.asarray(weights))
+            cond_t_1 = float(np.linalg.cond(mat_np.T, 1))
+            grad_ratio = float(np.linalg.norm(np.asarray(grad_theta) - expected_grad, 1)) / (
+                cond_t_1 * float(np.linalg.norm(expected_grad, 1)) * u_64
+            )
+            assert grad_ratio < _LAPACK_C
+
+    @pytest.mark.parametrize("dtype", [jnp.complex64, jnp.complex128])
+    def test_complex_non_hermitian_right_preconditioned_gmres_forward_and_vjp(
+        self, dtype: jnp.dtype
+    ) -> None:
+        """Complex non-Hermitian GMRES with non-Hermitian right preconditioner matches exact VJP."""
+        with jax.enable_x64(dtype == jnp.complex128):
+            rng = np.random.default_rng(77)
+            dim = 12
+            # Non-Hermitian complex matrix A != A^T != A^H and non-Hermitian M != M^T != M^H.
+            diag_c = np.linspace(2.0, 8.0, dim) + 1j * np.linspace(-1.5, 2.5, dim)
+            pert = 0.08 * (rng.standard_normal((dim, dim)) + 1j * rng.standard_normal((dim, dim)))
+            mat_np = np.diag(diag_c) + pert
+            precond_np = np.diag(1.0 / diag_c) + 0.02 * (
+                rng.standard_normal((dim, dim)) + 1j * rng.standard_normal((dim, dim))
+            )
+
+            mat = jnp.asarray(mat_np, dtype=dtype)
+            precond = jnp.asarray(precond_np, dtype=dtype)
+            rhs = jnp.asarray(rng.standard_normal(dim) + 1j * rng.standard_normal(dim), dtype=dtype)
+            cotangent = jnp.asarray(
+                rng.standard_normal(dim) + 1j * rng.standard_normal(dim), dtype=dtype
+            )
+
+            real_dtype = jnp.real(rhs).dtype
+            u_val = 0.5 * float(jnp.finfo(real_dtype).eps)
+            solver = functools.partial(
+                gmres_tangent_solve,
+                restart=4,
+                rtol=4.0 * u_val,
+                right_preconditioner=lambda v: precond @ v,
+            )
+
+            sol = jax.jit(lambda b: solver(lambda x: mat @ x, b))(rhs)
+            assert sol.dtype == dtype
+            bwd = float(np.linalg.norm(np.asarray(rhs - mat @ sol), 1)) / (
+                float(np.linalg.norm(mat_np, 1)) * float(np.linalg.norm(np.asarray(sol), 1)) * u_val
+            )
+            assert bwd < _LAPACK_C
+
+            # Compare reverse-mode VJP through gmres_tangent_solve against exact dense jnp.linalg.solve.
+            _, vjp_gmres = jax.vjp(lambda b: solver(lambda x: mat @ x, b), rhs)
+            _, vjp_dense = jax.vjp(lambda b: jnp.linalg.solve(mat, b), rhs)
+            (g_gmres,) = vjp_gmres(cotangent)
+            (g_dense,) = vjp_dense(cotangent)
+            cond_1 = float(np.linalg.cond(mat_np.T, 1))
+            vjp_ratio = float(
+                np.linalg.norm(
+                    np.asarray(g_gmres, dtype=np.complex128)
+                    - np.asarray(g_dense, dtype=np.complex128),
+                    1,
+                )
+            ) / (
+                cond_1 * float(np.linalg.norm(np.asarray(g_dense, dtype=np.complex128), 1)) * u_val
+            )
+            assert vjp_ratio < _LAPACK_C
+
+    def test_complex64_underflow_rhs_rescaling(self) -> None:
+        """Tiny complex64 RHS (1e-20) does not underflow squared norms in GMRES."""
+        rng = np.random.default_rng(91)
+        dim = 6
+        mat_np = np.diag(np.linspace(1.5, 4.0, dim) + 1j * np.linspace(-0.5, 0.8, dim)) + 0.05 * (
+            rng.standard_normal((dim, dim)) + 1j * rng.standard_normal((dim, dim))
+        )
+        mat = jnp.asarray(mat_np, dtype=jnp.complex64)
+        x_true = jnp.asarray(
+            (rng.standard_normal(dim) + 1j * rng.standard_normal(dim)) * 1e-20,
+            dtype=jnp.complex64,
+        )
+        rhs = mat @ x_true
+        sol = jax.jit(lambda b: gmres_tangent_solve(lambda x: mat @ x, b))(rhs)
+        assert sol.dtype == jnp.complex64
+        assert bool(jnp.all(jnp.isfinite(sol)))
+        u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+        cond_1 = float(np.linalg.cond(mat_np, 1))
+        rel_err = float(
+            np.linalg.norm(
+                np.asarray(sol, dtype=np.complex128) - np.asarray(x_true, dtype=np.complex128), 1
+            )
+        ) / (cond_1 * float(np.linalg.norm(np.asarray(x_true, dtype=np.complex128), 1)) * u_32)
+        assert rel_err < _LAPACK_C
+
+    @pytest.mark.parametrize("scale", [1e-8, 1e8])
+    def test_right_preconditioned_s1_s3_scale_invariance_float32(self, scale: float) -> None:
+        """Right-preconditioned S1/S3 tracks ||A|| separately from ||A M|| under extreme scaling."""
+        dim = 6
+        mat = jnp.asarray(scale, dtype=jnp.float32) * jnp.eye(dim, dtype=jnp.float32)
+        inv_scale = jnp.asarray(1.0 / scale, dtype=jnp.float32)
+        rhs = jnp.arange(1.0, dim + 1.0, dtype=jnp.float32)
+        sol = jax.jit(
+            lambda b: gmres_tangent_solve(
+                lambda x: mat @ x,
+                b,
+                right_preconditioner=lambda v: inv_scale * v,
+            )
+        )(rhs)
+        assert bool(jnp.all(jnp.isfinite(sol)))
+        u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+        expected = np.asarray(rhs, dtype=np.float64) / scale
+        rel_err = float(np.linalg.norm(np.asarray(sol, dtype=np.float64) - expected, 1)) / (
+            float(np.linalg.norm(expected, 1)) * u_32
+        )
+        assert rel_err < _LAPACK_C

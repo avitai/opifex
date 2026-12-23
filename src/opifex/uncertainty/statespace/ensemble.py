@@ -32,6 +32,8 @@ from jax import core as jax_core
 from jax.scipy.linalg import cho_factor, cho_solve
 from substrax.math import safe_root
 
+from opifex.linalg import spd_inv_sqrt, spd_sqrt
+
 
 _HIGHEST = jax.lax.Precision.HIGHEST
 
@@ -41,53 +43,8 @@ def _matmul(lhs: jax.Array, rhs: jax.Array) -> jax.Array:
     return jnp.matmul(lhs, rhs, precision=_HIGHEST)
 
 
-@jax.custom_jvp
-def _spd_sqrt(mat: jax.Array) -> jax.Array:
-    """Compute symmetric square root ``mat^{1/2}`` for SPD ``mat``."""
-    sym = 0.5 * (mat + mat.T)
-    eigvals, eigvecs = jnp.linalg.eigh(sym)
-    return _matmul(eigvecs * jnp.sqrt(eigvals)[None, :], eigvecs.T)
-
-
-def _spd_sqrt_jvp(
-    primals: tuple[jax.Array], tangents: tuple[jax.Array]
-) -> tuple[jax.Array, jax.Array]:
-    """Arbitrary-order degenerate-safe Lyapunov JVP for ``S = A^{1/2}``.
-
-    Solves the symmetric Sylvester/Lyapunov equation ``S (dS) + (dS) S = dA``
-    via :func:`jax.lax.custom_linear_solve` with ``eigh(stop_gradient(sym))``
-    in the inner solver, avoiding ``1 / (lambda_i - lambda_j)`` singularities
-    at all differentiation orders.
-    """
-    (mat,) = primals
-    (dmat,) = tangents
-    sym = 0.5 * (mat + mat.T)
-    dsym = 0.5 * (dmat + dmat.T)
-    sqrt_mat = _spd_sqrt(sym)
-    eigvals, eigvecs = jnp.linalg.eigh(jax.lax.stop_gradient(sym))
-    sqrt_w = jnp.sqrt(eigvals)
-    denom = sqrt_w[:, None] + sqrt_w[None, :]
-
-    def _lyap_mv(h: jax.Array) -> jax.Array:
-        return _matmul(sqrt_mat, h) + _matmul(h, sqrt_mat)
-
-    def _lyap_solve(_: Callable[[jax.Array], jax.Array], rhs: jax.Array) -> jax.Array:
-        return _matmul(
-            _matmul(eigvecs, _matmul(_matmul(eigvecs.T, rhs), eigvecs) / denom), eigvecs.T
-        )
-
-    d_sqrt = jax.lax.custom_linear_solve(_lyap_mv, dsym, solve=_lyap_solve, symmetric=True)
-    return sqrt_mat, d_sqrt
-
-
-_spd_sqrt.defjvp(_spd_sqrt_jvp)
-
-
-def _spd_inv_sqrt(mat: jax.Array) -> jax.Array:
-    """Compute symmetric inverse square root ``mat^{-1/2}`` for SPD ``mat``."""
-    sqrt_mat = _spd_sqrt(mat)
-    eye = jnp.eye(mat.shape[0], dtype=mat.dtype)
-    return cho_solve(cho_factor(sqrt_mat, lower=True), eye)
+_spd_sqrt = spd_sqrt
+_spd_inv_sqrt = spd_inv_sqrt
 
 
 def _sakov_oke_phi(gram: jax.Array) -> jax.Array:

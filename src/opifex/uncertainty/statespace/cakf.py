@@ -27,6 +27,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from opifex.linalg import safe_svd
 from opifex.uncertainty.statespace.kalman import kalman_smoother
 
 
@@ -300,7 +301,7 @@ def cakf_truncate(
     max_cols = state_dim if max_cols is None else max_cols
     if min_sval is None:
         min_sval = float(np.sqrt(np.finfo(factor.dtype).eps))
-    left, singular_values, _ = jnp.linalg.svd(factor, full_matrices=False)
+    left, singular_values, _ = safe_svd(factor, full_matrices=False)
     kept = jnp.where(singular_values >= min_sval, singular_values, 0.0)
     truncated = left[:, :max_cols] * kept[:max_cols]
     missing = max_cols - truncated.shape[1]
