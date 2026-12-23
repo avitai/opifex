@@ -14,8 +14,9 @@ Design Principles:
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -26,10 +27,6 @@ from jaxtyping import Array, Float
 from opifex.core.physics import AutoDiffEngine
 from opifex.core.physics.losses import PhysicsLossComposer, PhysicsLossConfig
 from opifex.geometry.base import Geometry
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 # =============================================================================

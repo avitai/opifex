@@ -13,13 +13,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
 
 from opifex.benchmarking.benchmark_registry import OperatorBenchmarkRegistry
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 def parse_args(args: Sequence[str] | None = None) -> argparse.Namespace:

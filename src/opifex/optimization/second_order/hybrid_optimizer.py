@@ -23,8 +23,9 @@ References:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import NamedTuple, TYPE_CHECKING
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -36,10 +37,6 @@ from opifex.optimization.second_order.config import (
     LinesearchType,
     SwitchCriterion,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 class HybridOptimizerState(NamedTuple):

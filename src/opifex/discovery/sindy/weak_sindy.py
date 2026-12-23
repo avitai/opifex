@@ -18,7 +18,8 @@ Reference:
 
 from __future__ import annotations
 
-from typing import Self, TYPE_CHECKING
+from collections.abc import Sequence
+from typing import Self
 
 import jax.numpy as jnp
 
@@ -26,10 +27,6 @@ from opifex.discovery.sindy._formatting import format_sindy_equations
 from opifex.discovery.sindy.config import WeakSINDyConfig
 from opifex.discovery.sindy.library import CandidateLibrary
 from opifex.discovery.sindy.optimizers import STLSQ
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 def _bump_function(s: jnp.ndarray, order: int = 4) -> jnp.ndarray:

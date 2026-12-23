@@ -16,17 +16,13 @@ Reference:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 
 from opifex.discovery.sindy.config import SINDyConfig
 from opifex.discovery.sindy.sindy import SINDy
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def distill_ude_residual(

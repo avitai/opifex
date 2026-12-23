@@ -18,8 +18,9 @@ References:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, TYPE_CHECKING
+from typing import Literal
 
 import jax.numpy as jnp
 from flax import nnx
@@ -29,10 +30,6 @@ from opifex.neural.pinns.domain_decomposition.base import (
     DomainDecompositionPINN,
     Subdomain,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
 
 
 class WindowFunction(ABC):

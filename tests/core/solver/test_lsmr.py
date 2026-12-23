@@ -12,19 +12,16 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import TYPE_CHECKING, TypedDict
+from typing import TypedDict
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.typing import DTypeLike
 
 from opifex.core.solver import lsmr
 from opifex.core.solver.lsmr import solve_unit_lsmr_stopping
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 
 # Anderson et al. (1999), LAPACK Users' Guide, 3rd ed., §4.11: THRESH = 30, adopted as a

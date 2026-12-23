@@ -9,23 +9,17 @@ own loss and every reported number is measured.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import jax
 import orbax.checkpoint as ocp
+from jaxtyping import PyTree
 
 from opifex.optimization.l2o.baselines import loss_curve
 from opifex.optimization.l2o.benchmark import benchmark_on_held_out_tasks
+from opifex.optimization.l2o.core import Task, TaskFamily
+from opifex.optimization.l2o.learned import LearnedOptimizer
 from opifex.optimization.l2o.meta_train import meta_train
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from jaxtyping import PyTree
-
-    from opifex.optimization.l2o.core import Task, TaskFamily
-    from opifex.optimization.l2o.learned import LearnedOptimizer
 
 
 class L2OEngine:

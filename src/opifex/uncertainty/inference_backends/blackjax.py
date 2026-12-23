@@ -33,7 +33,8 @@ an upstream Artifex change; this is tracked for a later task.
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any
 
 import jax
 from artifex.generative_models.core.sampling import effective_sample_size
@@ -56,9 +57,6 @@ from opifex.uncertainty.types import (
     PredictiveDistribution,
 )
 
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 _SUPPORTED_METHODS: tuple[str, ...] = ("hmc", "nuts", "mala")
 _UNSUPPORTED_METHODS: tuple[str, ...] = ("sgld", "sghmc", "smc")

@@ -1,9 +1,8 @@
-# ruff: noqa: UP037
 """Enhanced ensemble / distributional / multi-source uncertainty quantifiers."""
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -11,10 +10,6 @@ from flax import nnx
 from jaxtyping import Array, Float
 
 from opifex.uncertainty.aggregators.types import EnhancedUncertaintyComponents
-
-
-if TYPE_CHECKING:
-    batch = None  # type-var placeholder for jaxtyping array dimensions
 
 
 class EnsembleEpistemicUncertainty:
@@ -298,7 +293,7 @@ class MultiSourceUncertaintyAggregator:
     @staticmethod
     def adaptive_weighting(
         uncertainty_sources: list[Float[Array, "batch output"]],
-        reliability_scores: list[Float[Array, "batch"]] | None = None,
+        reliability_scores: list[Float[Array, " batch"]] | None = None,
         adaptation_method: str = "reliability_based",
     ) -> Float[Array, "sources batch"]:
         """Compute per-source, per-sample weights for uncertainty fusion.

@@ -18,8 +18,9 @@ Field metadata is sourced from :class:`opifex.uncertainty.scientific.fields.Fiel
 from __future__ import annotations
 
 import dataclasses as dc
+from collections.abc import Callable
 from functools import partial
-from typing import Literal, TYPE_CHECKING
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -33,10 +34,6 @@ from opifex.uncertainty.types import (
     PredictionInterval,
     require_fitted_state,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 FieldNorm = Literal["L2", "Linf", "H1"]

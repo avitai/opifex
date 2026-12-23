@@ -14,8 +14,8 @@ References:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 from flax import nnx
@@ -27,10 +27,6 @@ from opifex.neural.pinns.domain_decomposition.base import (
     Interface,
     Subdomain,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
 
 
 @dataclass(frozen=True)

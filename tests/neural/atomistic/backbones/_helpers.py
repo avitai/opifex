@@ -13,11 +13,11 @@ the conftest defaults ``jax_enable_x64`` to ``False``; random rotations use
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 from jaxtyping import Array
 
 from opifex.core.quantum.molecular_system import MolecularSystem
@@ -25,10 +25,6 @@ from opifex.core.quantum.protocols import Backbone, RadiusNeighborList
 from opifex.geometry.algebra import SO3Group
 from opifex.neural.atomistic import AtomisticModel
 from opifex.neural.atomistic.heads import EnergyHead, ForcesHead
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 
 _CUTOFF = 5.0
