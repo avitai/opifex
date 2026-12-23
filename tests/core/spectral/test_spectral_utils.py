@@ -358,16 +358,21 @@ class TestWavenumberGrid:
         assert max_k0 > max_k1  # Smaller dx should give larger wavenumbers
 
     def test_wavenumber_grid_invalid_spatial_dims(self):
-        """Test wavenumber grid with invalid spatial dimensions."""
+        """Empty shape raises ValueError while 4D grids match ``wavenumber_axes``."""
         shape = ()  # Empty shape
         dx = 0.1
 
         with pytest.raises(ValueError, match="Unsupported spatial dimensions"):
             wavenumber_grid(shape, dx)
 
-        shape_4d = (8, 8, 8, 8)  # Too many dimensions
-        with pytest.raises(ValueError, match="Unsupported spatial dimensions"):
-            wavenumber_grid(shape_4d, dx)
+        shape_4d = (4, 4, 4, 4)
+        k_axes = wavenumber_grid(shape_4d, dx, magnitude=False)
+        assert isinstance(k_axes, list)
+        assert len(k_axes) == 4
+        assert [arr.shape for arr in k_axes] == [(4,), (4,), (4,), (3,)]
+        k_mag = wavenumber_grid(shape_4d, dx, magnitude=True)
+        assert isinstance(k_mag, jax.Array)
+        assert k_mag.shape == (4, 4, 4, 3)
 
     def test_wavenumber_grid_mismatched_dx(self):
         """Test wavenumber grid with mismatched dx dimensions."""
