@@ -33,7 +33,7 @@ from opifex.neural.atomistic.foundation import (
     remap_element_table,
     trainable_filter,
 )
-from opifex.neural.atomistic.lora import LoRALinear
+from opifex.neural.atomistic.lora import apply_lora
 
 
 class TestRemapElementTable:
@@ -106,7 +106,7 @@ class _FineTuneNet(nnx.Module):
         super().__init__()
         self.backbone = nnx.Linear(3, 3, rngs=rngs)
         head = nnx.Linear(3, 1, rngs=rngs)
-        self.head = LoRALinear(head, rank=2, alpha=1.0, rngs=rngs)
+        self.head = apply_lora(head, rank=2, rngs=rngs)
 
     def __call__(self, x: jax.Array) -> jax.Array:
         return self.head(jax.nn.tanh(self.backbone(x)))
@@ -134,7 +134,7 @@ class TestFreezeBackbone:
         """Differentiating wrt the trainable filter zeroes backbone gradients."""
         model = _FineTuneNet(rngs=nnx.Rngs(0))
         # Move B so the head actually has a live gradient.
-        model.head.lora_b.set_value(0.1 * jnp.ones_like(model.head.lora_b[...]))
+        model.head.lora.lora_b.set_value(0.1 * jnp.ones_like(model.head.lora.lora_b[...]))
         config = FineTuneConfig()
         x = jax.random.normal(jax.random.PRNGKey(1), (4, 3))
 
@@ -144,7 +144,7 @@ class TestFreezeBackbone:
         assert not any("backbone" in str(path) for path in grad_paths)
         # LoRA gradients are present and nonzero.
         flat = dict(nnx.to_flat_state(grads))
-        lora_b_grad = flat[("head", "lora_b")][...]
+        lora_b_grad = flat[("head", "lora", "lora_b")][...]
         assert jnp.any(lora_b_grad != 0.0)
 
     def test_full_grad_does_touch_backbone(self) -> None:

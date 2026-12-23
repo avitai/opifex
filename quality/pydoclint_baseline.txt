@@ -313,10 +313,6 @@ src/opifex/neural/atomistic/heads/polarizability.py
 src/opifex/neural/atomistic/long_range.py
     DOC304: Class `LatentEwaldHead`: Class docstring has an argument/parameter section; please put it in the __init__() docstring
 --------------------
-src/opifex/neural/atomistic/lora.py
-    DOC304: Class `LoRALinear`: Class docstring has an argument/parameter section; please put it in the __init__() docstring
-    DOC305: Class `LoRALinear`: Class docstring has a "Raises" section; please put it in the __init__() docstring
---------------------
 src/opifex/neural/atomistic/multitask.py
     DOC304: Class `MultiTaskEnergyHead`: Class docstring has an argument/parameter section; please put it in the __init__() docstring
     DOC305: Class `MultiTaskEnergyHead`: Class docstring has a "Raises" section; please put it in the __init__() docstring
@@ -548,10 +544,6 @@ src/opifex/neural/quantum/hamiltonian/so2_convolution.py
     DOC305: Class `SO2PairInteractionLayer`: Class docstring has a "Raises" section; please put it in the __init__() docstring
 --------------------
 src/opifex/neural/quantum/neural_xc.py
-    DOC501: Method `MultiHeadAttention.__init__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `MultiHeadAttention.__init__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
-    DOC501: Method `MultiHeadAttention.__call__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `MultiHeadAttention.__call__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
     DOC501: Method `DensityFeatureExtractor.__call__` has raise statements, but the docstring does not have a "Raises" section
     DOC503: Method `DensityFeatureExtractor.__call__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
     DOC501: Method `NeuralXCFunctional.__call__` has raise statements, but the docstring does not have a "Raises" section
@@ -562,7 +554,6 @@ src/opifex/neural/quantum/vmc/wavefunctions/ferminet.py
     DOC305: Class `FermiNet`: Class docstring has a "Raises" section; please put it in the __init__() docstring
 --------------------
 src/opifex/neural/quantum/vmc/wavefunctions/psiformer.py
-    DOC304: Class `_MultiHeadSelfAttention`: Class docstring has an argument/parameter section; please put it in the __init__() docstring
     DOC304: Class `_AttentionLayer`: Class docstring has an argument/parameter section; please put it in the __init__() docstring
     DOC304: Class `PsiFormer`: Class docstring has an argument/parameter section; please put it in the __init__() docstring
     DOC305: Class `PsiFormer`: Class docstring has a "Raises" section; please put it in the __init__() docstring

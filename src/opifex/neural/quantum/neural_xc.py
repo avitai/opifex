@@ -31,108 +31,16 @@ References:
 * E. H. Lieb, S. Oxford, *Int. J. Quantum Chem.* **19**, 427 (1981).
 """
 
-import math
 from collections.abc import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
 from flax import nnx
 
+from opifex.neural.operators.physics.attention import (
+    precision_preserving_dot_product_attention,
+)
 from opifex.neural.quantum.dft._constraints import constrained_xc_energy_density
-
-
-class MultiHeadAttention(nnx.Module):
-    """Multi-head attention mechanism for non-local correlations in XC functionals.
-
-    Implements scaled dot-product attention to capture long-range electron correlations
-    that are crucial for accurate exchange-correlation energy predictions.
-    """
-
-    def __init__(
-        self,
-        features: int,
-        num_heads: int = 8,
-        dropout_rate: float = 0.0,
-        *,
-        rngs: nnx.Rngs,
-    ) -> None:
-        """Initialize multi-head attention with enhanced capabilities.
-
-        Args:
-            features: Number of input/output features
-            num_heads: Number of attention heads
-            dropout_rate: Dropout rate for attention weights
-            rngs: Random number generators for initialization
-        """
-        self.features = features
-        self.num_heads = num_heads
-        self.head_dim = features // num_heads
-        self.dropout_rate = dropout_rate
-
-        if features % num_heads != 0:
-            raise ValueError(f"Features {features} must be divisible by num_heads {num_heads}")
-
-        # Enhanced Query, Key, Value projections  handling
-        self.q_proj = nnx.Linear(features, features, rngs=rngs)
-        self.k_proj = nnx.Linear(features, features, rngs=rngs)
-        self.v_proj = nnx.Linear(features, features, rngs=rngs)
-        self.out_proj = nnx.Linear(features, features, rngs=rngs)
-
-        # Dropout for regularization
-        if dropout_rate > 0.0:
-            self.dropout = nnx.Dropout(rate=dropout_rate, rngs=rngs)
-
-        # Scale factor for numerical stability
-        self.scale = 1.0 / math.sqrt(self.head_dim)
-
-    def __call__(self, x: jax.Array) -> jax.Array:
-        """Apply multi-head attention with enhanced stability.
-
-        Args:
-            x: Input tensor [batch, seq_len, features]
-
-        Returns:
-            Attention output [batch, seq_len, features]
-        """
-        if x.ndim != 3:
-            raise ValueError(f"Expected 3D input tensor, got {x.ndim}D")
-
-        batch_size, seq_len, _ = x.shape
-
-        # Project to Q, K, V with input validation
-        q = self.q_proj(x)
-        k = self.k_proj(x)
-        v = self.v_proj(x)
-
-        # Reshape for multi-head attention
-        q = q.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
-        k = k.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
-        v = v.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
-
-        # Transpose for attention computation: [batch, heads, seq_len, head_dim]
-        q = jnp.transpose(q, (0, 2, 1, 3))
-        k = jnp.transpose(k, (0, 2, 1, 3))
-        v = jnp.transpose(v, (0, 2, 1, 3))
-
-        # Scaled dot-product attention with numerical stability
-        attn_weights = jnp.matmul(q, jnp.transpose(k, (0, 1, 3, 2))) * self.scale
-
-        # Apply softmax with numerical stability
-        attn_weights = nnx.softmax(attn_weights, axis=-1)
-
-        # Apply dropout if training
-        if self.dropout_rate > 0.0:
-            attn_weights = self.dropout(attn_weights)
-
-        # Apply attention to values
-        attn_output = jnp.matmul(attn_weights, v)
-
-        # Transpose back and reshape: [batch, seq_len, features]
-        attn_output = jnp.transpose(attn_output, (0, 2, 1, 3))
-        attn_output = attn_output.reshape(batch_size, seq_len, self.features)
-
-        # Final projection
-        return self.out_proj(attn_output)
 
 
 class DensityFeatureExtractor(nnx.Module):
@@ -300,8 +208,13 @@ class NeuralXCFunctional(nnx.Module):
 
         # Attention mechanism for non-local correlations
         if use_attention:
-            self.attention = MultiHeadAttention(
-                feature_dim, num_attention_heads, dropout_rate, rngs=rngs
+            self.attention = nnx.MultiHeadAttention(
+                num_heads=num_attention_heads,
+                in_features=feature_dim,
+                dropout_rate=dropout_rate,
+                decode=False,
+                attention_fn=precision_preserving_dot_product_attention,
+                rngs=rngs,
             )
 
         # Enhanced neural network layers with residual connections

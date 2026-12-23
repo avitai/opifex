@@ -39,7 +39,7 @@ from opifex.neural.atomistic.foundation import (
     trainable_filter,
 )
 from opifex.neural.atomistic.long_range import latent_ewald_energy, LatentEwaldHead
-from opifex.neural.atomistic.lora import apply_lora, LoRALinear
+from opifex.neural.atomistic.lora import apply_lora
 from opifex.neural.atomistic.multitask import MultiTaskEnergyHead, TASK_NAME_KEY
 from opifex.neural.atomistic.scale_shift import (
     AtomicScaleShift,
@@ -52,7 +52,6 @@ from opifex.neural.atomistic.training import (
     fit_atomistic,
     make_atomistic_train_step,
     make_scanned_epoch,
-    ParamEMA,
 )
 
 
@@ -65,13 +64,11 @@ __all__ = [
     "ChargeSpinConditioningConfig",
     "FineTuneConfig",
     "LatentEwaldHead",
-    "LoRALinear",
     "MultiTaskEnergyHead",
     "NequIP",
     "NequIPConfig",
     "PaiNN",
     "PaiNNConfig",
-    "ParamEMA",
     "SchNet",
     "SchNetConfig",
     "apply_lora",

@@ -55,13 +55,14 @@ Design notes
 from __future__ import annotations
 
 import logging
-import math
 
-import jax
 import jax.numpy as jnp
 from flax import nnx
 from jaxtyping import Array, Float  # noqa: TC002
 
+from opifex.neural.operators.physics.attention import (
+    precision_preserving_dot_product_attention,
+)
 from opifex.neural.quantum.vmc.wavefunctions._blocks import (
     construct_input_features,
     logdet_matmul,
@@ -69,65 +70,6 @@ from opifex.neural.quantum.vmc.wavefunctions._blocks import (
 
 
 logger = logging.getLogger(__name__)
-
-
-class _MultiHeadSelfAttention(nnx.Module):
-    """Multi-head self-attention over the electron index.
-
-    Scaled dot-product attention with separate bias-free query/key/value
-    projections and a bias-free output projection. Attention is computed over the
-    electron axis,
-    so a permutation of the electrons permutes the outputs identically.
-
-    Args:
-        feature_dim: Input (and output) embedding width.
-        num_heads: Number of attention heads.
-        head_dim: Per-head embedding width.
-        rngs: NNX random-number generators.
-    """
-
-    def __init__(
-        self,
-        *,
-        feature_dim: int,
-        num_heads: int,
-        head_dim: int,
-        rngs: nnx.Rngs,
-    ) -> None:
-        """Build the bias-free Q/K/V and output projections."""
-        self.num_heads = num_heads
-        self.head_dim = head_dim
-        self._scale = 1.0 / math.sqrt(head_dim)
-        inner = num_heads * head_dim
-        self.query = nnx.Linear(feature_dim, inner, use_bias=False, rngs=rngs)
-        self.key = nnx.Linear(feature_dim, inner, use_bias=False, rngs=rngs)
-        self.value = nnx.Linear(feature_dim, inner, use_bias=False, rngs=rngs)
-        self.out = nnx.Linear(inner, feature_dim, use_bias=False, rngs=rngs)
-
-    def __call__(self, x: Float[Array, "nelectron feature_dim"]) -> Array:
-        """Apply self-attention over the electron axis.
-
-        Args:
-            x: Per-electron embeddings of shape ``(nelectron, feature_dim)``.
-
-        Returns:
-            The attended embeddings of shape ``(nelectron, feature_dim)``.
-        """
-        nelectron = x.shape[0]
-
-        def split_heads(projection: Array) -> Array:
-            return projection.reshape(nelectron, self.num_heads, self.head_dim)
-
-        query = split_heads(self.query(x))
-        key = split_heads(self.key(x))
-        value = split_heads(self.value(x))
-
-        # Logits over (head, query electron, key electron).
-        logits = jnp.einsum("thd,Thd->htT", query, key) * self._scale
-        weights = jax.nn.softmax(logits, axis=-1)
-        attended = jnp.einsum("htT,Thd->thd", weights, value)
-        attended = attended.reshape(nelectron, self.num_heads * self.head_dim)
-        return self.out(attended)
 
 
 class _AttentionLayer(nnx.Module):
@@ -155,10 +97,14 @@ class _AttentionLayer(nnx.Module):
     ) -> None:
         """Build the attention sublayer, the tanh MLP and optional LayerNorms."""
         self.use_layer_norm = use_layer_norm
-        self.attention = _MultiHeadSelfAttention(
-            feature_dim=feature_dim,
+        self.attention = nnx.MultiHeadAttention(
             num_heads=num_heads,
-            head_dim=head_dim,
+            in_features=feature_dim,
+            qkv_features=num_heads * head_dim,
+            out_features=feature_dim,
+            use_bias=False,
+            decode=False,
+            attention_fn=precision_preserving_dot_product_attention,
             rngs=rngs,
         )
         self.mlp_layers = nnx.List([])
