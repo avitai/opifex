@@ -6,19 +6,12 @@ rotations and rigid transformations (Solà, Deray & Atchuthan 2018), along with
 proper principal-axis frame rotations for multi-start rigid alignment.
 """
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
+from jax.typing import DTypeLike
 from substrax.math import safe_atan2, safe_norm, safe_sqrt, working_float_dtype
 
 from opifex.linalg import safe_eigh, safe_svd
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 
 def _valid_mask_and_weights(

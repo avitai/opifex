@@ -44,18 +44,12 @@ References:
   functions of large matrices* (differentiable Lanczos / Arnoldi).
 """
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 
 from opifex.linalg import orthogonalize_icgs2
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 _BREAKDOWN_EPS_SCALE = 100.0

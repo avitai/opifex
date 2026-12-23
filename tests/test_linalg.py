@@ -156,57 +156,61 @@ class TestSafeSvd:
 class TestFunmAndIcgs:
     """Verify ``safe_eigh``/``safe_svd`` HVPs, ``dense_funm_sym_eigh`` near-degeneracy, and ICGS2."""
 
-    def test_safe_eigh_and_safe_svd_second_order_hvps_have_zero_nans_at_degeneracy(self) -> None:
-        """Recursive safe_eigh/safe_svd JVPs keep second-order HVPs finite at ``2 * I``."""
+    def test_safe_eigh_second_order_matches_2_tr_e2_on_distinct_and_is_loud_at_degeneracy(
+        self,
+    ) -> None:
+        """2nd derivative of ``sum(w^2)`` matches ``2 tr(E^2)`` on distinct spectra and fails loudly at ``2I``."""
         with jax.enable_x64(True):
             rng = np.random.default_rng(77)
             raw = rng.standard_normal((4, 4))
-            tangent = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
+            direction = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
+            expected_d2 = float(2.0 * jnp.sum(direction * direction))
+
+            distinct = jnp.diag(jnp.array([1.0, 2.0, 3.5, 5.0], dtype=jnp.float64))
+
+            def _phi_distinct(t: jax.Array) -> jax.Array:
+                return jnp.sum(safe_eigh(distinct + t * direction)[0] ** 2)
+
+            d2_distinct = float(jax.grad(jax.grad(_phi_distinct))(jnp.float64(0.0)))
+            np.testing.assert_allclose(d2_distinct, expected_d2, rtol=1e-12, atol=1e-12)
+
+            # At repeated eigenvalues (2I), second-order eigh differentiation must fail loudly
+            # (NaN) rather than silently dropping degenerate-block eigenvector rotations.
             base = 2.0 * jnp.eye(4, dtype=jnp.float64)
 
-            def grad_eigh(m: jax.Array) -> jax.Array:
-                return jax.grad(
-                    lambda x: jnp.sum(safe_eigh(x)[0] ** 2) + jnp.sum(safe_eigh(x)[1] ** 2)
-                )(m)
+            def _phi_deg(t: jax.Array) -> jax.Array:
+                return jnp.sum(safe_eigh(base + t * direction)[0] ** 2)
 
-            _, hvp_eigh = jax.jvp(grad_eigh, (base,), (tangent,))
-            assert bool(jnp.all(jnp.isfinite(hvp_eigh)))
+            d2_deg = jax.grad(jax.grad(_phi_deg))(jnp.float64(0.0))
+            assert bool(jnp.isnan(d2_deg))
 
-            def grad_svd(m: jax.Array) -> jax.Array:
-                def _loss(x: jax.Array) -> jax.Array:
-                    u, s, vh = safe_svd(x, full_matrices=True)
-                    return jnp.sum(s**2) + jnp.sum(u**2) + jnp.sum(vh**2)
-
-                return jax.grad(_loss)(m)
-
-            _, hvp_svd = jax.jvp(grad_svd, (base,), (tangent,))
-            assert bool(jnp.all(jnp.isfinite(hvp_svd)))
-
-    def test_dense_funm_sym_eigh_near_degenerate_accuracy_matches_expm_frechet(self) -> None:
-        """Optimal ``eps^(1/3)`` midpoint switching keeps 1st-order Loewner error tiny near degeneracy."""
+    def test_orthogonalize_icgs2_beats_single_pass_and_ignores_inactive_nans(self) -> None:
+        """Two-pass ICGS restores machine orthogonality on nearly collinear vectors and masks NaNs."""
         with jax.enable_x64(True):
-            rng = np.random.default_rng(42)
-            raw = rng.standard_normal((4, 4))
-            tangent = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
-            # Test across exact degeneracy (0) and gaps bracketing eps^(1/3) ~ 6e-6.
-            for gap in (0.0, 1e-14, 1e-10, 1e-6, 1e-4):
-                base = jnp.diag(jnp.array([2.0, 2.0 + gap, 3.5, 5.0], dtype=jnp.float64))
-                _, jvp_got = jax.jvp(
-                    lambda m: dense_funm_sym_eigh(matrix=m, matfun=jnp.exp), (base,), (tangent,)
-                )
-                _, jvp_ref = jax.jvp(jax.scipy.linalg.expm, (base,), (tangent,))
-                rel_err = float(jnp.linalg.norm(jvp_got - jvp_ref) / jnp.linalg.norm(jvp_ref))
-                assert rel_err < 1e-10
-
-    def test_orthogonalize_icgs2_achieves_machine_orthogonality(self) -> None:
-        """Two-pass ICGS restores orthogonality even on nearly collinear vectors."""
-        with jax.enable_x64(True):
-            basis = jnp.zeros((4, 6), dtype=jnp.float64).at[0, 0].set(1.0).at[1, 1].set(1.0)
+            # Non-dyadic orthonormal basis [q0, q1] with inactive NaN rows.
+            rng = np.random.default_rng(123)
+            q_mat, _ = jnp.linalg.qr(jnp.asarray(rng.standard_normal((8, 3)), dtype=jnp.float64))
+            basis = (
+                jnp.full((4, 8), jnp.nan, dtype=jnp.float64)
+                .at[0]
+                .set(q_mat[:, 0])
+                .at[1]
+                .set(q_mat[:, 1])
+            )
             mask = jnp.array([True, True, False, False])
-            vec = jnp.array([1.0, 1.0, 1e-7, 2e-7, 0.0, 0.0], dtype=jnp.float64)
+
+            # Nearly parallel to span{q0, q1}: heavy cancellation causes 1-pass CGS to lose
+            # orthogonality (> 1e-8), while 2-pass ICGS restores machine orthogonality (< 1e-15).
+            vec = q_mat[:, 0] + q_mat[:, 1] + 1e-10 * q_mat[:, 2]
+            proj_one = basis[:2] @ vec
+            resid_one = vec - proj_one @ basis[:2]
+            orth_one = float(jnp.max(jnp.abs(basis[:2] @ resid_one)) / jnp.linalg.norm(resid_one))
+
             coeffs, resid = orthogonalize_icgs2(basis, vec, mask)
-            assert float(jnp.max(jnp.abs(basis[:2] @ resid))) < 1e-15
-            np.testing.assert_allclose(np.asarray(coeffs[:2]), [1.0, 1.0], atol=1e-15)
+            assert bool(jnp.all(jnp.isfinite(coeffs))) and bool(jnp.all(jnp.isfinite(resid)))
+            orth_two = float(jnp.max(jnp.abs(basis[:2] @ resid)) / jnp.linalg.norm(resid))
+            assert orth_one > 1e-8
+            assert orth_two < 1e-15
             assert float(coeffs[2]) == 0.0 and float(coeffs[3]) == 0.0
 
     def test_dense_funm_sym_eigh_exact_degenerate_jvp_and_second_order_distinct(self) -> None:

@@ -31,10 +31,9 @@ References:
   functions of large matrices*.
 """
 
-from __future__ import annotations
-
 import functools
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import cast
 
 import jax
 import jax.numpy as jnp
@@ -42,10 +41,6 @@ import jax.scipy.linalg as jsp_linalg
 
 from opifex.linalg import safe_eigh
 from opifex.uncertainty.linalg.krylov import arnoldi_hessenberg, lanczos_tridiag
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
@@ -77,10 +72,17 @@ def _sym_funm_jvp(
     one = jnp.asarray(1.0, dtype=dtype)
     half = jnp.asarray(0.5, dtype=dtype)
     diff_lam = eigvals[:, None] - eigvals[None, :]
-    scale = jnp.maximum(one, jnp.max(jnp.abs(eigvals)))
-    # Optimal truncation-vs-rounding balance for O(h^2) midpoint derivative: h ~ eps^(1/3).
-    tol = jnp.asarray(float(jnp.finfo(dtype).eps) ** (1.0 / 3.0), dtype=dtype) * scale
-    distinct = jnp.abs(diff_lam) > tol
+    pair_scale = jnp.maximum(jnp.abs(eigvals[:, None]), jnp.abs(eigvals[None, :]))
+    f_scale = jnp.maximum(jnp.abs(f_vals[:, None]), jnp.abs(f_vals[None, :]))
+    eps_cbrt = jnp.asarray(float(jnp.finfo(dtype).eps) ** (1.0 / 3.0), dtype=dtype)
+    # Local per-pair relative-gap threshold (balancing O(h^2) midpoint truncation against
+    # O(eps / h) divided-difference cancellation), plus a smooth-at-zero guard for functions
+    # such as exp near lambda = 0 where |f(a) - f(b)| << max(|f(a)|, |f(b)|).
+    distinct_rel = jnp.abs(diff_lam) > eps_cbrt * pair_scale
+    near_zero_smooth = (jnp.abs(diff_lam) <= eps_cbrt) & (
+        jnp.abs(f_vals[:, None] - f_vals[None, :]) <= eps_cbrt * f_scale
+    )
+    distinct = distinct_rel & (~near_zero_smooth)
     safe_diff = jnp.where(distinct, diff_lam, one)
     div_diff = (f_vals[:, None] - f_vals[None, :]) / safe_diff
 
@@ -142,8 +144,7 @@ def dense_funm_schur(
     """
 
     def _apply(matrix: jax.Array) -> jax.Array:
-        result = jsp_linalg.funm(matrix, matfun, disp=True)
-        return result[0] if isinstance(result, tuple) else result
+        return cast("jax.Array", jsp_linalg.funm(matrix, matfun, disp=True))
 
     return _apply
 
@@ -192,6 +193,12 @@ def funm_arnoldi(
     Defaults to :func:`dense_funm_pade_exp` (Padé matrix exponential), which lowers
     on CPU, CUDA, and TPU and stays exact on defective matrices; pass
     :func:`dense_funm_schur` for general analytic scalar functions on CPU.
+
+    Note:
+        Forward values remain exact through lucky/exact Krylov breakdown (including
+        ``num_matvecs == dim``). Reverse-mode differentiation requires ``num_matvecs``
+        strictly below the Krylov breakdown dimension because differentiating the
+        norm of an exact zero residual yields a ``0 / 0`` VJP.
 
     Args:
         matvec: callable mapping ``(dim,)`` to ``(dim,)``.
