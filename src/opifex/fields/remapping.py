@@ -117,61 +117,61 @@ def _monotone_gamma_weights(
     f_min: jax.Array,
     f_max: jax.Array,
     *,
-    newton_iters: int = 8,
+    newton_iters: int = 20,
 ) -> jax.Array:
-    """Solve Taylor (2024, Eq. 20 & App. B Eqs. B2-B11) bounds-preserving shift weights."""
+    """Solve safeguarded Newton-bisection headroom weights preserving ``[f_min, f_max]`` exactly."""
     dtype = prelim.dtype
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
-    two = jnp.asarray(2.0, dtype=dtype)
+    half = jnp.asarray(0.5, dtype=dtype)
     eps = jnp.asarray(float(jnp.finfo(dtype).eps), dtype=dtype)
 
     span = f_max - f_min
     active_span = span > eps
     safe_span = jnp.where(active_span, span, one)
-    psi = jnp.clip((two * prelim - f_max - f_min) / safe_span, -one, one)
-    delta_psi = (two * delta_mean) / safe_span
+    need_inc = delta_mean > zero
+    abs_dm = jnp.abs(delta_mean)
 
-    # Select the most constrained interior extreme psi_e per Appendix B (Eq. B9).
-    active_dst = dst_weight > zero
-    inc_mask = active_dst & (psi < (one - eps))
-    dec_mask = active_dst & (psi > (-one + eps))
-    psi_max = jnp.max(jnp.where(inc_mask, psi, -one))
-    psi_min = jnp.min(jnp.where(dec_mask, psi, one))
-    need_inc = delta_psi > zero
-    psi_e = jnp.where(need_inc, psi_max, psi_min)
-    abs_psi_e = jnp.abs(psi_e)
-    abs_dpsi = jnp.abs(delta_psi)
+    # Signed normalized headroom u in [0, 1] toward the binding extremum (f_max or f_min).
+    u = jnp.clip(jnp.where(need_inc, f_max - prelim, prelim - f_min) / safe_span, zero, one)
+    active = dst_weight > zero
+    min_u_all = jnp.min(jnp.where(active, u, one))
+    abs_du = abs_dm / safe_span
+    uniform_ok = (abs_du <= min_u_all) | (~active_span) | (abs_dm <= zero)
 
-    # Check if uniform shift (mu = 0) already respects bounds (Eq. B1).
-    uniform_ok = abs_dpsi <= (one - abs_psi_e)
-    one_m_psi2 = jnp.maximum(one - psi * psi, eps)
-    one_m_e2 = jnp.maximum(one - psi_e * psi_e, eps)
+    interior = active & (u > eps)
+    u_min = jnp.min(jnp.where(interior, u, one))
+    safe_u = jnp.where(interior, u, one)
+    log_u = jnp.where(interior, jnp.log(safe_u), zero)
+    log_umin = jnp.log(jnp.maximum(u_min, eps))
+    w_sum = jnp.maximum(jnp.sum(jnp.where(active, dst_weight, zero)), eps)
+    log_abs_du = jnp.log(jnp.maximum(abs_du, eps))
 
-    # Initial exponent estimate mu_0 (Eq. B9).
-    ratio_0 = jnp.maximum((one - abs_psi_e) / jnp.maximum(abs_dpsi, eps), eps)
-    denom_0 = jnp.minimum(jnp.log(one_m_e2), -eps)
-    mu_init = jnp.clip(jnp.log(ratio_0) / denom_0, zero, jnp.asarray(64.0, dtype=dtype))
-    mu_init = jnp.where(uniform_ok | (~active_span), zero, mu_init)
+    def _wmean(val: jax.Array) -> jax.Array:
+        """Compute active destination-weighted mean."""
+        return jnp.sum(jnp.where(active, val * dst_weight, zero)) / w_sum
 
-    def newton_step(_i: jax.Array, mu: jax.Array) -> jax.Array:
-        """One log-space damped update for exponent ``mu`` (Eqs. B10-B11)."""
-        g_dot = jnp.power(one_m_psi2, mu)
-        g_e = jnp.power(one_m_e2, mu)
-        g_bar = jnp.maximum(_weighted_mean(g_dot, dst_weight), eps)
-        alpha = (g_e * abs_dpsi) / jnp.maximum(g_bar * (one - abs_psi_e), eps)
-        log_g = jnp.log(one_m_psi2)
-        log_ge = jnp.log(one_m_e2)
-        mean_g_log_g = _weighted_mean(g_dot * log_g, dst_weight) / g_bar
-        slope = alpha * log_ge - mean_g_log_g
-        safe_slope = jnp.where(jnp.abs(slope) > eps, slope, one)
-        step = jnp.clip((alpha - one) / safe_slope, -jnp.asarray(0.5, dtype=dtype), two)
-        mu_next = jnp.clip(mu * (one + step), zero, jnp.asarray(128.0, dtype=dtype))
-        return jnp.where((alpha > one) & (mu > zero), mu_next, mu)
+    # For mu in [0, 1], alpha(mu) = (u_min^(mu-1) / mean(u^mu)) * abs_du is strictly decreasing
+    # with alpha(0) > 1 >= alpha(1) for every feasible global mean in [f_min, f_max].
+    def _bracketed_newton(
+        _i: jax.Array, state: tuple[jax.Array, jax.Array, jax.Array]
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        """Safeguarded Newton-bisection step for monotone weight exponent mu."""
+        lo, hi, mu = state
+        g = jnp.where(interior, jnp.power(safe_u, mu), zero)
+        g_bar = jnp.maximum(_wmean(g), eps)
+        log_alpha = (mu - one) * log_umin - jnp.log(g_bar) + log_abs_du
+        lo_new = jnp.where(log_alpha > zero, mu, lo)
+        hi_new = jnp.where(log_alpha <= zero, mu, hi)
+        slope = log_umin - _wmean(g * log_u) / g_bar
+        newton_cand = mu - log_alpha / jnp.where(slope < -eps, slope, -one)
+        in_bracket = (newton_cand > lo_new) & (newton_cand < hi_new)
+        mu_next = jnp.where(in_bracket, newton_cand, half * (lo_new + hi_new))
+        return lo_new, hi_new, mu_next
 
-    mu_fin = jax.lax.fori_loop(0, newton_iters, newton_step, mu_init)
-    gamma = jnp.power(one_m_psi2, mu_fin)
-    return jnp.where(uniform_ok | (~active_span), jnp.ones_like(prelim), gamma)
+    _, hi_fin, _ = jax.lax.fori_loop(0, newton_iters, _bracketed_newton, (zero, one, half))
+    gamma = jnp.where(interior, jnp.power(safe_u, hi_fin), zero)
+    return jnp.where(uniform_ok, jnp.ones_like(prelim), gamma)
 
 
 def _apply_post_correction(

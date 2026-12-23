@@ -63,7 +63,7 @@ def _sym_funm_jvp(
     dsym = 0.5 * (dmatrix + dmatrix.T)
     eigvals, eigvecs = safe_eigh(sym)
     f_vals = matfun(eigvals)
-    f_mat = jnp.matmul(eigvecs * f_vals[None, :], eigvecs.T, precision=jax.lax.Precision.HIGHEST)
+    f_mat = _sym_funm_impl(sym, matfun)
 
     dtype = eigvals.dtype
     one = jnp.asarray(1.0, dtype=dtype)
@@ -103,8 +103,10 @@ def dense_funm_sym_eigh(
 
     Computes ``U @ diag(matfun(eigvals)) @ U.T`` where ``eigvals, U`` are
     the eigenvalues and orthonormal eigenvectors of ``matrix``, using a
-    Daleckii-Krein divided-difference custom JVP so derivatives remain exact
-    even on repeated eigenvalues. ``matfun`` must be jittable and broadcast
+    Daleckii-Krein divided-difference custom JVP so first-order derivatives
+    remain exact even on repeated eigenvalues. For arbitrary-order derivatives
+    of SPD matrix roots on degenerate spectra, prefer :func:`opifex.linalg.spd_sqrt`
+    and :func:`opifex.linalg.spd_inv_sqrt`. ``matfun`` must be jittable and broadcast
     over the eigenvalue array.
     """
     return _sym_funm_impl(matrix, matfun)

@@ -117,14 +117,14 @@ def _matern32_radial_jvp(
     primals: tuple[jax.Array],
     tangents: tuple[jax.Array],
 ) -> tuple[jax.Array, jax.Array]:
+    """Exact JVP for ``_matern32_radial`` including zero lag."""
     (sqdist,) = primals
     (d_sqdist,) = tangents
     safe_u = jnp.maximum(sqdist, 0.0)
     r = jnp.where(safe_u > 0.0, jnp.sqrt(jnp.where(safe_u > 0.0, 3.0 * safe_u, 1.0)), 0.0)
-    exp_neg_r = jnp.exp(-r)
-    primal_out = (1.0 + r) * exp_neg_r
+    primal_out = _matern32_radial(sqdist)
     # Exact d/du [(1 + sqrt(3 u)) exp(-sqrt(3 u))] = -(3/2) exp(-sqrt(3 u)) for all u >= 0.
-    tangent_out = (-1.5 * exp_neg_r) * d_sqdist
+    tangent_out = (-1.5 * jnp.exp(-r)) * d_sqdist
     return primal_out, tangent_out
 
 
@@ -143,14 +143,15 @@ def _matern52_radial_jvp(
     primals: tuple[jax.Array],
     tangents: tuple[jax.Array],
 ) -> tuple[jax.Array, jax.Array]:
+    """Exact JVP for ``_matern52_radial`` delegating to ``_matern32_radial``."""
     (sqdist,) = primals
     (d_sqdist,) = tangents
-    safe_u = jnp.maximum(sqdist, 0.0)
-    r = jnp.where(safe_u > 0.0, jnp.sqrt(jnp.where(safe_u > 0.0, 5.0 * safe_u, 1.0)), 0.0)
-    primal_out = (1.0 + r + (5.0 / 3.0) * safe_u) * jnp.exp(-r)
+    primal_out = _matern52_radial(sqdist)
     # Exact d/du [(1 + sqrt(5 u) + 5 u / 3) exp(-sqrt(5 u))]
     #   = -(5/6) (1 + sqrt(5 u)) exp(-sqrt(5 u)) = -(5/6) * _matern32_radial((5/3) * u).
-    tangent_out = (-(5.0 / 6.0) * _matern32_radial((5.0 / 3.0) * safe_u)) * d_sqdist
+    # Pass sqdist directly (no maximum(..., 0.0) subgradient 0.5 kink at u = 0) so higher-order
+    # derivatives through _matern32_radial remain exact at zero lag.
+    tangent_out = (-(5.0 / 6.0) * _matern32_radial((5.0 / 3.0) * sqdist)) * d_sqdist
     return primal_out, tangent_out
 
 

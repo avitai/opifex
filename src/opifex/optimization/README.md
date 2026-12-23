@@ -8,7 +8,6 @@ This package provides advanced optimization algorithms for scientific machine le
 
 - **`meta_optimization/`**: Modular meta-optimization package with L2O algorithms
   - `config.py`: Meta-optimizer configuration system
-  - `schedulers.py`: Adaptive learning rate scheduling
   - `warm_starting.py`: Parameter transfer strategies
   - `neural_learner.py`: Neural network-based meta-learning optimizer (LearnToOptimize)
   - `monitoring.py`: Performance monitoring and analytics
@@ -35,7 +34,6 @@ The meta-optimization package (`opifex/optimization/meta_optimization/`) is spli
 into focused modules and provides:
 
 - **MetaOptimizerConfig** - Configuration system for meta-optimization algorithms
-- **AdaptiveLearningRateScheduler** - Multiple scheduling strategies (cosine annealing, linear, exponential)
 - **WarmStartingStrategy** - Parameter transfer and similarity-based warm-starting
 - **LearnToOptimize (L2O)** - Neural meta-learning optimization engine using FLAX NNX
 - **PerformanceMonitor** - Performance tracking and analytics
@@ -88,31 +86,6 @@ l2o = LearnToOptimize(config=config, rngs=nnx.Rngs(42))
 # Use for optimization problem
 params = {"weights": jnp.ones((10, 1)), "bias": jnp.zeros((1,))}
 optimized_params = l2o.optimize(params, objective_fn, num_steps=1000)
-```
-
-### Adaptive Learning Rate Scheduling
-
-```python
-from opifex.optimization.meta_optimization import AdaptiveLearningRateScheduler
-
-# Create adaptive scheduler
-scheduler = AdaptiveLearningRateScheduler(
-    initial_lr=1e-3,
-    strategy="cosine_annealing",
-    adaptation_frequency=10,
-    performance_threshold=0.01
-)
-
-# Use in training loop
-for epoch in range(num_epochs):
-    # Compute loss and update parameters
-    loss = compute_loss(params, data)
-
-    # Adapt learning rate based on performance
-    current_lr = scheduler.adapt(loss, epoch)
-
-    # Update parameters with adapted learning rate
-    params = update_params(params, gradients, current_lr)
 ```
 
 ### Warm-Starting Strategy

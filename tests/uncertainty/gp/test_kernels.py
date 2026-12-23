@@ -701,3 +701,39 @@ def test_matern_variance_gradients_across_exact_laplace_svgp_and_multi_fidelity_
                 )
             )
         )
+
+
+def test_matern52_fourth_order_zero_lag_derivative_is_exact() -> None:
+    """Verify exact 2nd- and 4th-order zero-lag AD on Matern-5/2 (no 0.5 subgradient bias)."""
+    with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        x0 = jnp.float64(0.37)
+        ls = 0.65
+        os = 1.25
+
+        def k_scalar(a: jax.Array, b: jax.Array) -> jax.Array:
+            return matern52_kernel(
+                a.reshape(1, 1), b.reshape(1, 1), lengthscale=ls, output_scale=os
+            )[0, 0]
+
+        d1 = jax.grad(k_scalar, argnums=0)
+        d2 = jax.grad(d1, argnums=0)
+        d3 = jax.grad(d2, argnums=0)
+        d4 = jax.grad(d3, argnums=0)
+        d4_mixed = jax.grad(jax.grad(d2, argnums=1), argnums=1)
+
+        val_d2 = float(d2(x0, x0))
+        val_d4 = float(d4(x0, x0))
+        val_d4_mixed = float(d4_mixed(x0, x0))
+
+        with localcontext() as ctx:
+            ctx.prec = 60
+            d_ls = Decimal(ls)
+            d_os = Decimal(os)
+            exact_d2 = float(-(Decimal(5) * d_os * d_os) / (Decimal(3) * d_ls * d_ls))
+            exact_d4 = float((Decimal(25) * d_os * d_os) / (d_ls**4))
+
+        # Condition numbers w.r.t. (ls, os): 2 + 2 = 4 for d2, 4 + 2 = 6 for d4.
+        assert abs(val_d2 - exact_d2) / (4.0 * abs(exact_d2) * u_64) < _LAPACK_C
+        assert abs(val_d4 - exact_d4) / (6.0 * abs(exact_d4) * u_64) < _LAPACK_C
+        assert abs(val_d4_mixed - exact_d4) / (6.0 * abs(exact_d4) * u_64) < _LAPACK_C

@@ -290,7 +290,8 @@ def _imex_stage_increment(
     newton_iterations: int,
 ) -> jax.Array:
     """Compute one increment-space IMEX-ARK step delta ``y_{n+1} - y_n``."""
-    dt = t_next - t_curr
+    dt = (t_next - t_curr).astype(y_k.dtype)
+    t_dtype = t_curr.dtype
     dtype = y_k.dtype
     dim = y_k.shape[0]
     eye = jnp.eye(dim, dtype=dtype)
@@ -320,7 +321,9 @@ def _imex_stage_increment(
                 z_base = z_base + (dt * jnp.asarray(a_i, dtype=dtype)) * k_imp[prev_idx]
 
         node = tableau.c_nodes[stage_idx]
-        t_stage = t_next if node == 1.0 else t_curr + jnp.asarray(node, dtype=dtype) * dt
+        t_stage = (
+            t_next if node == 1.0 else t_curr + jnp.asarray(node, dtype=t_dtype) * (t_next - t_curr)
+        )
         diag_a = jnp.asarray(tableau.diag_implicit[stage_idx], dtype=dtype)
         dt_diag = dt * diag_a
         lu_piv = shared_lu if shared_lu is not None else jsp_linalg.lu_factor(eye - dt_diag * jac)
@@ -372,9 +375,10 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
         _validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
 
         dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
+        time_dtype = jnp.finfo(dtype).dtype
         y0_vec, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
-        t0 = jnp.asarray(problem.t0, dtype=dtype)
-        t1 = jnp.asarray(problem.t1, dtype=dtype)
+        t0 = jnp.asarray(problem.t0, dtype=time_dtype)
+        t1 = jnp.asarray(problem.t1, dtype=time_dtype)
 
         def explicit_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
             dy_flat, _ = ravel_pytree(problem.explicit_field(tau, unravel(u_vec), problem.args))

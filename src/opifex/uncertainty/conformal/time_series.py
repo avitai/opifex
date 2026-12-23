@@ -217,6 +217,8 @@ class ConformalPIDState:
 
     Attributes:
         quantile: Current conformal threshold iterate :math:`q_t`.
+        last_threshold: Most recently issued combined P + I + D threshold
+            :math:`q_t^{\text{PID}} = q_t + I_t + r_t` used for closed-loop error feedback.
         err_sum: High-order part of the compensated cumulative miscoverage error.
         err_comp: Neumaier low-order compensation term for ``err_sum``.
         step: Integer step counter :math:`t \ge 0` (used for optional power-law decay).
@@ -232,6 +234,7 @@ class ConformalPIDState:
     """
 
     quantile: jax.Array
+    last_threshold: jax.Array
     err_sum: jax.Array
     err_comp: jax.Array
     step: jax.Array
@@ -252,6 +255,7 @@ def conformal_pid_init(
     integral_scale: float = 0.0,
     saturation_const: float = 0.0,
     decay_power: float = 0.0,
+    init_scorecast: jax.Array | float = 0.0,
     dtype: DTypeLike | None = None,
 ) -> ConformalPIDState:
     r"""Initialize a :class:`ConformalPIDState` with Dekker-split ``target_alpha``.
@@ -264,6 +268,7 @@ def conformal_pid_init(
         saturation_const: Tangent saturation constant :math:`c_{\text{sat}} \ge 0`
             (``0.0`` uses linear integral feedback).
         decay_power: Power-law learning-rate decay exponent in ``[0, 1]``.
+        init_scorecast: Initial forecast term :math:`r_0` included in ``last_threshold``.
         dtype: Optional floating dtype (inferred from ``init_quantile`` if ``None``).
 
     Returns:
@@ -286,6 +291,7 @@ def conformal_pid_init(
     zero = jnp.zeros_like(q0)
     return ConformalPIDState(
         quantile=q0,
+        last_threshold=q0 + jnp.asarray(init_scorecast, dtype=q0.dtype),
         err_sum=zero,
         err_comp=zero,
         step=jnp.zeros((), dtype=jnp.int32),
@@ -305,11 +311,12 @@ def conformal_pid_update(
     score: jax.Array,
     scorecast: jax.Array | float = 0.0,
 ) -> tuple[ConformalPIDState, jax.Array]:
-    """Perform one Conformal PID update and return ``(next_state, next_threshold)``.
+    """Perform one closed-loop Conformal PID update and return ``(next_state, next_threshold)``.
 
     Args:
         state: Current :class:`ConformalPIDState`.
-        score: Observed nonconformity score :math:`s_t`.
+        score: Observed nonconformity score :math:`s_t`. Non-finite scores propagate ``NaN``
+            rather than silently registering as covered.
         scorecast: Optional forecast adjustment :math:`r_{t+1}` (D-term, default ``0.0``).
 
     Returns:
@@ -322,7 +329,10 @@ def conformal_pid_update(
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
 
-    err_t = jnp.where(score_arr > state.quantile, one, zero)
+    # Closed-loop miscoverage indicator against the full issued P + I + D threshold;
+    # propagate non-finite scores without constructing an eager NaN literal.
+    raw_err = jnp.where(score_arr > state.last_threshold, one, zero)
+    err_t = jnp.where(jnp.isfinite(score_arr), raw_err, score_arr)
     a_hi = jnp.asarray(state.alpha_hi, dtype=dtype)
     a_lo = jnp.asarray(state.alpha_lo, dtype=dtype)
 
@@ -355,14 +365,16 @@ def conformal_pid_update(
     else:
         i_term = ki * err_total
 
+    next_threshold = q_next + i_term + scorecast_arr
     next_state = dc.replace(
         state,
         quantile=q_next,
+        last_threshold=next_threshold,
         err_sum=err_sum_next,
         err_comp=err_comp_next,
         step=step_next,
     )
-    return next_state, q_next + i_term + scorecast_arr
+    return next_state, next_threshold
 
 
 def conformal_pid_predict(
@@ -536,8 +548,9 @@ def dtaci_update(
     gammas = jnp.asarray(state.gammas, dtype=dtype)
     k = len(state.gammas)
 
-    # Pinball loss per expert (Gibbs & Candès 2024 §2.2).
-    diff = beta - state.expert_alphas
+    # Pinball loss per expert (Gibbs & Candès 2024 §2.2) using full compensated alpha.
+    eff_alphas = state.expert_alphas + state.expert_comps
+    diff = beta - eff_alphas
     losses = alpha * diff - jnp.minimum(zero, diff)
 
     # Log-space exponential weights + fixed-share mixing (Herbster & Warmuth 1998).
@@ -553,11 +566,15 @@ def dtaci_update(
         next_log_w = post_log_w
 
     # Per-expert ACI updates with Neumaier + Dekker split (avoiding 1.0 - a_hi rounding).
-    err_k = jnp.where(state.expert_alphas > beta, one, zero)
+    err_k = jnp.where(eff_alphas > beta, one, zero)
     a0, c0 = _neumaier_scalar(state.expert_alphas, state.expert_comps, -gammas * err_k)
     a1, c1 = _neumaier_scalar(a0, c0, gammas * a_hi)
-    next_alphas, next_comps = _neumaier_scalar(a1, c1, gammas * a_lo)
-    next_alphas = jnp.clip(next_alphas, zero, one)
+    raw_alphas, raw_comps = _neumaier_scalar(a1, c1, gammas * a_lo)
+    eff_next = raw_alphas + raw_comps
+    below = eff_next <= zero
+    above = eff_next >= one
+    next_alphas = jnp.where(below, zero, jnp.where(above, one, raw_alphas))
+    next_comps = jnp.where(below | above, zero, raw_comps)
 
     probs = jnp.exp(next_log_w)
     next_agg_alpha = jnp.sum(probs * (next_alphas + next_comps))

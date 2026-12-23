@@ -66,8 +66,8 @@ def test_conformal_pid_tracking_saturation_decay_and_predict() -> None:
     )
 
     def step(state, score):
+        covered = score <= state.last_threshold
         next_state, thresh = conformal_pid_update(state=state, score=score, scorecast=0.25)
-        covered = score <= (state.quantile + jnp.float32(0.25))
         return next_state, (thresh, covered)
 
     final_state, (thresholds, covered) = jax.jit(lambda s, xs: jax.lax.scan(step, s, xs))(
@@ -85,6 +85,46 @@ def test_conformal_pid_tracking_saturation_decay_and_predict() -> None:
     interval = conformal_pid_predict(state=final_state, predictions=preds, scorecast=0.25)
     assert interval.method == "conformal_pid"
     assert bool(jnp.all(interval.upper > interval.lower))
+
+
+def test_conformal_pid_closed_loop_i_d_feedback_and_nan_propagation() -> None:
+    """Conformal PID feeds full P+I+D threshold back into err_t and propagates NaN scores."""
+    # 1. Pure integral feedback (learning_rate=0, integral_scale=1.0) on constant score 5.0
+    # must settle around the constant score instead of winding up unboundedly.
+    init_i = conformal_pid_init(
+        init_quantile=jnp.float32(0.0),
+        target_alpha=0.1,
+        learning_rate=0.0,
+        integral_scale=1.0,
+        dtype=jnp.float32,
+    )
+    const_scores = jnp.full((80,), 5.0, dtype=jnp.float32)
+
+    def step_i(state, score):
+        next_state, thresh = conformal_pid_update(state=state, score=score)
+        return next_state, thresh
+
+    final_i, thresh_i = jax.jit(lambda s, xs: jax.lax.scan(step_i, s, xs))(init_i, const_scores)
+    assert abs(float(final_i.last_threshold) - 5.0) <= 1.2
+    assert float(jnp.max(thresh_i)) < 7.0
+
+    # 2. Exact scorecast (D-term = 10.0) already covers score = 10.0 -> err_t = 0, so quantile
+    # decreases rather than mistaking score > q_t (= 0.0) as a miscoverage.
+    init_d = conformal_pid_init(
+        init_quantile=jnp.float32(0.0),
+        target_alpha=0.1,
+        learning_rate=0.2,
+        integral_scale=0.0,
+        init_scorecast=10.0,
+        dtype=jnp.float32,
+    )
+    next_d, _ = conformal_pid_update(state=init_d, score=jnp.float32(10.0), scorecast=10.0)
+    assert float(next_d.quantile) < 0.0
+
+    # 3. NaN score propagates NaN into err_sum/quantile/threshold rather than registering covered.
+    nan_state, nan_thresh = conformal_pid_update(state=init_i, score=jnp.float32(np.nan))
+    assert bool(jnp.isnan(nan_thresh))
+    assert bool(jnp.isnan(nan_state.err_sum))
 
 
 def test_dtaci_adapts_step_size_across_regime_shift_and_transforms() -> None:
@@ -121,3 +161,13 @@ def test_dtaci_adapts_step_size_across_regime_shift_and_transforms() -> None:
         jnp.array([0.05, 0.1, 0.2], dtype=jnp.float32)
     )
     assert batch_states.current_alpha.shape == (3,)
+    # Experts clipped at the [0, 1] boundary reset their Neumaier compensation to 0.0.
+    clipped_state = dtaci_init(
+        target_alpha=0.1,
+        gammas=(0.5,),
+        init_alpha=0.05,
+        dtype=jnp.float32,
+    )
+    clipped_state = dtaci_update(state=clipped_state, beta_t=0.0)
+    assert float(clipped_state.expert_alphas[0]) == 0.0
+    assert float(clipped_state.expert_comps[0]) == 0.0

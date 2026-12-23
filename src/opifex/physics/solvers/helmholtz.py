@@ -176,22 +176,36 @@ def _cbs_primal_solve(
     g0_hat = one_r.astype(c_dtype) / (p_sq.astype(c_dtype) - k0_sq - imag_i * eps_c)
 
     def _cond(carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        """Continue while iteration budget remains and residual exceeds tolerance."""
         _psi, _comp, res_norm, step = carry
         return (step < jnp.int32(max_iters)) & (res_norm > tol_abs) & jnp.isfinite(res_norm)
 
     def _body(
         carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        """Perform one Neumaier-compensated CBS fixed-point iteration."""
         psi, comp, _res_norm, step = carry
         psi_eff = psi + comp
         g0_rhs = jnp.fft.ifftn(g0_hat * jnp.fft.fftn(v_pot * psi_eff + s_scaled))
-        delta_psi = gamma * (g0_rhs - psi_eff)
+        precond_diff = g0_rhs - psi_eff
+        delta_psi = gamma * precond_diff
         next_psi, next_comp = _neumaier_complex(psi, comp, delta_psi)
         psi_next_eff = next_psi + next_comp
-        # Residual norm of (-lap - k^2) psi - s.
-        neg_lap = jnp.fft.ifftn(jnp.fft.fftn(psi_next_eff) * p_sq.astype(c_dtype))
-        res = (neg_lap - k_sq * psi_next_eff) - s_scaled
-        res_norm = jnp.linalg.norm(res).astype(r_dtype)
+        # Exact spectral lower bound: ||H psi - s||_2 = ||G_0^{-1} precond_diff||_2
+        # >= eps * ||precond_diff||_2. Skip the residual FFT until this necessary condition holds.
+        lower_bound = eps * jnp.linalg.norm(precond_diff).astype(r_dtype)
+
+        def _exact_res(u: jax.Array) -> jax.Array:
+            """Evaluate exact Helmholtz residual norm."""
+            neg_lap = jnp.fft.ifftn(jnp.fft.fftn(u) * p_sq.astype(c_dtype))
+            return jnp.linalg.norm((neg_lap - k_sq * u) - s_scaled).astype(r_dtype)
+
+        res_norm = jax.lax.cond(
+            lower_bound <= tol_abs,
+            _exact_res,
+            lambda _u: lower_bound,
+            psi_next_eff,
+        )
         return next_psi, next_comp, res_norm, step + jnp.int32(1)
 
     init_carry = (
@@ -250,10 +264,12 @@ def helmholtz_cbs_solve(
     p_sq = _fft_wavenumber_sq(src_c.shape, spacing, r_dtype)
 
     def _matvec(u: jax.Array) -> jax.Array:
+        """Apply spectral Helmholtz operator."""
         neg_lap = jnp.fft.ifftn(jnp.fft.fftn(u) * p_sq.astype(c_dtype))
         return neg_lap - k2_c * u
 
     def _solve(_mv: object, rhs: jax.Array) -> jax.Array:
+        """Solve linear system via primal CBS iteration."""
         return _cbs_primal_solve(
             rhs, k2_c, p_sq, max_iters=max_iters, rtol=rtol, epsilon_scale=epsilon_scale
         )
@@ -311,10 +327,12 @@ def helmholtz_cslp_solve(
     m_hat = jnp.ones((), dtype=c_dtype) / (p_sq - shift_k2)
 
     def _helmholtz_mv(u: jax.Array) -> jax.Array:
+        """Apply spectral Helmholtz operator."""
         neg_lap = jnp.fft.ifftn(jnp.fft.fftn(u) * p_sq)
         return neg_lap - k2_c * u
 
     def _cslp_precond(v: jax.Array) -> jax.Array:
+        """Apply homogeneous CSLP spectral inverse."""
         return jnp.fft.ifftn(jnp.fft.fftn(v) * m_hat)
 
     return gmres_tangent_solve(
