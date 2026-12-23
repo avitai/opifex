@@ -74,6 +74,7 @@ import jax.scipy.linalg as jsp_linalg
 import numpy as np
 from jax.flatten_util import ravel_pytree
 from substrax.jacobians import materialize_linear_map
+from substrax.math import pow2_divisor
 from substrax.solver import (
     guard_nonfinite_tangents,
     guard_unconverged_tangents,
@@ -292,14 +293,19 @@ def _normalize_rhs_lane(
     b_vec: jax.Array,
     dtype: jnp.dtype,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Normalize active RHS vectors to unit 2-norm and isolate zero/non-finite lanes."""
+    """Normalize active RHS vectors to unit 2-norm without underflow and isolate invalid lanes."""
     has_nonfinite = ~jnp.all(jnp.isfinite(b_vec))
     clean_b = jnp.where(has_nonfinite, jnp.zeros_like(b_vec), b_vec)
-    b_norm = jnp.linalg.norm(clean_b)
-    active = (~has_nonfinite) & (b_norm > 0.0)
+    max_abs = jnp.max(jnp.abs(clean_b))
+    scale = pow2_divisor(max_abs)
+    scaled_b = clean_b / scale.astype(dtype)
+    scaled_norm = jnp.linalg.norm(scaled_b)
+    b_norm = scale * scaled_norm
+    active = (~has_nonfinite) & (max_abs > 0.0) & (scaled_norm > 0.0)
+    safe_scaled_norm = jnp.where(active, scaled_norm, jnp.ones_like(scaled_norm))
     safe_b_norm = jnp.where(active, b_norm, jnp.ones_like(b_norm))
     unit_e0 = jnp.zeros_like(b_vec).at[0].set(jnp.asarray(1.0, dtype=dtype))
-    unit_b = jnp.where(active, clean_b / safe_b_norm.astype(dtype), unit_e0)
+    unit_b = jnp.where(active, scaled_b / safe_scaled_norm.astype(dtype), unit_e0)
     return unit_b, b_norm, safe_b_norm, active, has_nonfinite
 
 
@@ -627,10 +633,10 @@ def _gmres_two_pass_mgs(
     """Orthogonalize ``w_vec`` against ``v_mat[:k + 1]`` by two-pass modified Gram-Schmidt."""
     basis_mask = (jnp.arange(eff_restart + 1) <= k)[:, None]
     v_act = jnp.where(basis_mask, v_mat, jnp.zeros_like(v_mat))
-    h1 = jnp.einsum("jc,c->j", jnp.conj(v_act), w_vec)
-    w_mid = w_vec - jnp.einsum("j,jc->c", h1, v_act)
-    h2 = jnp.einsum("jc,c->j", jnp.conj(v_act), w_mid)
-    w_orth = w_mid - jnp.einsum("j,jc->c", h2, v_act)
+    h1 = jnp.einsum("jc,c->j", jnp.conj(v_act), w_vec, precision=jax.lax.Precision.HIGHEST)
+    w_mid = w_vec - jnp.einsum("j,jc->c", h1, v_act, precision=jax.lax.Precision.HIGHEST)
+    h2 = jnp.einsum("jc,c->j", jnp.conj(v_act), w_mid, precision=jax.lax.Precision.HIGHEST)
+    w_orth = w_mid - jnp.einsum("j,jc->c", h2, v_act, precision=jax.lax.Precision.HIGHEST)
     h_sub = jnp.linalg.norm(w_orth).astype(real_dtype)
     safe_sub = jnp.where(h_sub > 0.0, h_sub, one_r)
     v_next = jnp.where(h_sub > 0.0, w_orth / safe_sub.astype(dtype), jnp.zeros_like(w_orth))
@@ -687,8 +693,9 @@ def _gmres_arnoldi_cycle(
         def apply_prev_rot(j: jax.Array, h_vec: jax.Array) -> jax.Array:
             """Apply previous Givens rotations ``0..k-1`` to the active Hessenberg column."""
             do_rot = (j < k) & active_k
-            nhj = jnp.conj(cs_vec[j]) * h_vec[j] + sn_vec[j] * h_vec[j + 1]
-            nhj1 = -sn_vec[j] * h_vec[j] + cs_vec[j] * h_vec[j + 1]
+            sn_j = sn_vec[j].astype(dtype)
+            nhj = jnp.conj(cs_vec[j]) * h_vec[j] + sn_j * h_vec[j + 1]
+            nhj1 = -sn_j * h_vec[j] + cs_vec[j] * h_vec[j + 1]
             return jnp.where(do_rot, h_vec.at[j].set(nhj).at[j + 1].set(nhj1), h_vec)
 
         h_rot = jax.lax.fori_loop(
@@ -698,7 +705,7 @@ def _gmres_arnoldi_cycle(
         step_bd = active_k & (rad <= h_frob / eff_conlim)
         commit = active_k & (~step_bd)
 
-        gk1_new = -sk * g_vec[k]
+        gk1_new = -sk.astype(dtype) * g_vec[k]
         res_after = jnp.abs(gk1_new).astype(real_dtype)
         r_col = jnp.where(
             jnp.arange(eff_restart) <= k,
@@ -727,7 +734,9 @@ def _gmres_arnoldi_cycle(
         0, eff_restart, arnoldi_step, init_state
     )
     y_coords = jsp_linalg.solve_triangular(r_fin, g_fin[:eff_restart], lower=False)
-    x_next = x_curr + jnp.einsum("k,kc->c", y_coords, v_fin[:eff_restart])
+    x_next = x_curr + jnp.einsum(
+        "k,kc->c", y_coords, v_fin[:eff_restart], precision=jax.lax.Precision.HIGHEST
+    )
     return x_next, bd_fin, jnp.maximum(hfsq_fin, hf_sq_prev)
 
 
@@ -885,7 +894,7 @@ def gmres_tangent_solve(
             jnp.ones((), dtype=real_dtype),
             zero_r,
             zero_r,
-            jnp.asarray(jnp.inf, dtype=real_dtype),
+            jnp.asarray(jnp.finfo(real_dtype).max, dtype=real_dtype),
             jnp.int32(0),
             jnp.int32(0),
             jnp.bool_(False),
