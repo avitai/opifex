@@ -6,7 +6,7 @@ Tests are written FIRST to define the API and expected behavior.
 Test Coverage:
     - PhysicsLossConfig configuration and validation
     - PhysicsLossComposer loss composition
-    AdaptiveWeightScheduler -> replaced by optax.Schedule in PhysicsInformedLoss
+    - PhysicsInformedLoss optax.Schedule weight schedules
     - ConservationLawEnforcer conservation law residuals
     - ResidualComputer PDE/ODE residual computation
     - PhysicsInformedLoss integrated loss system

@@ -21,7 +21,8 @@ possible without retraining from scratch:
    (it composes NNX transforms rather than relabelling the model).
 
 The companion low-rank adapter is :func:`opifex.neural.atomistic.lora.apply_lora`
-wrapping :class:`flax.nnx.LoRALinear` (Hu et al. 2021, LoRA, arXiv:2106.09685).
+wrapping :class:`~opifex.neural.atomistic.lora.ScaledLoRA` (Hu et al. 2021, LoRA,
+arXiv:2106.09685).
 Fine-tuning a pre-trained atomistic foundation model on application-specific data
 is described for MACE-MP-0 by Batatia et al. 2023, arXiv:2401.00096.
 

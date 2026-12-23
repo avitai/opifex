@@ -9,21 +9,14 @@ and pairs it with :class:`flax.nnx.LoRA` (tagging adapter factors with
     y = \text{base}(x) + \frac{\alpha}{r} (x A) B.
 """
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
 
-
-if TYPE_CHECKING:
-    from opifex.neural.atomistic.foundation import FineTuneConfig
+from opifex.neural.atomistic.foundation import FineTuneConfig
 
 
-_DEFAULT_RANK = 4
-_DEFAULT_ALPHA = 1.0
+_DEFAULT_CONFIG = FineTuneConfig()
 
 
 class ScaledLoRA(nnx.Module):
@@ -44,8 +37,8 @@ class ScaledLoRA(nnx.Module):
         self,
         base: nnx.Linear,
         *,
-        rank: int = _DEFAULT_RANK,
-        alpha: float = _DEFAULT_ALPHA,
+        rank: int = _DEFAULT_CONFIG.lora_rank,
+        alpha: float = _DEFAULT_CONFIG.lora_alpha,
         rngs: nnx.Rngs,
     ) -> None:
         """Initialize a scaled LoRA adapter around ``base``.
@@ -111,14 +104,9 @@ def apply_lora(
         A :class:`ScaledLoRA` sharing ``base`` and holding :class:`flax.nnx.LoRAParam`
         adapter factors.
     """
-    eff_rank = (
-        rank if rank is not None else (config.lora_rank if config is not None else _DEFAULT_RANK)
-    )
-    eff_alpha = (
-        alpha
-        if alpha is not None
-        else (config.lora_alpha if config is not None else _DEFAULT_ALPHA)
-    )
+    resolved = _DEFAULT_CONFIG if config is None else config
+    eff_rank = resolved.lora_rank if rank is None else rank
+    eff_alpha = resolved.lora_alpha if alpha is None else alpha
     return ScaledLoRA(base, rank=eff_rank, alpha=eff_alpha, rngs=rngs)
 
 

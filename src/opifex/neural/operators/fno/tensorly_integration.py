@@ -293,32 +293,7 @@ class TensorLyTTInitializer:
 
 
 class MemoryOptimalContractions:
-    """Memory-optimal tensor contractions inspired by Multi-Grid TFNO research.
-
-    Implements optimal contraction ordering to minimize intermediate tensor sizes
-    as recommended in the full rationale.
-    """
-
-    @staticmethod
-    def contract_tucker_spectral(
-        input_tensor: jax.Array,
-        core: jax.Array,
-        factors: Sequence[jax.Array],
-    ) -> jax.Array:
-        """Memory-optimal Tucker contraction for spectral convolution.
-
-        Delegates directly to :func:`opifex.neural.operators.fno._factorized.contract_tucker`
-        so the full weight tensor is never materialized.
-
-        Args:
-            input_tensor: ``(batch, in_channels, *spatial_modes)``.
-            core: Tucker core tensor ``(rank_in, rank_out, *rank_modes)``.
-            factors: ``[U_in, U_out, *U_modes]`` factor matrices.
-
-        Returns:
-            Output tensor ``(batch, out_channels, *spatial_modes)``.
-        """
-        return contract_tucker(input_tensor, core, factors)
+    """Memory-usage estimator for factorized vs. reconstructed Tucker contractions."""
 
     @staticmethod
     def estimate_memory_usage(
@@ -389,10 +364,8 @@ class TensorLyEnhancedDecomposition(nnx.Module):
     def _init_with_tensorly(self, rngs: nnx.Rngs, max_iter: int, tolerance: float) -> None:
         """Initialize learnable factors from a TensorLy decomposition.
 
-        For Tucker the legacy ``(out, in, *modes)`` factor layout is kept (it feeds
-        :meth:`MemoryOptimalContractions.contract_tucker_spectral`). CP and TT
-        decompose a random tensor in the internal ``(in, out, *modes)`` layout so
-        the factors plug directly into :mod:`._factorized`.
+        Decomposes a random tensor in the internal ``(in, out, *modes)`` layout so
+        Tucker, CP, and TT factors plug directly into :mod:`._factorized`.
         """
         init_key = rngs.params()
 

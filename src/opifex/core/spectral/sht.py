@@ -911,4 +911,5 @@ __all__ = [
     "RealSphericalHarmonicTransform",
     "SHTCollectiveStrategy",
     "quadrature_nodes_and_weights",
+    "validate_mesh_axes",
 ]

@@ -157,6 +157,52 @@ class TestPhysicsAttention:
         attn.train()
         assert not jnp.array_equal(attn(x), attn(x))
 
+    def test_dropout_elementwise_float64_and_jit_grad(self):
+        """Dropout uses elementwise masks across batch rows, preserves float64, and jits/grads."""
+        with jax.enable_x64(True):
+            dim = 16
+            attn_drop = PhysicsAttention(
+                dim=dim,
+                num_heads=4,
+                dim_head=4,
+                slice_num=6,
+                dropout_rate=0.5,
+                compute_dtype=jnp.float64,
+                rngs=nnx.Rngs(101),
+            )
+            attn_nodrop = PhysicsAttention(
+                dim=dim,
+                num_heads=4,
+                dim_head=4,
+                slice_num=6,
+                dropout_rate=0.0,
+                compute_dtype=jnp.float64,
+                rngs=nnx.Rngs(101),
+            )
+            x_single = jax.random.normal(jax.random.PRNGKey(5), (1, 12, dim), dtype=jnp.float64)
+            x_dup = jnp.concatenate([x_single, x_single], axis=0)
+
+            # In eval mode, dropout and no-dropout paths agree to float64 precision.
+            attn_drop.eval()
+            out_eval_drop = attn_drop(x_dup)
+            out_eval_nodrop = attn_nodrop(x_dup)
+            assert out_eval_drop.dtype == jnp.float64
+            assert float(jnp.max(jnp.abs(out_eval_drop - out_eval_nodrop))) < 1e-14
+
+            # In train mode, identical batch rows receive independent elementwise dropout masks.
+            attn_drop.train()
+            out_train = attn_drop(x_dup)
+            assert not bool(jnp.allclose(out_train[0], out_train[1]))
+
+            # nnx.jit + nnx.grad execute cleanly through the dropout attention path.
+            @nnx.jit
+            def _loss_and_grad(mod: PhysicsAttention, inp: jax.Array):
+                return nnx.value_and_grad(lambda m: jnp.sum(m(inp) ** 2))(mod)
+
+            val, grads = _loss_and_grad(attn_drop, x_dup)
+            assert bool(jnp.isfinite(val))
+            assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(grads))
+
     def test_temperature_is_learnable(self, rngs):
         """Test that temperature parameter is trainable."""
         attn = PhysicsAttention(

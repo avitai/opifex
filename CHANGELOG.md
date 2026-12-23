@@ -20,24 +20,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FusedFourierLayer`, `FusionOptimizedOperator`, `AdaptiveLearningRateScheduler`, and
   associated helper functions) in favor of native JAX device/layout APIs and `optax`
   schedules.
-- `opifex.core.physics.losses` and `opifex.core.physics`: removed `AdaptiveWeightScheduler`,
-  renamed `PhysicsInformedLoss.weight_scheduler` to `weight_schedule` (backed by
-  `optax.Schedule`), and renamed `MetaOptimizer.learning_rate_scheduler` to
-  `learning_rate_schedule` (backed by `optax.cosine_decay_schedule`).
+- `opifex.core.physics.losses` and `opifex.core.physics`: removed `AdaptiveWeightScheduler`
+  and renamed `PhysicsInformedLoss.weight_scheduler` to `weight_schedule` (backed by
+  `optax.Schedule`; non-positive `initial_weight` is now rejected for `"exponential"`
+  schedules).
+- `opifex.optimization.meta_optimization.meta_optimizer`: renamed
+  `MetaOptimizer.learning_rate_scheduler` to `learning_rate_schedule` (backed by
+  `optax.cosine_decay_schedule`).
 - `opifex.core.spectral`: relocated `RealSphericalHarmonicTransform`,
   `SHTCollectiveStrategy`, and `quadrature_nodes_and_weights` into `opifex.core.spectral`
   (removing the legacy exports from `opifex.neural.operators`, `opifex.neural.operators.fno`,
-  and `opifex.neural.operators.fno.spherical`) and unified FFT and Tucker decomposition helpers
-  across neural operators.
+  and `opifex.neural.operators.fno.spherical`), exported `validate_mesh_axes`, and unified
+  FFT and Tucker decomposition helpers across neural operators.
 - `opifex.neural.atomistic`: replaced `LoRALinear` (and `effective_kernel`) with `ScaledLoRA`
   wrapping `flax.nnx.LoRA` over a shared base `nnx.Linear` with `alpha / rank` scaling and
-  `FineTuneConfig` integration; removed `ParamEMA` in favor of `optax.incremental_update` in
-  `opifex.neural.atomistic.training`.
+  `FineTuneConfig` defaults. This changes the adapter parameter tree (`lora.lora_a` /
+  `lora.lora_b` instead of `lora_a` / `lora_b`, invalidating saved LoRA checkpoints) and
+  switches `lora_a` initialization from `1e-3 * N(0, 1)` to Flax's `he_uniform`; removed
+  `ParamEMA` in favor of `optax.incremental_update` in `opifex.neural.atomistic.training`.
 - `opifex.neural.quantum.neural_xc`: removed custom `MultiHeadAttention` in favor of
   `flax.nnx.MultiHeadAttention` with `precision_preserving_dot_product_attention`.
-- `opifex.neural.operators.fno.tensorly_integration`: removed `benchmark_tensorly_integration`,
-  dropped the unused `contract_order` parameter on
-  `MemoryOptimalContractions.contract_tucker_spectral`, and changed
+- `opifex.neural.operators.fno.tensorly_integration`: removed `benchmark_tensorly_integration`
+  and `MemoryOptimalContractions.contract_tucker_spectral`, and changed
   `TensorLyEnhancedDecomposition` parameter layout to explicit real/imaginary leaves
   (`core_real`, `core_imag`, `factors_real`, `factors_imag`), which invalidates saved
   checkpoints of that module.
@@ -46,21 +50,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `opifex.linalg`: added a bottom-layer linear-algebra module exporting degeneracy-safe
-  `safe_eigh`, `safe_svd` (with recursive custom JVPs for finite higher-order HVPs), and
-  shared `Precision.HIGHEST` two-pass iterated classical Gram-Schmidt `orthogonalize_icgs2`.
+- `opifex.linalg`: added a bottom-layer linear-algebra module exporting first-order
+  degeneracy-safe `safe_eigh` and `safe_svd`, plus shared `Precision.HIGHEST` two-pass
+  iterated classical Gram-Schmidt `orthogonalize_icgs2`.
 - `opifex.core.solver.implicit`: extended `gmres_tangent_solve` with right preconditioning,
-  complex non-Hermitian unconjugated VJP support, and scale-invariant unpreconditioned operator
-  norm tracking for S1/S3 stopping checks.
-- `opifex.solvers.imex_ark`: added tableau-driven additive Runge-Kutta IMEX solvers (`ARS343`,
-  `KenCarp3`, `KenCarp4`, `SIL3`, `SplitInitialValueProblem`, `solve_imex_ode`) with
-  selectable `"dense"` or matrix-free `"gmres"` stage linear solves, real-split chord-Newton
-  for non-holomorphic complex implicit fields, per-stage convergence checking reporting
-  `Status.MAX_ITERS`, and shared `execute_stiff_scan` driver in `opifex.solvers.stiff_ode`.
+  complex non-Hermitian unconjugated VJP support, optional `operator_norm_floor` for
+  smoothing right preconditioners, and scale-invariant unpreconditioned operator norm
+  tracking for S1/S3 stopping checks.
+- `opifex.solvers.imex_ark` and `opifex.solvers.stiff_ode`: added tableau-driven additive
+  Runge-Kutta IMEX solvers (`ARS343`, `KenCarp3`, `KenCarp4`, `SIL3`, `ImexArkTableau`,
+  `LinearSolverKind`, `SplitInitialValueProblem`, `solve_imex_ode`) with selectable `"dense"`
+  or matrix-free `"gmres"` stage solves (including `gmres_restart`, `gmres_max_cycles`,
+  `gmres_rtol`, and `gmres_preconditioner`), real-split chord-Newton for non-holomorphic
+  complex implicit fields, Hairer–Wanner `y`-space stage convergence checks reporting
+  `Status.MAX_ITERS` across IMEX-ARK and `Kvaerno3`, and exported shared scan helpers
+  (`StiffScanSchedule`, `check_chord_newton_step`, `execute_stiff_scan`, `grid_time_at_index`,
+  `validate_stiff_schedule`).
 - `opifex.fields.remapping`: added Taylor (2024) Sterbenz-shifted conservative remapping
-  (`SeparableRemapper`, `ELLPACKRemapper`, `conservative_remap`) defaulting to true-area
-  conserving `"uniform"` post-correction plus `"anomaly"`, `"multiplicative"`, and a
-  one-sided headroom-exponent `"monotone"` variant signaling infeasible targets as `NaN`.
+  (`SeparableRemapper`, `ELLPACKRemapper`, `RemapCorrection`, `conservative_remap`) defaulting
+  to true-area conserving `"uniform"` post-correction plus `"anomaly"`, `"multiplicative"`,
+  and a one-sided headroom-exponent `"monotone"` variant signaling infeasible targets as `NaN`.
 - `opifex.uncertainty.conformal.time_series`: added closed-loop `ConformalPID` using exact
   integer miscoverage counts, published log-time tangent saturation (`saturation_fn_log` /
   `mytan`), proportional `lr_scale`, and direct `last_threshold` prediction, plus unclipped
@@ -68,12 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `opifex.physics.solvers.wave` and `opifex.physics.solvers.helmholtz`: added k-space
   pseudospectral acoustic wave solvers with exact homogeneous initialization, traceable `dt`
   and `alpha_0`, and Treeby & Cox (2010) fractional-Laplacian power-law absorption
-  (`kspace_correction_factor`, `kspace_laplacian`, `kspace_wave_solve`); Convergent Born
-  Series (`helmholtz_cbs_solve`, signaling `NaN` on non-convergence and using
+  (`kspace_correction_factor`, `kspace_laplacian`, `kspace_wave_solve`); spectral Helmholtz
+  operator (`helmholtz_apply`); Convergent Born Series (`helmholtz_cbs_solve`, using Higham
+  S1 backward-error stopping, signaling `NaN` on non-convergence, and using
   `jax.lax.custom_linear_solve(symmetric=True)`); and CSLP right-preconditioned GMRES
   (`helmholtz_cslp_solve`).
 - `opifex.uncertainty.linalg.funm`: added first-order Daleckii-Krein divided-difference
-  `custom_jvp` with optimal `eps^(1/3)` midpoint switching on `dense_funm_sym_eigh`,
+  `custom_jvp` with local per-pair `eps^(1/3)` midpoint switching on `dense_funm_sym_eigh`,
   CUDA-compatible `dense_funm_pade_exp`, CPU-only `dense_funm_schur`, and two-pass ICGS
   Arnoldi orthogonalization.
 
@@ -100,19 +110,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `jax.default_matmul_precision("highest")` and `Precision.HIGHEST` residual checks so NVIDIA
   GPU callers retain Rigal-Gaches $O(u)$ float32 backward stability even under JAX's default
   TF32 setting; hardened Krylov underflow rescaling.
+- `opifex.solvers.ude`: initialized `RecursiveCheckpointAdjoint` `dt_buf` to zeros and keyed
+  record presence on `accept_buf != 0` so default adaptive `UDEConfig` runs cleanly under
+  `jax.debug_nans(True)`.
+- `opifex.uncertainty.statespace.kernels`: allocated `periodic_kernel` harmonic indices in
+  canonical float dtype for `jax.numpy_dtype_promotion("strict")` compatibility.
 - `opifex.uncertainty.gp.kernels`: delegated primal evaluation and removed the zero-lag
   `jnp.maximum` subgradient kink in Matérn-3/2 and Matérn-5/2 `custom_jvp` rules so 2nd- and
   4th-order zero-lag autodiff matches closed-form derivatives.
-- `opifex.uncertainty.conformal.scores`: rescaled `effective_sample_size` by `max(w)` so tiny
-  positive weights (e.g. `1e-20` in `float32`) do not underflow while preserving `NaN`
-  propagation.
-- `opifex.uncertainty` and `opifex.core`: disabled fast-variance norms across operators and
-  removed unscoped `float64` casts while keeping `etdrk4_coefficients` reverse-mode
-  differentiable in `float32`.
-- Adopted `substrax.math.as_bool_mask` (so `NaN` and non-positive numeric masks evaluate to
-  `False`), `substrax.solver.nan_when_false` (eliminating eager `NaN` literals under
-  `jax.debug_nans(True)`), and `substrax.math.{working_float_dtype,promote_dtypes}` across
-  `src/opifex/` for `jax.numpy_dtype_promotion("strict")` compatibility.
+- `opifex.uncertainty.conformal.scores`: rescaled `effective_sample_size` by `max(|w|)` so
+  tiny, subnormal, and large weights (`1e-40` to `1e30` in `float32`) do not underflow or
+  overflow, while handling empty weights and preserving `NaN` propagation.
+- `opifex.uncertainty`, `opifex.neural.operators`, and `opifex.core`: disabled fast-variance
+  norms across operators (`amortized`, `gino`, `latent`, `mgno`, `transolver`, `psiformer`),
+  removed unscoped `float64` casts (`qh9_padded_source`, `lno`, `neural_xc`, `psiformer`),
+  and kept `etdrk4_coefficients` reverse-mode differentiable in `float32`.
+- Adopted `substrax.math.as_bool_mask` (including host `_resolve_obs_variance` in
+  `opifex.optimization.variational.assimilation`, so `NaN` and non-positive numeric masks
+  evaluate to `False`), `substrax.solver.nan_when_false` (eliminating eager `NaN` literals
+  under `jax.debug_nans(True)`), and `substrax.math.{working_float_dtype,promote_dtypes}`
+  across `src/opifex/` for `jax.numpy_dtype_promotion("strict")` compatibility.
 
 ## [0.2.29] - 2026-12-22
 
