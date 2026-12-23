@@ -38,6 +38,7 @@ from typing import Final
 import jax
 import jax.numpy as jnp
 from flax import struct
+from substrax.math import promote_dtypes
 
 from opifex.fields.field import Box, Extrapolation
 
@@ -105,7 +106,7 @@ def require_boundary(extrapolation: Extrapolation, operation: str) -> None:
 
 def _staggered_working_dtype(components: tuple[jax.Array, ...], box: Box) -> jnp.dtype:
     """Resolve the floating-point working precision of a staggered grid."""
-    return jnp.result_type(*components, 0.0) if components else jnp.result_type(box.size, 0.0)
+    return promote_dtypes(*components, 0.0) if components else promote_dtypes(box.size, 0.0)
 
 
 @struct.dataclass

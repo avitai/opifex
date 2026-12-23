@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from substrax.math import promote_dtypes
 
 from opifex.uncertainty.statespace._gramian import diffusion_factor, exponential_and_gramian
 
@@ -61,7 +62,7 @@ def discretize_lti_sde(
         ``(transition, process_noise)`` of shapes ``(n, n)`` and
         ``(n, n)``.
     """
-    dtype = jnp.result_type(drift_matrix, dispersion_matrix, dt)
+    dtype = promote_dtypes(drift_matrix, dispersion_matrix, dt)
     factor = diffusion_factor(
         jnp.asarray(dispersion_matrix, dtype=dtype),
         None if diffusion is None else jnp.asarray(diffusion, dtype=dtype),

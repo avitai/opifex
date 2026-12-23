@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-from substrax.math import safe_atan2, safe_norm, safe_sqrt
+from substrax.math import safe_atan2, safe_norm, safe_sqrt, working_float_dtype
 
 
 if TYPE_CHECKING:
@@ -21,8 +21,7 @@ if TYPE_CHECKING:
 
 def _working_float_dtype(*dtypes: DTypeLike) -> jnp.dtype:
     """Promote ``dtypes`` to at least ``float32`` safely under strict dtype promotion."""
-    with jax.numpy_dtype_promotion("standard"):
-        return jnp.result_type(*dtypes, jnp.float32)
+    return working_float_dtype(*dtypes)
 
 
 def _valid_mask_and_weights(

@@ -45,6 +45,7 @@ import jax.numpy as jnp
 from flax import nnx
 from flax.errors import TraceContextError
 from jaxtyping import Array, Float  # noqa: TC002
+from substrax.math import promote_dtypes
 
 
 @partial(jax.jit, static_argnums=(0,))
@@ -228,7 +229,7 @@ def compute_divergence(
     if max(in_tuple) >= in_dim:
         raise ValueError(f"input_indices {in_tuple} out of bounds for input dimension {in_dim}.")
     min_out_width = max(out_tuple) + 1
-    work_dtype = jnp.result_type(pts, 0.0)
+    work_dtype = promote_dtypes(pts, 0.0)
     pts_f = pts if pts.dtype == work_dtype else pts.astype(work_dtype)
 
     if isinstance(F, nnx.Module):

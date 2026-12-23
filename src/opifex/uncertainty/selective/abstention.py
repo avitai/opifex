@@ -7,6 +7,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from substrax.math import working_float_dtype
 
 from opifex.uncertainty.types import MetadataItems  # noqa: TC001
 
@@ -90,7 +91,7 @@ def abstention_decision(
         ``rejected_mask`` arrays and metadata recording the threshold
         and accept/reject counts as traceable ``jax.Array`` leaves.
     """
-    dtype = jnp.result_type(confidences, threshold, jnp.float32)
+    dtype = working_float_dtype(confidences, threshold)
     conf_f = jnp.asarray(confidences, dtype=dtype)
     thresh_arr = jnp.asarray(threshold, dtype=dtype)
     accepted_mask = conf_f >= thresh_arr

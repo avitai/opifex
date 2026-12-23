@@ -22,6 +22,8 @@ import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 from jax.core import Tracer
+from substrax.math import working_float_dtype
+from substrax.solver import nan_when_false
 
 from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
 
@@ -133,7 +135,7 @@ def gaussian_mixture_quantile(
         raise ValueError(
             f"member_scales shape {scales_raw.shape} must match member_means {means_raw.shape}."
         )
-    dtype = jnp.result_type(means_raw.dtype, scales_raw.dtype, jnp.float32)
+    dtype = working_float_dtype(means_raw.dtype, scales_raw.dtype)
     means = means_raw.astype(dtype)
     scales = scales_raw.astype(dtype)
     if not isinstance(scales, Tracer) and not bool(jnp.all(scales > 0.0)):
@@ -146,7 +148,7 @@ def gaussian_mixture_quantile(
         _gaussian_mixture_quantile_kernel(safe_means, safe_scales, q_val, int(num_iterations)),
         dtype=dtype,
     )
-    return jnp.where(has_invalid, jnp.asarray(jnp.nan, dtype=dtype), q_arr)
+    return nan_when_false(~has_invalid, q_arr)
 
 
 def compute_ensemble_predictive(
@@ -200,10 +202,9 @@ def compute_ensemble_predictive(
             raise ValueError(
                 f"member_scales shape {scales_raw.shape} must match member_means {means_raw.shape}."
             )
-    dtype = jnp.result_type(
+    dtype = working_float_dtype(
         means_raw.dtype,
         scales_raw.dtype if scales_raw is not None else jnp.float32,
-        jnp.float32,
     )
     means = means_raw.astype(dtype)
     scales = scales_raw.astype(dtype) if scales_raw is not None else None
@@ -225,9 +226,8 @@ def compute_ensemble_predictive(
     raw_aleatoric = (
         jnp.mean(scales * scales, axis=0) if scales is not None else jnp.zeros_like(raw_epistemic)
     )
-    nan_like = jnp.full_like(raw_epistemic, jnp.nan)
-    epistemic = jnp.where(non_collapsed, raw_epistemic, nan_like)
-    aleatoric = jnp.where(non_collapsed, raw_aleatoric, nan_like)
+    epistemic = nan_when_false(non_collapsed, raw_epistemic)
+    aleatoric = nan_when_false(non_collapsed, raw_aleatoric)
     total_var = epistemic + aleatoric
 
     quantiles: dict[float, jax.Array] = {}
@@ -240,7 +240,7 @@ def compute_ensemble_predictive(
                 )
             else:
                 q_est = jnp.quantile(means, q_val, axis=0)
-            quantiles[q_val] = jnp.where(non_collapsed, q_est, nan_like)
+            quantiles[q_val] = nan_when_false(non_collapsed, q_est)
 
     metadata: MetadataItems = (
         ("method", "deep_ensemble_mixture" if scales is not None else "deep_ensemble"),

@@ -22,6 +22,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from artifex.generative_models.core.distributions.base import Distribution
+from substrax.math import working_float_dtype
 
 from opifex.uncertainty.types import PredictiveDistribution
 
@@ -120,7 +121,7 @@ def _validate_pairwise_covariance_eagerly(
     cov_ab: jax.Array,
 ) -> None:
     """Validate non-negative variances and Cauchy-Schwarz inequality outside ``jit``."""
-    dtype = jnp.result_type(var_a, var_b, cov_ab, jnp.float32)
+    dtype = working_float_dtype(var_a, var_b, cov_ab)
     eps = float(jnp.finfo(dtype).eps)
     try:
         neg_a = bool(jnp.any(var_a < 0))
@@ -165,7 +166,7 @@ def correlated_difference_predictive(
         ``total_uncertainty``. Non-negative variances and the Cauchy-Schwarz inequality
         ``|cov_ab| <= sqrt(var_a * var_b)`` are validated eagerly outside ``jax.jit``.
     """
-    dtype = jnp.result_type(mean_a, mean_b, var_a, var_b, cov_ab, jnp.float32)
+    dtype = working_float_dtype(mean_a, mean_b, var_a, var_b, cov_ab)
     ma, mb, va, vb, cab = jnp.broadcast_arrays(
         jnp.asarray(mean_a, dtype=dtype),
         jnp.asarray(mean_b, dtype=dtype),
@@ -225,7 +226,7 @@ def linear_contrast_predictive(
         ValueError: On incompatible array shapes, or eagerly when ``covariance`` is
             asymmetric or indefinite.
     """
-    dtype = jnp.result_type(mean, covariance, contrast, jnp.float32)
+    dtype = working_float_dtype(mean, covariance, contrast)
     mean_arr = jnp.asarray(mean, dtype=dtype)
     cov_arr = jnp.asarray(covariance, dtype=dtype)
     contrast_arr = jnp.asarray(contrast, dtype=dtype)

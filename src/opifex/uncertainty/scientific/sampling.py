@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.stats import qmc
+from substrax.math import working_float_dtype
 
 
 _HALTON_PRIMES: tuple[int, ...] = (
@@ -128,7 +129,7 @@ def random_sample(
         ValueError: On mismatched bounds or ``num_samples <= 0``.
     """
     dim = _validate_bounds(lower, upper, num_samples)
-    dtype = jnp.result_type(lower, upper, jnp.float32)
+    dtype = working_float_dtype(lower, upper)
     lo = jnp.asarray(lower, dtype=dtype)
     hi = jnp.asarray(upper, dtype=dtype)
     unit = jax.random.uniform(rng_key, (num_samples, dim), dtype=dtype)
@@ -162,7 +163,7 @@ def latin_hypercube_sample(
         ValueError: On mismatched bounds or ``num_samples <= 0``.
     """
     dim = _validate_bounds(lower, upper, num_samples)
-    dtype = jnp.result_type(lower, upper, jnp.float32)
+    dtype = working_float_dtype(lower, upper)
     lo = jnp.asarray(lower, dtype=dtype)
     hi = jnp.asarray(upper, dtype=dtype)
     perm_key, jitter_key = jax.random.split(rng_key)
@@ -242,7 +243,7 @@ def halton_sequence(
             f"Halton table covers up to {len(_HALTON_PRIMES)} dimensions; got d={dim}."
         )
 
-    dtype = jnp.result_type(lower, upper, jnp.float32)
+    dtype = working_float_dtype(lower, upper)
     lo = jnp.asarray(lower, dtype=dtype)
     hi = jnp.asarray(upper, dtype=dtype)
     max_index = skip + num_samples - 1
@@ -302,7 +303,7 @@ def sobol_sequence(
     if skip < 0:
         raise ValueError(f"skip must be >= 0; got {skip}.")
 
-    dtype = jnp.result_type(lower, upper, jnp.float32)
+    dtype = working_float_dtype(lower, upper)
     lo = jnp.asarray(lower, dtype=dtype)
     hi = jnp.asarray(upper, dtype=dtype)
 

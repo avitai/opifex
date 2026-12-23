@@ -14,6 +14,7 @@ import dataclasses
 import jax
 import jax.numpy as jnp
 import numpy as np
+from substrax.math import as_bool_mask, working_float_dtype
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
 
@@ -340,7 +341,7 @@ def _censored_branch_quantities(
     _require_positive_scale(scale, name="scale")
     _require_valid_censored_bounds(lower, upper, exact_mask=exact_mask)
 
-    dtype = jnp.result_type(lower, upper, mean, scale, jnp.float32)
+    dtype = working_float_dtype(lower, upper, mean, scale)
     lower_arr, upper_arr, mean_arr, scale_arr = jnp.broadcast_arrays(
         jnp.asarray(lower, dtype=dtype),
         jnp.asarray(upper, dtype=dtype),
@@ -353,7 +354,7 @@ def _censored_branch_quantities(
     if exact_mask is None:
         is_exact = lo_finite & hi_finite & (lower_arr == upper_arr)
     else:
-        is_exact = jnp.broadcast_to(jnp.asarray(exact_mask, dtype=jnp.bool_), mean_arr.shape)
+        is_exact = jnp.broadcast_to(as_bool_mask(exact_mask), mean_arr.shape)
 
     # Sanitize +/-inf bounds BEFORE subtraction/division so unselected jnp.where arms
     # never form inf - inf, 0 * inf, or extreme z during reverse-mode differentiation.

@@ -21,6 +21,8 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 from jax.core import Tracer
+from substrax.math import working_float_dtype
+from substrax.solver import nan_when_false
 
 from opifex.uncertainty.scientific.sampling import (
     halton_sequence,
@@ -83,7 +85,7 @@ def _apply_discrepancy(
     hw = jnp.asarray(discrepancy_half_width, dtype=dtype)
     if not isinstance(hw, Tracer) and bool(jnp.any(hw < 0.0)):
         raise ValueError("discrepancy_half_width must be non-negative.")
-    safe_hw = jnp.where(hw >= 0.0, hw, jnp.asarray(jnp.nan, dtype=dtype))
+    safe_hw = nan_when_false(hw >= 0.0, hw)
     return PredictionInterval(
         lower=input_interval.lower - safe_hw,
         upper=input_interval.upper + safe_hw,
@@ -191,7 +193,7 @@ def propagate_box_intervals(
             f"lower and upper must be matching non-empty 1-D arrays; got {lo_raw.shape}, "
             f"{hi_raw.shape}."
         )
-    dtype = jnp.result_type(lo_raw.dtype, hi_raw.dtype, jnp.float32)
+    dtype = working_float_dtype(lo_raw.dtype, hi_raw.dtype)
     lo = lo_raw.astype(dtype)
     hi = hi_raw.astype(dtype)
     if not isinstance(lo, Tracer) and not isinstance(hi, Tracer) and bool(jnp.any(lo > hi)):
@@ -263,7 +265,7 @@ def propagate_joint_samples(
             "parameter_samples must be a 2-D array of shape (M >= 2, d >= 1); "
             f"got {samples_raw.shape}."
         )
-    dtype = jnp.result_type(samples_raw.dtype, jnp.float32)
+    dtype = working_float_dtype(samples_raw.dtype)
     draws = samples_raw.astype(dtype)
     outputs = jax.vmap(model)(draws)
     out_lower = jnp.quantile(outputs, alpha_val / 2.0, axis=0)

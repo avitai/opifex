@@ -44,6 +44,7 @@ from jax import core as jax_core
 from jax.ad_checkpoint import checkpoint_name
 from jax.flatten_util import ravel_pytree
 from substrax.control_flow import scan as control_flow_scan
+from substrax.math import as_bool_mask
 from substrax.solver import guard_unconverged_tangents, is_successful, nan_when_false
 
 from opifex.core.solver.adjoint import (
@@ -316,7 +317,7 @@ def _precision_observation_quad(
         diff = predicted - obs
         return half * jnp.sum(inv_var * diff * diff)
     obs_arr = jnp.asarray(observations)
-    valid = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), obs_arr.shape)
+    valid = jnp.broadcast_to(as_bool_mask(mask), obs_arr.shape)
     var_arr = jnp.broadcast_to(jnp.asarray(obs_variance), predicted.shape)
     # Mask both variance and observations before dtype cast so masked-out NaNs do not trip
     # convert_element_type under jax.debug_nans(True).
@@ -340,7 +341,7 @@ def _align_window_masks(
     window: int,
 ) -> jax.Array:
     """Align a static or time-indexed observation mask to ``(window, *obs_shape)``."""
-    mask_arr = jnp.asarray(observation_mask, dtype=bool)
+    mask_arr = as_bool_mask(observation_mask)
     target_shape = (window, *observations.shape[1:])
     if mask_arr.ndim == observations.ndim and mask_arr.shape[0] >= window:
         return jnp.broadcast_to(mask_arr[:window], target_shape)
@@ -411,7 +412,11 @@ def _resolve_obs_variance(
         return observation_variance
     var_np = np.asarray(observation_variance, dtype=np.float64)
     if mask is not None:
-        var_b, mask_b = np.broadcast_arrays(var_np, np.asarray(mask, dtype=bool))
+        mask_raw = np.asarray(mask)
+        mask_np = (
+            mask_raw if mask_raw.dtype == np.bool_ else (np.isfinite(mask_raw) & (mask_raw > 0))
+        )
+        var_b, mask_b = np.broadcast_arrays(var_np, mask_np)
         var_np = var_b[mask_b]
     if var_np.size > 0 and (not np.all(np.isfinite(var_np)) or bool(np.any(var_np <= 0.0))):
         raise ValueError("observation_variance must be finite and strictly positive")

@@ -29,6 +29,7 @@ import jax
 import jax.numpy as jnp
 import optax
 from jax.typing import ArrayLike
+from substrax.math import promote_dtypes
 
 from opifex.core.physics.autodiff_engine import AutoDiffEngine
 from opifex.core.physics.conservation import symmetry_violation
@@ -293,7 +294,7 @@ def _extract_grid_contract(
             f"with {d} leading spatial axes."
         )
     spatial_res = grid.values.shape[:d]
-    dtype = jnp.result_type(grid.values, 0.0)
+    dtype = promote_dtypes(grid.values, 0.0)
     box_size = jnp.asarray(grid.box.size, dtype=dtype)
     dx_vec = box_size / jnp.asarray(spatial_res, dtype=dtype)
     spacings = tuple(dx_vec[idx] for idx in range(d))
@@ -583,7 +584,7 @@ class ConservationLawEnforcer:
             )
         s_tuple, v_tuple = _validate_index_pair(eff_spatial, eff_velocity)
         raw = jnp.asarray(state[0] if isinstance(state, tuple) and len(state) > 0 else state)
-        dtype = jnp.result_type(raw, 0.0)
+        dtype = promote_dtypes(raw, 0.0)
         mse = _collocation_mass_divergence_mse(
             model,
             coordinates,

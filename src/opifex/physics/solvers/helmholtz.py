@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-from substrax.math import pow2_divisor
+from substrax.math import pow2_divisor, promote_dtypes
 
 from opifex.core.solver.implicit import gmres_tangent_solve
 
@@ -257,7 +257,7 @@ def helmholtz_cbs_solve(
     if epsilon_scale <= 1.0:
         raise ValueError(f"epsilon_scale must be strictly greater than 1.0; got {epsilon_scale}.")
 
-    c_dtype = _complex_dtype_for(jnp.result_type(source.dtype, jnp.asarray(k_sq).dtype))
+    c_dtype = _complex_dtype_for(promote_dtypes(source.dtype, jnp.asarray(k_sq).dtype))
     r_dtype = jnp.finfo(c_dtype).dtype
     src_c = source.astype(c_dtype)
     k2_c = jnp.broadcast_to(jnp.asarray(k_sq, dtype=c_dtype), src_c.shape)
@@ -315,7 +315,7 @@ def helmholtz_cslp_solve(
     if shift_beta <= 0.0:
         raise ValueError(f"shift_beta must be strictly positive; got {shift_beta}.")
 
-    c_dtype = _complex_dtype_for(jnp.result_type(source.dtype, jnp.asarray(k_sq).dtype))
+    c_dtype = _complex_dtype_for(promote_dtypes(source.dtype, jnp.asarray(k_sq).dtype))
     r_dtype = jnp.finfo(c_dtype).dtype
     src_c = source.astype(c_dtype)
     k2_c = jnp.broadcast_to(jnp.asarray(k_sq, dtype=c_dtype), src_c.shape)

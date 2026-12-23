@@ -32,6 +32,7 @@ import jax
 import jax.numpy as jnp
 from calibrax.metrics.functional import reverse_kaplan_meier
 from flax import nnx, struct
+from substrax.math import as_bool_mask, working_float_dtype
 
 from opifex.uncertainty.conformal.scores import (
     absolute_residual_score,
@@ -228,7 +229,7 @@ def _fit_per_group_quantiles(
             "Calibration scores and groups must be non-empty 1-D arrays of matching shape; "
             f"got {scores.shape} and {groups.shape}."
         )
-    score_dtype = jnp.result_type(scores, jnp.float32)
+    score_dtype = working_float_dtype(scores)
     scores_f = jnp.asarray(scores, dtype=score_dtype)
     unique_groups = jnp.unique(groups)
     group_id_tuple = tuple(int(gid) for gid in unique_groups.tolist())
@@ -355,7 +356,7 @@ class GroupedSplitConformalRegressor:
                 "predictions and groups must be 1-D arrays of matching shape; "
                 f"got {predictions.shape} and {groups.shape}."
             )
-        dtype = jnp.result_type(predictions, state.quantiles, jnp.float32)
+        dtype = working_float_dtype(predictions, state.quantiles)
         preds = jnp.asarray(predictions, dtype=dtype)
         per_sample_quantile = _lookup_per_group_quantile(
             groups=groups,
@@ -483,7 +484,7 @@ class GroupedConformalizedQuantileRegressor:
                 f"matching shape; got {lower_predictions.shape}, "
                 f"{upper_predictions.shape}, {groups.shape}."
             )
-        dtype = jnp.result_type(lower_predictions, upper_predictions, state.quantiles, jnp.float32)
+        dtype = working_float_dtype(lower_predictions, upper_predictions, state.quantiles)
         lo = jnp.asarray(lower_predictions, dtype=dtype)
         hi = jnp.asarray(upper_predictions, dtype=dtype)
         per_sample_quantile = _lookup_per_group_quantile(
@@ -655,7 +656,7 @@ def _compute_censored_weights(
     censoring_survival: jax.Array | None,
 ) -> tuple[jax.Array, jax.Array, float]:
     """Compute ``(active_mask, calibration_weights, default_test_survival)``."""
-    dtype = jnp.result_type(observed_targets, jnp.float32)
+    dtype = working_float_dtype(observed_targets)
     c0 = float(cutoff)
 
     if censoring_times is not None:
@@ -671,7 +672,9 @@ def _compute_censored_weights(
         weights = jnp.where(active, 1.0 / surv, 0.0)
         return active, weights, default_test_surv
 
-    events_bool = jnp.asarray(event_indicators, dtype=jnp.bool_)
+    if event_indicators is None:
+        raise ValueError("event_indicators must be provided when censoring_times is None.")
+    events_bool = as_bool_mask(event_indicators)
     active = events_bool | (observed_targets >= c0)
     if censoring_survival is not None:
         surv = jnp.maximum(jnp.asarray(censoring_survival, dtype=dtype), positivity_floor)
@@ -972,7 +975,7 @@ class CensoredSplitConformalRegressor:
         if state.score_type == "scaled_signed_residual" and scales is None:
             raise ValueError("scales is required when score_type='scaled_signed_residual'.")
         _validate_optional_1d_match(scales, name="scales", expected_shape=predictions.shape)
-        dtype = jnp.result_type(predictions, jnp.float32)
+        dtype = working_float_dtype(predictions)
         preds = jnp.asarray(predictions, dtype=dtype)
         is_left = state.censoring_side == "left"
         eff_preds = -preds if is_left else preds
