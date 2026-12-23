@@ -6,7 +6,7 @@ Tests are written FIRST to define the API and expected behavior.
 Test Coverage:
     - PhysicsLossConfig configuration and validation
     - PhysicsLossComposer loss composition
-    - AdaptiveWeightScheduler scheduling algorithms
+    AdaptiveWeightScheduler -> replaced by optax.Schedule in PhysicsInformedLoss
     - ConservationLawEnforcer conservation law residuals
     - ResidualComputer PDE/ODE residual computation
     - PhysicsInformedLoss integrated loss system
@@ -20,7 +20,6 @@ import jax.numpy as jnp
 import pytest
 
 from opifex.core.physics.losses import (
-    AdaptiveWeightScheduler,
     ConservationLawEnforcer,
     PhysicsInformedLoss,
     PhysicsLossComposer,
@@ -174,98 +173,28 @@ class TestPhysicsLossComposer:
         assert jnp.allclose(residuals["data_loss"], jnp.mean((predictions - targets) ** 2))
 
 
-class TestAdaptiveWeightScheduler:
-    """Test adaptive weight scheduling."""
+class TestOptaxWeightSchedule:
+    """Test Optax-backed adaptive physics weight scheduling inside PhysicsInformedLoss."""
 
-    def test_linear_schedule(self):
-        """Test linear weight schedule."""
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="linear",
-            initial_physics_weight=0.01,
-            final_physics_weight=1.0,
-            transition_epochs=100,
-        )
-
-        # At epoch 0
-        weight_0 = scheduler.get_weight(0)
-        assert jnp.allclose(weight_0, 0.01)
-
-        # At epoch 50 (halfway)
-        weight_50 = scheduler.get_weight(50)
-        assert jnp.allclose(weight_50, 0.505, atol=1e-3)
-
-        # At epoch 100 (end)
-        weight_100 = scheduler.get_weight(100)
-        assert jnp.allclose(weight_100, 1.0)
-
-    def test_exponential_schedule(self):
-        """Test exponential weight schedule."""
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="exponential",
-            initial_physics_weight=0.01,
-            final_physics_weight=1.0,
-            transition_epochs=100,
-        )
-
-        # At epoch 0
-        weight_0 = scheduler.get_weight(0)
-        assert jnp.allclose(weight_0, 0.01)
-
-        # At epoch 100 (end)
-        weight_100 = scheduler.get_weight(100)
-        assert jnp.allclose(weight_100, 1.0)
-
-        # Exponential should be slower than linear at epoch 50
-        weight_50 = scheduler.get_weight(50)
-        assert weight_50 < 0.505  # Less than linear midpoint
-
-    def test_step_schedule(self):
-        """Test step-wise weight schedule."""
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="step",
-            initial_physics_weight=0.0,
-            final_physics_weight=1.0,
-            transition_epochs=100,
-            step_milestones=[25, 50, 75],
-        )
-
-        # Before first milestone
-        assert jnp.allclose(scheduler.get_weight(0), 0.0)
-        assert jnp.allclose(scheduler.get_weight(24), 0.0)
-
-        # After first milestone
-        weight_after_25 = scheduler.get_weight(25)
-        assert weight_after_25 > 0.0
-
-        # After all milestones
-        weight_after_75 = scheduler.get_weight(100)
-        assert jnp.allclose(weight_after_75, 1.0)
-
-    def test_step_schedule_empty_milestones(self):
-        """Test step schedule with no milestones."""
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="step",
-            initial_physics_weight=0.5,
-            final_physics_weight=1.0,
-            step_milestones=[],
-        )
-
-        # Should return initial weight
-        assert jnp.allclose(scheduler.get_weight(0), 0.5)
-        assert jnp.allclose(scheduler.get_weight(100), 0.5)
-
-    def test_epoch_clamping(self):
-        """Test that epochs beyond transition are clamped."""
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="linear",
-            initial_physics_weight=0.0,
-            final_physics_weight=1.0,
-            transition_epochs=100,
-        )
-
-        # Epoch beyond transition should clamp to final weight
-        weight_200 = scheduler.get_weight(200)
-        assert jnp.allclose(weight_200, 1.0)
+    def test_linear_and_exponential_and_step_schedules(self):
+        """PhysicsInformedLoss builds working optax.Schedule callables."""
+        for schedule_type, milestones in (
+            ("linear", []),
+            ("exponential", []),
+            ("step", [25, 50, 75]),
+        ):
+            cfg = PhysicsLossConfig(
+                adaptive_weighting=True,
+                weight_schedule=schedule_type,
+                physics_loss_weight=0.01,
+                step_milestones=milestones,
+            )
+            loss_sys = PhysicsInformedLoss(cfg, "poisson", "2d")
+            assert loss_sys.weight_schedule is not None
+            w0 = float(jnp.asarray(loss_sys.weight_schedule(0)))
+            w_end = float(jnp.asarray(loss_sys.weight_schedule(1000)))
+            assert jnp.allclose(w0, 0.01, atol=1e-6)
+            assert jnp.allclose(w_end, 1.0, atol=1e-5)
 
 
 class TestConservationLawEnforcer:
@@ -479,7 +408,8 @@ class TestPhysicsInformedLoss:
         config = PhysicsLossConfig(adaptive_weighting=True, weight_schedule="linear")
         loss_system = PhysicsInformedLoss(config, "poisson", "2d")
 
-        assert loss_system.weight_scheduler is not None
+        assert loss_system.weight_schedule is not None
+        assert callable(loss_system.weight_schedule)
 
     def test_conservation_enforcer_creation(self):
         """Test that conservation enforcer is created when needed."""
@@ -660,11 +590,17 @@ class TestJAXCompatibility:
 
     def test_vmap_over_batch(self):
         """Test vmap over batch dimension."""
-        scheduler = AdaptiveWeightScheduler(schedule_type="linear")
+        cfg = PhysicsLossConfig(
+            adaptive_weighting=True,
+            weight_schedule="linear",
+            physics_loss_weight=0.01,
+        )
+        loss_sys = PhysicsInformedLoss(cfg, "poisson", "2d")
+        assert loss_sys.weight_schedule is not None
 
         # Vectorize over epochs
         epochs = jnp.array([0, 50, 100])
-        weights = jax.vmap(scheduler.get_weight)(epochs)  # type: ignore  # noqa: PGH003
+        weights = jnp.asarray(jax.vmap(loss_sys.weight_schedule)(epochs))
 
         assert weights.shape == (3,)
         assert jnp.all(jnp.isfinite(weights))

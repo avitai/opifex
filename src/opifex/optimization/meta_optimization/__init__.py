@@ -22,14 +22,10 @@ from opifex.core.training.config import MetaOptimizerConfig
 from opifex.optimization.meta_optimization.meta_optimizer import MetaOptimizer
 from opifex.optimization.meta_optimization.monitoring import PerformanceMonitor
 from opifex.optimization.meta_optimization.neural_learner import LearnToOptimize
-from opifex.optimization.meta_optimization.schedulers import (
-    AdaptiveLearningRateScheduler,
-)
 from opifex.optimization.meta_optimization.warm_starting import WarmStartingStrategy
 
 
 __all__ = [
-    "AdaptiveLearningRateScheduler",
     "LearnToOptimize",
     "MetaOptimizer",
     "MetaOptimizerConfig",

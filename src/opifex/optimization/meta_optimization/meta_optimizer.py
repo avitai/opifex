@@ -27,9 +27,6 @@ import optax
 
 from opifex.optimization.meta_optimization.monitoring import PerformanceMonitor
 from opifex.optimization.meta_optimization.neural_learner import LearnToOptimize
-from opifex.optimization.meta_optimization.schedulers import (
-    AdaptiveLearningRateScheduler,
-)
 from opifex.optimization.meta_optimization.warm_starting import WarmStartingStrategy
 
 
@@ -77,10 +74,13 @@ class MetaOptimizer:
         else:
             self.l2o_engine = None
 
-        # Adaptive learning rate scheduler
-        self.learning_rate_scheduler = AdaptiveLearningRateScheduler(
-            schedule_type="cosine_annealing",
-            initial_lr=config.meta_learning_rate,
+        # Optax warmup-cosine learning rate schedule
+        self.learning_rate_schedule: optax.Schedule = optax.warmup_cosine_decay_schedule(
+            init_value=config.meta_learning_rate * 0.1,
+            peak_value=config.meta_learning_rate,
+            warmup_steps=10,
+            decay_steps=1000,
+            end_value=config.meta_learning_rate * 1e-3,
         )
 
         # Warm-starting strategy
@@ -153,7 +153,7 @@ class MetaOptimizer:
         gradient_norm = jnp.linalg.norm(gradient)
 
         # Get current learning rate
-        current_lr = self.learning_rate_scheduler.get_learning_rate(step)
+        current_lr = jnp.asarray(self.learning_rate_schedule(step))
 
         # Update base optimizer with current learning rate
         updated_optimizer = optax.scale(-float(current_lr))

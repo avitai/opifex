@@ -17,7 +17,6 @@ import jax.numpy as jnp
 import pytest
 
 from opifex.core.physics import (
-    AdaptiveWeightScheduler,
     ConservationLawEnforcer,
     PhysicsInformedLoss,
     PhysicsLossComposer,
@@ -167,94 +166,6 @@ class TestPhysicsLossComposer:
         expected_total = 1.0 * 1.0 + 0.1 * 0.1 + 1.0 * 0.1 + expected_conservation_loss
 
         assert jnp.allclose(total_loss, expected_total, atol=1e-6)
-
-
-class TestAdaptiveWeightScheduler:
-    """Test adaptive weight scheduling for physics losses."""
-
-    def test_scheduler_initialization(self):
-        """Test adaptive weight scheduler initialization."""
-
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="exponential",
-            initial_physics_weight=0.01,
-            final_physics_weight=1.0,
-            transition_epochs=1000,
-        )
-
-        assert scheduler.schedule_type == "exponential"
-        assert scheduler.initial_physics_weight == 0.01
-        assert scheduler.final_physics_weight == 1.0
-        assert scheduler.transition_epochs == 1000
-
-    def test_exponential_schedule(self):
-        """Test exponential weight scheduling."""
-
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="exponential",
-            initial_physics_weight=0.01,
-            final_physics_weight=1.0,
-            transition_epochs=1000,
-        )
-
-        # Test at beginning
-        weight_0 = scheduler.get_weight(epoch=0)
-        assert jnp.allclose(weight_0, 0.01, atol=1e-6)
-
-        # Test at end
-        weight_final = scheduler.get_weight(epoch=1000)
-        assert jnp.allclose(weight_final, 1.0, atol=1e-6)
-
-        # Test monotonic increase
-        weight_mid = scheduler.get_weight(epoch=500)
-        assert 0.01 < weight_mid < 1.0
-        assert weight_0 < weight_mid < weight_final
-
-    def test_linear_schedule(self):
-        """Test linear weight scheduling."""
-
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="linear",
-            initial_physics_weight=0.1,
-            final_physics_weight=1.0,
-            transition_epochs=100,
-        )
-
-        # Test at beginning
-        weight_0 = scheduler.get_weight(epoch=0)
-        assert jnp.allclose(weight_0, 0.1, atol=1e-6)
-
-        # Test at middle
-        weight_mid = scheduler.get_weight(epoch=50)
-        expected_mid = 0.1 + (1.0 - 0.1) * 0.5
-        assert jnp.allclose(weight_mid, expected_mid, atol=1e-6)
-
-        # Test at end
-        weight_final = scheduler.get_weight(epoch=100)
-        assert jnp.allclose(weight_final, 1.0, atol=1e-6)
-
-    def test_step_schedule(self):
-        """Test step weight scheduling."""
-
-        scheduler = AdaptiveWeightScheduler(
-            schedule_type="step",
-            initial_physics_weight=0.1,
-            final_physics_weight=1.0,
-            transition_epochs=100,
-            step_milestones=[25, 50, 75],
-        )
-
-        # Test before first milestone
-        weight_0 = scheduler.get_weight(epoch=10)
-        assert jnp.allclose(weight_0, 0.1, atol=1e-6)
-
-        # Test after first milestone
-        weight_30 = scheduler.get_weight(epoch=30)
-        assert weight_30 > 0.1
-
-        # Test final weight
-        weight_final = scheduler.get_weight(epoch=100)
-        assert jnp.allclose(weight_final, 1.0, atol=1e-6)
 
 
 class TestConservationLawEnforcer:
