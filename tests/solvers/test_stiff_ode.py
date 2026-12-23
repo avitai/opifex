@@ -1035,3 +1035,21 @@ def test_kvaerno3_reports_max_iters_with_insufficient_newton_iterations() -> Non
             method=Kvaerno3(num_steps=64, grid="geometric", newton_iterations=8),
         )
         assert int(sol_ok.status) == int(Status.SUCCESS)
+
+
+def test_stiff_ode_final_norm_at_zero_is_nan_free_under_debug_nans() -> None:
+    """``final_norm`` metric at ``y0 = 0`` stays NaN-free under ``jax.debug_nans(True)``."""
+    with jax.enable_x64(True), jax.debug_nans(True):
+
+        def rhs(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return -2.0 * y
+
+        def loss_main(y0: jax.Array) -> jax.Array:
+            sol = solve_stiff_ode(rhs, y0, t0=0.0, t1=0.5, method=Kvaerno3(num_steps=4))
+            return sol.metrics["final_norm"]
+
+        y_zero = jnp.zeros((2,), dtype=jnp.float64)
+        _, t_main = jax.jvp(loss_main, (y_zero,), (jnp.ones_like(y_zero),))
+        assert bool(jnp.isfinite(t_main))
+        g_main = jax.grad(loss_main)(y_zero)
+        assert bool(jnp.all(jnp.isfinite(g_main)))

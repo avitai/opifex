@@ -38,8 +38,7 @@ from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
-import optax
-from substrax.math import promote_dtypes, working_float_dtype
+from substrax.math import promote_dtypes, safe_norm, working_float_dtype
 
 from opifex.uncertainty.gp._validation import nonpositive_message, PositiveScalar
 from opifex.uncertainty.gp.exact import rbf_kernel
@@ -48,13 +47,12 @@ from opifex.uncertainty.gp.exact import rbf_kernel
 def _pairwise_distances(x1: jax.Array, x2: jax.Array) -> jax.Array:
     """Return the ``(n, m)`` zero-safe Euclidean pairwise-distance matrix.
 
-    Delegates to :func:`optax.safe_norm` with ``min_norm=0.0`` so coinciding pairs
-    return ``0.0`` with zero subgradient rather than the infinite ``1 / (2 * 0)``
-    derivative of ``sqrt(0)`` during differentiation through ``kernel_diagonal``
-    and coinciding cross-covariances.
+    Delegates to :func:`substrax.math.safe_norm` so coinciding pairs return ``0.0``
+    with zero subgradient (without ``0 / 0`` intermediates under ``jax.debug_nans``)
+    during differentiation through ``kernel_diagonal`` and coinciding cross-covariances.
     """
     diff = x1[:, None, :] - x2[None, :, :]
-    return optax.safe_norm(diff, min_norm=0.0, axis=-1)
+    return safe_norm(diff, axis=-1)
 
 
 def _require_positive_kernel_hparams(

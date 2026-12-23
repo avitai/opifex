@@ -1070,7 +1070,7 @@ class TestLocalPenalizationSafeNorm:
     """Gradient stability of ``local_penalization`` at coinciding candidate/pending points."""
 
     def test_gradient_at_coinciding_pending_point_is_zero_not_nan(self) -> None:
-        """``optax.safe_norm`` yields finite ``0.0`` gradient when ``candidate == pending_point``."""
+        """``substrax.math.safe_norm`` yields finite ``0.0`` gradient under ``jax.debug_nans``."""
         from substrax.testing import TraceCounter
 
         from opifex.uncertainty.active.batch_active import local_penalization
@@ -1080,17 +1080,18 @@ class TestLocalPenalizationSafeNorm:
         candidates = jnp.array([[0.5, -0.25], [0.8, 0.1]], dtype=jnp.float32)
         base_scores = jnp.array([1.2, 0.9], dtype=jnp.float32)
 
-        grads_single = jax.grad(
-            lambda cands: jnp.sum(
-                local_penalization(
-                    candidates=cands,
-                    pending_points=pending_single,
-                    base_scores=base_scores,
-                    lipschitz_constant=2.0,
-                    max_value=1.5,
+        with jax.debug_nans(True):
+            grads_single = jax.grad(
+                lambda cands: jnp.sum(
+                    local_penalization(
+                        candidates=cands,
+                        pending_points=pending_single,
+                        base_scores=base_scores,
+                        lipschitz_constant=2.0,
+                        max_value=1.5,
+                    )
                 )
-            )
-        )(candidates)
+            )(candidates)
         assert bool(jnp.all(jnp.isfinite(grads_single)))
         np.testing.assert_array_equal(np.asarray(grads_single[0]), np.zeros(2, dtype=np.float32))
 

@@ -1264,3 +1264,37 @@ def test_box_bounds_recursive_checkpoint_adjoint_nan_free_at_active_bound() -> N
         assert bool(jnp.all(jnp.isfinite(grad_val)))
         assert float(jnp.abs(grad_val[0])) < 1e-12
         assert float(jnp.abs(grad_val[1] - 1.0)) < 1e-6
+
+
+def test_levenberg_marquardt_zero_origin_and_step_nan_free_under_debug_nans() -> None:
+    """LM step/residual norms at zero stay NaN-free under jax.debug_nans(True) during AD."""
+    with jax.enable_x64(True), jax.debug_nans(True):
+        solver_rc = LevenbergMarquardt(adjoint=RecursiveCheckpointAdjoint(), max_iterations=5)
+        solver_imp = LevenbergMarquardt(adjoint=ImplicitAdjoint(), max_iterations=5)
+
+        def loss_rc(target: jax.Array) -> jax.Array:
+            prob = NonlinearLeastSquaresProblem(
+                residual_fn=lambda x, t: x - t,
+                initial_params=jnp.zeros_like(target),
+                data=target,
+            )
+            return jnp.sum(solver_rc.solve(prob).fields["params"] ** 2)
+
+        def loss_imp(target: jax.Array) -> jax.Array:
+            prob = NonlinearLeastSquaresProblem(
+                residual_fn=lambda x, t: x - t,
+                initial_params=jnp.zeros_like(target),
+                data=target,
+            )
+            return jnp.sum(solver_imp.solve(prob).fields["params"] ** 2)
+
+        g_zero = jax.jit(jax.grad(loss_rc))(jnp.zeros((2,), dtype=jnp.float64))
+        assert bool(jnp.all(jnp.isfinite(g_zero)))
+        g_nonzero = jax.jit(jax.grad(loss_rc))(jnp.array([0.5, -0.5], dtype=jnp.float64))
+        assert bool(jnp.all(jnp.isfinite(g_nonzero)))
+        _, jvp_zero = jax.jvp(
+            loss_imp,
+            (jnp.zeros((2,), dtype=jnp.float64),),
+            (jnp.ones((2,), dtype=jnp.float64),),
+        )
+        assert bool(jnp.isfinite(jvp_zero))

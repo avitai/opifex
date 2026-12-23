@@ -138,7 +138,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and kept `etdrk4_coefficients` reverse-mode differentiable in `float32`.
 - Adopted `substrax.math.as_bool_mask` (including host `_resolve_obs_variance` in
   `opifex.optimization.variational.assimilation`, so `NaN` and non-positive numeric masks
-  evaluate to `False`), `substrax.solver.nan_when_false` (eliminating eager `NaN` literals
+  evaluate to `False`), `substrax.math.safe_norm` (replacing all `optax.safe_norm` sites in
+  `stiff_ode`, `nonlinear_least_squares`, `gp.kernels`, and `batch_active` so zero-norm
+  derivatives stay free of `0 / 0` intermediates under `jax.debug_nans(True)`),
+  `substrax.solver.nan_when_false` (eliminating eager `NaN` literals
   under `jax.debug_nans(True)`), and `substrax.math.{working_float_dtype,promote_dtypes}`
   across `src/opifex/` for `jax.numpy_dtype_promotion("strict")` compatibility.
 

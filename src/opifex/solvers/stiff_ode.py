@@ -49,9 +49,9 @@ from typing import Any, Final, Literal
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
-import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from substrax.math import safe_norm
 from substrax.solver import combine_statuses, Status
 
 from opifex.core.solver.implicit import cast_inexact_pytree, infer_inexact_dtype
@@ -623,7 +623,7 @@ def execute_stiff_scan(
     status = combine_statuses(finite_status, saved["status"][-1])
     return Solution(
         fields={"y": saved_y_tree, "t": saved["t"]},
-        metrics={"final_norm": optax.safe_norm(saved["y"][-1], 0.0)},
+        metrics={"final_norm": safe_norm(saved["y"][-1])},
         status=status,
         stats={"num_steps": jnp.asarray(schedule.num_steps, dtype=jnp.int32)},
     )
@@ -1179,7 +1179,7 @@ def solve_event_stiff_ode(
     num_segments = int(sorted_times.shape[0])
     return Solution(
         fields={"y": jax.vmap(unravel)(saved_y_vec), "t": save_ts_arr},
-        metrics={"final_norm": optax.safe_norm(saved_y_vec[-1], 0.0)},
+        metrics={"final_norm": safe_norm(saved_y_vec[-1])},
         status=status,
         stats={
             "num_steps": jnp.sum(active_steps, dtype=jnp.int32),
