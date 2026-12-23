@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 from flax import nnx
+from substrax.testing import TraceCounter
 
 from opifex.neural.operators.specialized.transolver import (
     create_transolver,
@@ -158,13 +159,15 @@ class TestPhysicsAttention:
         assert not jnp.array_equal(attn(x), attn(x))
 
     def test_dropout_elementwise_float64_and_jit_grad(self):
-        """Dropout uses elementwise masks across batch rows, preserves float64, and jits/grads."""
+        """Dropout is bit-identical in eval, independent across batch & heads, unbiased, and single-trace."""
         with jax.enable_x64(True):
             dim = 16
+            num_heads = 4
+            dim_head = 4
             attn_drop = PhysicsAttention(
                 dim=dim,
-                num_heads=4,
-                dim_head=4,
+                num_heads=num_heads,
+                dim_head=dim_head,
                 slice_num=6,
                 dropout_rate=0.5,
                 compute_dtype=jnp.float64,
@@ -172,8 +175,8 @@ class TestPhysicsAttention:
             )
             attn_nodrop = PhysicsAttention(
                 dim=dim,
-                num_heads=4,
-                dim_head=4,
+                num_heads=num_heads,
+                dim_head=dim_head,
                 slice_num=6,
                 dropout_rate=0.0,
                 compute_dtype=jnp.float64,
@@ -182,26 +185,94 @@ class TestPhysicsAttention:
             x_single = jax.random.normal(jax.random.PRNGKey(5), (1, 12, dim), dtype=jnp.float64)
             x_dup = jnp.concatenate([x_single, x_single], axis=0)
 
-            # In eval mode, dropout and no-dropout paths agree to float64 precision.
+            # In eval mode, dropout and no-dropout paths are bit-identical in float64.
             attn_drop.eval()
             out_eval_drop = attn_drop(x_dup)
             out_eval_nodrop = attn_nodrop(x_dup)
             assert out_eval_drop.dtype == jnp.float64
-            assert float(jnp.max(jnp.abs(out_eval_drop - out_eval_nodrop))) < 1e-14
+            assert bool(jnp.array_equal(out_eval_drop, out_eval_nodrop))
 
             # In train mode, identical batch rows receive independent elementwise dropout masks.
             attn_drop.train()
             out_train = attn_drop(x_dup)
             assert not bool(jnp.allclose(out_train[0], out_train[1]))
 
-            # nnx.jit + nnx.grad execute cleanly through the dropout attention path.
+            # Verify 1/(1 - p) unbiased rescaling via Monte Carlo expectation over train draws.
+            attn_unbiased = PhysicsAttention(
+                dim=dim,
+                num_heads=num_heads,
+                dim_head=dim_head,
+                slice_num=6,
+                dropout_rate=0.5,
+                compute_dtype=jnp.float64,
+                rngs=nnx.Rngs(202),
+            )
+            attn_unbiased.eval()
+            eval_ref = attn_unbiased(x_single)
+            attn_unbiased.train()
+
+            @nnx.jit
+            def _step_train(mod: PhysicsAttention, inp: jax.Array) -> jax.Array:
+                return mod(inp)
+
+            draws = jnp.stack([_step_train(attn_unbiased, x_single) for _ in range(256)], axis=0)
+            mc_mean = jnp.mean(draws, axis=0)
+            mc_se = jnp.std(draws, axis=0, ddof=1) / jnp.sqrt(256.0)
+            # Without 1/(1 - p) scaling, mc_mean ~= 0.5 * eval_ref (>> 5 * SE away).
+            max_z = float(jnp.max(jnp.abs(mc_mean - eval_ref) / jnp.maximum(mc_se, 1e-12)))
+            assert max_z < 5.0
+
+            # Single-trace nnx.jit + non-zero gradients through to_q and to_k (catches stop_gradient).
+            counter = TraceCounter()
+
             @nnx.jit
             def _loss_and_grad(mod: PhysicsAttention, inp: jax.Array):
-                return nnx.value_and_grad(lambda m: jnp.sum(m(inp) ** 2))(mod)
+                return counter.wrap(
+                    lambda m, z: nnx.value_and_grad(lambda inner: jnp.sum(inner(z) ** 2))(m)
+                )(mod, inp)
 
             val, grads = _loss_and_grad(attn_drop, x_dup)
-            assert bool(jnp.isfinite(val))
+            val2, grads2 = _loss_and_grad(attn_drop, x_dup)
+            assert counter.count == 1
+            assert bool(jnp.isfinite(val)) and bool(jnp.isfinite(val2))
             assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(grads))
+            assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(grads2))
+            assert float(jnp.linalg.norm(grads.to_q.kernel[...])) > 0.0
+            assert float(jnp.linalg.norm(grads.to_k.kernel[...])) > 0.0
+
+    def test_dropout_masks_are_independent_across_heads(self):
+        """Identical head projections receive independent dropout masks in training mode."""
+        with jax.enable_x64(True):
+            dim, num_heads, dim_head = 16, 4, 4
+            attn_heads = PhysicsAttention(
+                dim=dim,
+                num_heads=num_heads,
+                dim_head=dim_head,
+                slice_num=6,
+                dropout_rate=0.5,
+                compute_dtype=jnp.float64,
+                rngs=nnx.Rngs(303),
+            )
+            k_x0 = attn_heads.in_project_x.kernel[...][:, :dim_head]
+            k_fx0 = attn_heads.in_project_fx.kernel[...][:, :dim_head]
+            attn_heads.in_project_x.kernel.set_value(jnp.tile(k_x0, (1, num_heads)))
+            attn_heads.in_project_fx.kernel.set_value(jnp.tile(k_fx0, (1, num_heads)))
+            if attn_heads.in_project_x.bias is not None:
+                attn_heads.in_project_x.bias.set_value(jnp.zeros((dim,), dtype=jnp.float64))
+            if attn_heads.in_project_fx.bias is not None:
+                attn_heads.in_project_fx.bias.set_value(jnp.zeros((dim,), dtype=jnp.float64))
+            attn_heads.out_proj.kernel.set_value(jnp.eye(dim, dtype=jnp.float64))
+            if attn_heads.out_proj.bias is not None:
+                attn_heads.out_proj.bias.set_value(jnp.zeros((dim,), dtype=jnp.float64))
+
+            x_single = jax.random.normal(jax.random.PRNGKey(5), (1, 12, dim), dtype=jnp.float64)
+            attn_heads.eval()
+            head_eval = attn_heads(x_single).reshape(1, 12, num_heads, dim_head)
+            assert bool(jnp.array_equal(head_eval[0, :, 0, :], head_eval[0, :, 1, :]))
+
+            attn_heads.train()
+            head_train = attn_heads(x_single).reshape(1, 12, num_heads, dim_head)
+            assert not bool(jnp.allclose(head_train[0, :, 0, :], head_train[0, :, 1, :]))
 
     def test_temperature_is_learnable(self, rngs):
         """Test that temperature parameter is trainable."""

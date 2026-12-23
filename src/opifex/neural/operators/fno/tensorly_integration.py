@@ -10,8 +10,7 @@ This module provides:
 1. TensorLy-powered decomposition initializers (Tucker / CP / TT).
 2. JAX factorized multiplication and reconstruction delegating to
    :mod:`._factorized`.
-3. Memory-optimal Tucker contractions for the Multi-Grid TFNO.
-4. Conversion utilities between TensorLy and JAX tensors.
+3. Conversion utilities between TensorLy and JAX tensors.
 
 Complex factors use the real/imag-split convention (optax #196); see
 :mod:`tensorized` for the rationale.
@@ -292,28 +291,6 @@ class TensorLyTTInitializer:
             raise RuntimeError(f"TensorLy TT decomposition failed: {e}") from e
 
 
-class MemoryOptimalContractions:
-    """Memory-usage estimator for factorized vs. reconstructed Tucker contractions."""
-
-    @staticmethod
-    def estimate_memory_usage(
-        input_shape: Sequence[int],
-        core_shape: Sequence[int],
-        factor_shapes: Sequence[Sequence[int]],
-    ) -> dict:
-        """Estimate memory usage for different contraction orders."""
-        dtype_size = 8  # Complex64 = 8 bytes
-
-        # Calculate memory for different strategies
-        input_prod = int(np.prod(input_shape))
-        core_prod = int(np.prod(core_shape))
-        return {
-            "reconstruction": core_prod * dtype_size
-            + sum(int(np.prod(shape)) for shape in factor_shapes),
-            "factorized": max(input_prod, core_prod) * dtype_size,
-        }
-
-
 class TensorLyEnhancedDecomposition(nnx.Module):
     """Enhanced decomposition module leveraging TensorLy algorithms.
 
@@ -572,7 +549,6 @@ def create_tensorly_enhanced_tucker(
 # Export availability flag for conditional usage
 __all__ = [
     "TENSORLY_AVAILABLE",
-    "MemoryOptimalContractions",
     "TensorLyCPInitializer",
     "TensorLyEnhancedDecomposition",
     "TensorLyTTInitializer",

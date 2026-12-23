@@ -100,5 +100,8 @@ class TestETDRK4LinearExactness:
                     for i in range(len(linear))
                 ]
             )
-            np.testing.assert_allclose(float(g_dt), fd_dt, rtol=1e-5, atol=1e-5)
-            np.testing.assert_allclose(np.asarray(g_lin), fd_lin, rtol=1e-5, atol=1e-5)
+            u32 = float(jnp.finfo(jnp.float32).eps)
+            # Float32 contour-integral gradients match float64 central FD within 64 * u32.
+            fd_tol = 64.0 * u32
+            np.testing.assert_allclose(float(g_dt), fd_dt, rtol=fd_tol, atol=fd_tol)
+            np.testing.assert_allclose(np.asarray(g_lin), fd_lin, rtol=fd_tol, atol=fd_tol)

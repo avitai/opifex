@@ -94,8 +94,10 @@ def apply_lora(
 
     Args:
         base: Pre-trained ``nnx.Linear`` layer wrapped by reference.
-        rank: Positive low-rank bottleneck width (defaults to ``config.lora_rank`` or ``4``).
-        alpha: LoRA scaling numerator (defaults to ``config.lora_alpha`` or ``1.0``).
+        rank: Optional override for the low-rank bottleneck width (defaults to
+            ``config.lora_rank`` or :class:`FineTuneConfig` default).
+        alpha: Optional override for the LoRA scaling numerator (defaults to
+            ``config.lora_alpha`` or :class:`FineTuneConfig` default).
         config: Optional :class:`~opifex.neural.atomistic.foundation.FineTuneConfig`
             supplying ``lora_rank`` and ``lora_alpha``.
         rngs: Random number generators for initializing ``lora_a``.

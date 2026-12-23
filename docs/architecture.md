@@ -48,7 +48,7 @@ A solver is a callable from a problem to a `Solution` (`opifex.core.solver.inter
 - **Ensemble / Monte-Carlo aggregation**: `aggregate_solver_solutions(solutions, *, quantiles=..., metadata=...)` packages a list of independent solver runs (deep ensemble or repeated stochastic replays) into a single `Solution` whose `auxiliary_data["uq"]` carries a `SolutionDistribution`-shaped payload (per-field mean, unbiased variance, samples, optional quantile bands).
 - **Generative-sample summary**: `summarize_stacked_sample_solution(solution, *, sample_axis=0, quantiles=...)` handles the case where a single base solver returns pre-stacked sample arrays (Diffusion / Flow-Matching outputs from Artifex); statistics are computed along the sample axis without overwriting the original batch.
 - **Bayesian Inference**: BlackJAX HMC / NUTS / MALA via `opifex.uncertainty.inference_backends.blackjax.BlackJAXBackend` (thin adapter over Artifex's BlackJAX wrappers).
-- **Conformal Prediction**: `opifex.uncertainty.conformal` exposes `SplitConformalRegressor`, `ConformalizedQuantileRegressor`, CV+ / jackknife+, EnbPI / ACI, and field-space conformal calibrators — all with explicit `fit / predict / with_state` cycles and exchangeability diagnostics.
+- **Conformal Prediction**: `opifex.uncertainty.conformal` exposes `SplitConformalRegressor`, `ConformalizedQuantileRegressor`, CV+ / jackknife+, EnbPI / ACI / ConformalPID / DtACI, and field-space conformal calibrators — all with explicit `fit / predict / with_state` cycles and exchangeability diagnostics.
 
 This layer transforms any deterministic solver into a probabilistic one by composing the canonical `PredictiveDistribution` contract with these aggregation utilities.
 

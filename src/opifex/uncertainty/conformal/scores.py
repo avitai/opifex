@@ -28,7 +28,7 @@ from calibrax.statistics import (
     decimal_fraction,
     minimum_conformal_calibration_size,
 )
-from substrax.math import pow2_divisor, working_float_dtype
+from substrax.math import working_float_dtype
 from substrax.solver import nan_when_false
 
 
@@ -172,10 +172,11 @@ def signed_lower_residual_score(
 def effective_sample_size(weights: jax.Array) -> jax.Array:
     """Kish's effective sample size ``(sum w_i)^2 / sum w_i^2`` with underflow-safe scaling.
 
-    Rescales weights by ``max(|w|)`` before squaring so tiny positive or subnormal
-    weights (e.g. ``1e-20`` or ``1e-40`` in ``float32``) never underflow ``w^2`` to
-    ``0`` and large weights never overflow, while returning ``0.0`` for empty or
-    all-zero weights and propagating ``NaN`` inputs.
+    Rescales weights by ``stop_gradient(max(|w|))`` before squaring so tiny normal
+    positive weights (down to ``finfo(dtype).tiny``, e.g. ``1e-35`` in ``float32``) never
+    underflow ``w^2`` to ``0`` and large weights (up to ``finfo(dtype).max``) never
+    overflow, while remaining exact on uniform weights, returning ``0.0`` for empty or
+    all-zero weights, and propagating ``NaN`` inputs.
 
     Args:
         weights: Calibration weights.
@@ -194,7 +195,7 @@ def effective_sample_size(weights: jax.Array) -> jax.Array:
     w_clean = jnp.where(has_nan, zero, w_f)
     max_abs = jnp.max(jnp.abs(w_clean))
     pos = max_abs > zero
-    safe_scale = pow2_divisor(jnp.where(pos, max_abs, one)).astype(dtype)
+    safe_scale = jax.lax.stop_gradient(jnp.where(pos, max_abs, one))
     scaled = jnp.where(pos, w_clean / safe_scale, zero)
     sum_w = jnp.sum(scaled)
     sum_sq = jnp.sum(scaled * scaled)

@@ -7,7 +7,6 @@ from flax import nnx
 
 from opifex.neural.operators.fno.tensorly_integration import (
     create_tensorly_enhanced_tucker,
-    MemoryOptimalContractions,
     TENSORLY_AVAILABLE,
     TensorLyCPInitializer,
     TensorLyEnhancedDecomposition,
@@ -23,20 +22,6 @@ def _dense_contract(x: jax.Array, weight: jax.Array) -> jax.Array:
     weight_syms = out_sym + x_syms[1] + x_syms[2:]
     out_syms = x_syms[0] + out_sym + x_syms[2:]
     return jnp.einsum(f"{x_syms},{weight_syms}->{out_syms}", x, weight)
-
-
-class TestMemoryOptimalContractions:
-    """Memory estimation helper for factorized vs reconstructed Tucker weights."""
-
-    def test_estimate_memory_usage_returns_positive_bytes(self) -> None:
-        """Memory estimator reports positive byte counts for both strategies."""
-        usage = MemoryOptimalContractions.estimate_memory_usage(
-            input_shape=(2, 4, 8),
-            core_shape=(2, 3, 4),
-            factor_shapes=[(4, 2), (3, 3), (8, 4)],
-        )
-        assert usage["reconstruction"] > 0
-        assert usage["factorized"] > 0
 
 
 class TestEnhancedDecompositions:
