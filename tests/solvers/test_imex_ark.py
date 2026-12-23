@@ -199,3 +199,22 @@ def test_imex_jit_vmap_grad_strict_and_debug_nans() -> None:
     # Analytical check for y(t) = y0 * exp(-(k + 5) t): d/dk sum(y^2) = -2 t sum(y^2).
     expected_grads = -2.0 * 0.5 * vals
     np.testing.assert_allclose(np.asarray(grads), np.asarray(expected_grads), rtol=1e-4, atol=1e-5)
+
+
+def test_imex_complex_state_keeps_physical_time_real() -> None:
+    """Complex ODE states integrate cleanly while keeping physical time ``t`` real."""
+    y0 = jnp.array([1.0 + 0.5j, -0.25 + 1.0j], dtype=jnp.complex64)
+    sol = jax.jit(
+        lambda u0: solve_imex_ode(
+            lambda t, y, _a: (-1j * (1.0 + 0.1 * t).astype(y.dtype)) * y,
+            lambda _t, y, _a: (-0.5 + 0.0j) * y,
+            u0,
+            t0=jnp.float32(0.0),
+            t1=jnp.float32(1.0),
+            method=KenCarp3(num_steps=32, grid="geometric"),
+        )
+    )(y0)
+    assert bool(is_successful(sol.status))
+    assert sol.fields["y"].dtype == jnp.complex64
+    assert sol.fields["t"].dtype == jnp.float32
+    assert bool(jnp.all(jnp.isfinite(sol.fields["y"])))

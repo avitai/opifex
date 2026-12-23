@@ -306,7 +306,7 @@ Key considerations:
 
 - `LearnToOptimize` — neural meta-learning optimiser
 - `MetaOptimizer` — integrated meta-optimization system
-- `AdaptiveLearningRateScheduler`, `WarmStartingStrategy`
+- `WarmStartingStrategy` (pair with `optax` learning-rate schedules)
 
 **Learn-to-Optimize (L2O)** (`opifex.optimization.l2o`):
 

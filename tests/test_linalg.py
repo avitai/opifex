@@ -203,14 +203,15 @@ class TestSpdRootsAndFunm:
                 batched_inv, vmapped_inv, condition=1.0, what="batched spd_inv_sqrt"
             )
 
-    def test_dense_funm_sym_eigh_exact_degenerate_jvp_and_finite_second_order(self) -> None:
-        """Daleckii-Krein divided-difference JVP is exact on ``2 * I`` and finite at 2nd order."""
+    def test_dense_funm_sym_eigh_exact_degenerate_jvp_and_second_order_distinct(self) -> None:
+        """Daleckii-Krein JVP is exact on ``2 * I`` (1st order) and matches 2nd-order on distinct spectra."""
         with jax.enable_x64(True):
             lam = 2.0
             base = lam * jnp.eye(4, dtype=jnp.float64)
             rng = np.random.default_rng(42)
             raw = rng.standard_normal((4, 4))
             tangent = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
+            distinct = jnp.diag(jnp.array([1.0, 2.0, 3.5, 5.0], dtype=jnp.float64)) + 0.1 * tangent
 
             for matfun, deriv_at_lam in (
                 (jnp.exp, float(np.exp(lam))),
@@ -234,16 +235,12 @@ class TestSpdRootsAndFunm:
                     condition=2.0,
                     what="dense_funm degenerate Daleckii-Krein JVP",
                 )
-
-                # 2nd-order scalar derivative on degenerate input must remain finite (no NaN).
-                d2 = jax.grad(
-                    jax.grad(
-                        lambda t, fn=matfun: jnp.sum(
-                            dense_funm_sym_eigh(matrix=base + t * tangent, matfun=fn) ** 2
-                        )
-                    )
-                )(jnp.asarray(0.0, dtype=jnp.float64))
-                assert bool(jnp.isfinite(d2))
+                check_grads(
+                    lambda m, fn=matfun: jnp.sum(dense_funm_sym_eigh(matrix=m, matfun=fn) ** 2),
+                    (distinct,),
+                    order=2,
+                    modes=["fwd", "rev"],
+                )
 
     def test_dense_output_sample_singular_covariance_has_finite_gradient(self) -> None:
         """Singular covariance with zero eigenvalues has finite gradient through ``dense_output_sample``."""

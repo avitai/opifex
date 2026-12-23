@@ -86,29 +86,17 @@ print(f"Dirichlet BC boundary: {dirichlet_bc.boundary}")
 print(f"Robin BC coefficients: α={robin_bc.alpha}, β={robin_bc.beta}")
 ```
 
-### 3. GPU Optimization ✅ **WORKING**
-
-CUDA environment setup and GPU acceleration:
+### 3. Device & Backend Configuration
 
 ```python
-from opifex.core.gpu_acceleration import OptimizedGPUManager
 import jax
+import jax.numpy as jnp
 
-# Configure JAX for GPU usage
-jax.config.update("jax_enable_x64", True)
-
-# Check GPU availability
-import jax
 print(f"JAX backend: {jax.default_backend()}")
 print(f"Available devices: {jax.devices()}")
 
-# GPU optimization utilities
-gpu_manager = OptimizedGPUManager()
-# Test GPU computation
 x = jax.random.normal(jax.random.PRNGKey(0), (1000, 1000))
-optimized_result = jnp.sum(x**2)
-
-print(f"✅ GPU optimization configured")
+result = jnp.sum(x**2)
 ```
 
 ### 4. Quantum Mechanical Problems ✅ **AVAILABLE**
@@ -205,9 +193,6 @@ source ./activate.sh
 
 # Test core problems
 uv run pytest tests/core/test_problems.py -v
-
-# Test GPU acceleration
-uv run pytest tests/core/test_gpu_acceleration.py -v
 
 # Test JAX configuration
 uv run pytest tests/core/test_jax_config.py -v
@@ -410,49 +395,11 @@ problem.add_physics_constraint(momentum_conservation)
 print(f"✅ Physics constraints added")
 ```
 
-## 🚀 Performance Optimization
+## Performance & Device Memory
 
-### GPU Memory Management
-
-```python
-from opifex.core.gpu_acceleration import RooflineMemoryManager
-
-# Optimize GPU memory usage
-memory_manager = RooflineMemoryManager()
-
-# Configure memory settings
-memory_manager.configure(
-    max_memory_fraction=0.8,
-    allow_growth=True,
-    preallocate=False
-)
-
-# Monitor memory usage
-memory_usage = memory_manager.get_memory_usage()
-print(f"GPU memory usage: {memory_usage}")
-```
-
-### GPU Memory Optimization
-
-```python
-from opifex.core.gpu_acceleration import (
-    OptimizedGPUManager,
-    MixedPrecisionOptimizer,
-)
-
-# Set up GPU optimization
-gpu_manager = OptimizedGPUManager()
-mixed_precision = MixedPrecisionOptimizer()
-
-# Optimized matrix operations
-x = jax.random.normal(jax.random.PRNGKey(0), (1000, 1000))
-y = jax.random.normal(jax.random.PRNGKey(1), (1000, 1000))
-
-# Safe matrix multiplication with memory management
-result = gpu_manager.optimal_matrix_multiply(x, y)
-
-print(f"✅ GPU-optimized computation complete: {result.shape}")
-```
+Use standard JAX/XLA environment variables (`XLA_PYTHON_CLIENT_PREALLOCATE=false`,
+`XLA_PYTHON_CLIENT_MEM_FRACTION`) and `jax.jit` / `jax.shard_map` for GPU memory control and
+fused execution.
 
 ## 🔍 Troubleshooting
 

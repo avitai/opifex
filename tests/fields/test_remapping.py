@@ -109,6 +109,43 @@ def test_true_area_conservation_and_monotone_bounds_taylor_2024(
             assert float(jnp.max(remapped)) <= float(jnp.max(field)) + 1e-15
 
 
+@pytest.mark.parametrize(
+    ("field_vals", "dst_areas"),
+    [
+        ([0.98, 0.99, 0.5, 0.0], [0.2, 0.8, 1.0, 2.0]),
+        ([1.0, 0.95, 0.5, 0.0], [0.2, 0.8, 1.0, 2.0]),
+        ([1.0, 0.5, 0.5, 0.0], [0.8, 1.0, 1.0, 1.2]),
+        ([0.0, 0.02, 0.5, 1.0], [2.0, 1.0, 0.8, 0.2]),
+    ],
+)
+def test_monotone_nonuniform_newton_path_conserves_mean_and_bounds(
+    field_vals: list[float], dst_areas: list[float]
+) -> None:
+    """When uniform shift violates bounds, safeguarded Newton preserves both bounds and integral."""
+    with jax.enable_x64(True):
+        field = jnp.asarray(field_vals, dtype=jnp.float64)
+        src_a = jnp.ones((4,), dtype=jnp.float64)
+        dst_a = jnp.asarray(dst_areas, dtype=jnp.float64)
+        remapper = SeparableRemapper(
+            axis_weights=(jnp.eye(4, dtype=jnp.float64),),
+            src_areas=src_a,
+            dst_areas=dst_a,
+        )
+        # Positive control: uniform correction violates [f_min, f_max] on every case here.
+        unif = conservative_remap(remapper, field, correction="uniform")
+        assert (
+            float(jnp.max(unif)) > float(jnp.max(field)) + 1e-6
+            or float(jnp.min(unif)) < float(jnp.min(field)) - 1e-6
+        )
+
+        mono = conservative_remap(remapper, field, correction="monotone")
+        src_int = float(jnp.sum(field * src_a))
+        dst_int = float(jnp.sum(mono * dst_a))
+        assert abs(dst_int - src_int) / max(abs(src_int), 1.0) < 1e-13
+        assert float(jnp.min(mono)) >= float(jnp.min(field)) - 1e-15
+        assert float(jnp.max(mono)) <= float(jnp.max(field)) + 1e-15
+
+
 def test_separable_remapper_2d_masks_and_jax_transforms() -> None:
     """SeparableRemapper supports 2D fields, partial masks, jit, vmap, grad, and strict promotion."""
     rng = np.random.default_rng(42)

@@ -75,25 +75,17 @@ See [Learn-to-Optimize Methods](l2o.md) for opifex's learned-optimiser stack (pe
 
 ## Advanced Features
 
-### 1. Adaptive Learning Rate Scheduling
+### 1. Learning Rate Scheduling
 
-Meta-optimizers can learn adaptive learning rate schedules:
+Use `optax` schedules directly (for example `optax.cosine_decay_schedule`,
+`optax.exponential_decay`, or `optax.linear_schedule`) inside training and meta-optimization
+loops:
 
 ```python
-from opifex.optimization.meta_optimization import AdaptiveLearningRateScheduler
+import optax
 
-scheduler = AdaptiveLearningRateScheduler(
-    initial_lr=1e-3,
-    strategy="cosine_annealing",
-    adaptation_frequency=10,
-    performance_threshold=0.01
-)
-
-# Adaptive scheduling during training
-for epoch in range(num_epochs):
-    loss = compute_loss(params, data)
-    current_lr = scheduler.adapt(loss, epoch)
-    params = update_params(params, gradients, current_lr)
+schedule = optax.cosine_decay_schedule(init_value=1e-3, decay_steps=100)
+optimizer = optax.adam(schedule)
 ```
 
 ### 2. Warm-Starting Strategies

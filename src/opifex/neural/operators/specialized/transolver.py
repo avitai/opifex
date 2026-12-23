@@ -124,7 +124,6 @@ class PhysicsAttention(nnx.Module):
         self.slice_num = slice_num
         self.compute_dtype = canonicalize_dtype(compute_dtype)
         self.param_dtype = canonicalize_dtype(param_dtype)
-        self.scale = dim_head**-0.5
         inner_dim = dim_head * num_heads
 
         # Learnable temperature for softmax sharpness (per head)
