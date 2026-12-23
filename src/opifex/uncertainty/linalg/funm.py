@@ -39,6 +39,7 @@ import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
 
+from opifex.core.quadrature import gauss_legendre_nodes_weights
 from opifex.linalg import safe_eigh
 from opifex.uncertainty.linalg.krylov import arnoldi_hessenberg, lanczos_tridiag
 
@@ -110,13 +111,21 @@ def _loewner_kernel(
 
     Uses cancellation-free analytic closed forms for :func:`jax.numpy.log` (three-region
     ``arctanh`` / Taylor kernel), :func:`jax.numpy.sqrt` (``1 / (sqrt(a) + sqrt(b))``),
-    and :func:`jax.numpy.exp` (``exp(hi) * (-expm1(-(hi - lo))) / (hi - lo)``), falling
-    back to a scale-invariant relative ``eps^(1/3)`` midpoint derivative switch for
-    arbitrary user-supplied scalar functions.
+    and :func:`jax.numpy.exp` (``exp(hi) * (-expm1(-(hi - lo))) / (hi - lo)``).
+
+    For arbitrary user-supplied scalar functions, evaluates the Hermite-Genocchi integral
+    ``f[a, b] = integral_0^1 f'(a + s(b - a)) ds`` via Gauss-Legendre quadrature on
+    ``jax.grad(matfun)`` whenever either subtraction ``f(a) - f(b)`` or ``a - b`` has
+    condition number above 8 (``tau = 0.125``, losing at most 3 bits on well-conditioned
+    wide pairs where the direct divided difference ``(f(a) - f(b)) / (a - b)`` is used).
+    The static node count is derived from the Bernstein-ellipse remainder ``rho^(-2k) <= u``
+    for a 2:1 pole-adjacent pair (``rho = (sqrt(2) + 1)/(sqrt(2) - 1) = 5.828``): ``k = 8``
+    in ``float32`` (``5.828^-16 = 5.7e-13 << u32``) and ``k = 16`` in ``float64``
+    (``5.828^-32 = 3.2e-25 << u64``).
     """
     dtype = eigvals.dtype
     one = jnp.ones((), dtype=dtype)
-    half = jnp.asarray(0.5, dtype=dtype)
+    zero = jnp.zeros((), dtype=dtype)
     a = eigvals[:, None]
     b = eigvals[None, :]
     diff_lam = a - b
@@ -131,16 +140,22 @@ def _loewner_kernel(
 
     f_vals = matfun(eigvals)
     f_diff = f_vals[:, None] - f_vals[None, :]
-    pair_scale = jnp.maximum(jnp.abs(a), jnp.abs(b))
-    eps_cbrt = jnp.asarray(float(jnp.finfo(dtype).eps) ** (1.0 / 3.0), dtype=dtype)
-    midpoints = half * (a + b)
-    scalar_grad = jax.grad(lambda s: jnp.sum(matfun(s)))
-    midpoint_prime = jax.vmap(jax.vmap(scalar_grad))(midpoints)
-
-    distinct = jnp.abs(diff_lam) > eps_cbrt * pair_scale
-    safe_diff = jnp.where(distinct, diff_lam, one)
+    tau = jnp.asarray(0.125, dtype=dtype)
+    well_f = jnp.abs(f_diff) >= tau * (jnp.abs(f_vals[:, None]) + jnp.abs(f_vals[None, :]))
+    well_x = jnp.abs(diff_lam) >= tau * (jnp.abs(a) + jnp.abs(b))
+    use_divdiff = well_f & well_x & (diff_lam != zero)
+    safe_diff = jnp.where(use_divdiff, diff_lam, one)
     div_diff = f_diff / safe_diff
-    return jnp.where(distinct, div_diff, midpoint_prime)
+
+    n_nodes = 16 if dtype == jnp.float64 else 8
+    xi_np, wi_np = gauss_legendre_nodes_weights(n_nodes)
+    s_nodes = jnp.asarray(0.5 * (xi_np + 1.0), dtype=dtype)
+    s_weights = jnp.asarray(0.5 * wi_np, dtype=dtype)
+    scalar_grad = jax.grad(lambda s: jnp.sum(matfun(s)))
+    pts = a[..., None] + (b - a)[..., None] * s_nodes[None, None, :]
+    f_prime = jax.vmap(jax.vmap(jax.vmap(scalar_grad)))(pts)
+    quad = jnp.sum(f_prime * s_weights[None, None, :], axis=-1)
+    return jnp.where(use_divdiff, div_diff, quad)
 
 
 def _sym_funm_jvp(
