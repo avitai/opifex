@@ -65,8 +65,10 @@ from substrax.solver import combine_statuses, Status
 
 from opifex.core.solver.implicit import (
     cast_inexact_pytree,
+    dense_tangent_solve,
     gmres_tangent_solve,
     infer_inexact_dtype,
+    TangentSolverFn,
 )
 from opifex.core.solver.integrate import FINAL_STATE, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
@@ -358,6 +360,48 @@ def _make_stage_linear_solver(
     return _solve_dense
 
 
+def _make_stage_tangent_solver(
+    *,
+    dt_diag_real: jax.Array,
+    is_complex: bool,
+    linear_solver: ImexLinearSolverKind,
+    gmres_options: _ImexGmresOptions,
+    default_gmres_rtol: float,
+) -> TangentSolverFn:
+    """Build an IFT stage tangent solver matching ``linear_solver`` in real-split view."""
+    base_solver: TangentSolverFn
+    if linear_solver == "gmres":
+        eff_gmres_rtol = default_gmres_rtol if gmres_options.rtol is None else gmres_options.rtol
+        precond_fn = gmres_options.preconditioner
+        right_precond = None if precond_fn is None else (lambda v: precond_fn(dt_diag_real, v))
+
+        def _gmres_solver(lin_op: Callable[[jax.Array], jax.Array], rhs_r: jax.Array) -> jax.Array:
+            return gmres_tangent_solve(
+                lin_op,
+                rhs_r,
+                restart=gmres_options.restart,
+                max_cycles=gmres_options.max_cycles,
+                rtol=eff_gmres_rtol,
+                right_preconditioner=right_precond,
+            )
+
+        base_solver = _gmres_solver
+    else:
+        base_solver = dense_tangent_solve
+
+    if not is_complex:
+        return base_solver
+
+    def _real_split_solver(lin_op: Callable[[jax.Array], jax.Array], rhs: jax.Array) -> jax.Array:
+        sol_r = base_solver(
+            lambda v_r: _to_real_split(lin_op(_from_real_split(v_r, True))),
+            _to_real_split(rhs),
+        )
+        return _from_real_split(sol_r, True)
+
+    return _real_split_solver
+
+
 def _imex_single_step(  # noqa: PLR0913
     explicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
     implicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
@@ -424,6 +468,13 @@ def _imex_single_step(  # noqa: PLR0913
         )
         diag_a = tableau.diag_implicit[stage_idx]
         diag_a_d = jnp.asarray(diag_a, dtype=dtype)
+        stage_tangent_solver = _make_stage_tangent_solver(
+            dt_diag_real=dt_real * jnp.asarray(diag_a, dtype=real_dtype),
+            is_complex=is_complex,
+            linear_solver=linear_solver,
+            gmres_options=gmres_options,
+            default_gmres_rtol=default_gmres_rtol,
+        )
         z_stage, stage_y, stage_status = solve_chord_newton_stage(
             lambda u, ts=t_stage: implicit_vec(ts, u),
             lambda res, da=diag_a: _from_real_split(
@@ -436,6 +487,7 @@ def _imex_single_step(  # noqa: PLR0913
             newton_iterations=newton_iterations,
             rtol=eff_rtol,
             atol=eff_atol,
+            tangent_solver=stage_tangent_solver,
         )
         step_status = combine_statuses(step_status, stage_status)
         z_prev = z_stage

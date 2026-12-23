@@ -460,3 +460,56 @@ def test_chord_newton_rate_decay_nonfinite_and_divergence_contracts() -> None:
             method=KenCarp3(num_steps=1, newton_iterations=6),
         )
         assert int(sol_div.status) == int(Status.CONVERGENCE_FAILURE)
+
+
+def test_chord_newton_equilibrium_tangent_matches_off_equilibrium_exactly() -> None:
+    """IFT stage differentiation gives identical tangents at and away from exact equilibrium."""
+    from opifex.solvers.stiff_ode import Kvaerno3, solve_stiff_ode
+
+    with jax.enable_x64(True), jax.debug_nans(True):
+
+        def rhs(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return -2.0 * (y - 1.0)
+
+        def f_kv(y: jax.Array) -> jax.Array:
+            return solve_stiff_ode(rhs, y, t0=0.0, t1=1.0, method=Kvaerno3(num_steps=4)).fields[
+                "y"
+            ][-1]
+
+        def f_im_dense(y: jax.Array) -> jax.Array:
+            return solve_imex_ode(
+                lambda _t, u, _a: jnp.zeros_like(u),
+                rhs,
+                y,
+                t0=0.0,
+                t1=1.0,
+                method=KenCarp3(num_steps=4, linear_solver="dense"),
+            ).fields["y"][-1]
+
+        def f_im_gmres(y: jax.Array) -> jax.Array:
+            return solve_imex_ode(
+                lambda _t, u, _a: jnp.zeros_like(u),
+                rhs,
+                y,
+                t0=0.0,
+                t1=1.0,
+                method=KenCarp3(num_steps=4, linear_solver="gmres"),
+            ).fields["y"][-1]
+
+        y_eq = jnp.full((2,), 1.0, dtype=jnp.float64)
+        y_off = jnp.full((2,), 2.0, dtype=jnp.float64)
+        ones = jnp.ones_like(y_eq)
+
+        for fn in (f_kv, f_im_dense, f_im_gmres):
+            jvp_fn = jax.jit(lambda y, f=fn: jax.jvp(f, (y,), (ones,))[1])
+            t_eq = jvp_fn(y_eq)
+            t_off = jvp_fn(y_off)
+            assert jnp.array_equal(t_eq, t_off)
+
+            grad_fn = jax.jit(jax.grad(lambda y, f=fn: jnp.sum(f(y))))
+            assert jnp.array_equal(grad_fn(y_eq), grad_fn(y_off))
+
+            vmapped = jax.jit(jax.vmap(lambda y, f=fn: jax.jvp(f, (y,), (ones,))[1]))(
+                jnp.stack([y_eq, y_off])
+            )
+            assert jnp.array_equal(vmapped[0], vmapped[1])
