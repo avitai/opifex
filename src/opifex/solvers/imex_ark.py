@@ -65,6 +65,7 @@ from substrax.solver import combine_statuses, Status
 
 from opifex.core.solver.implicit import (
     cast_inexact_pytree,
+    default_krylov_rtol,
     dense_tangent_solve,
     gmres_tangent_solve,
     infer_inexact_dtype,
@@ -74,7 +75,8 @@ from opifex.core.solver.integrate import FINAL_STATE, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
 from opifex.solvers.stiff_ode import (
-    default_chord_newton_tolerances,
+    _CVLS_EPLIN,
+    ChordNewtonConfig,
     execute_stiff_scan,
     GridKind,
     solve_chord_newton_stage,
@@ -299,9 +301,10 @@ def _from_real_split(vec_real: jax.Array, is_complex: bool) -> jax.Array:
 
 
 @dataclass(frozen=True, slots=True)
-class _ImexGmresOptions:
-    """Bundled GMRES configuration forwarded to stage solves when ``linear_solver == 'gmres'``."""
+class _ImexLinearOptions:
+    """Bundled linear-solver and GMRES configuration for IMEX-ARK stage solves."""
 
+    linear_solver: ImexLinearSolverKind = "dense"
     restart: int = 32
     max_cycles: int | None = None
     rtol: float | None = None
@@ -315,24 +318,47 @@ def _make_stage_linear_solver(
     tableau: ImexArkTableau,
     real_dim: int,
     real_dtype: jnp.dtype,
-    linear_solver: ImexLinearSolverKind,
-    gmres_options: _ImexGmresOptions,
-    default_gmres_rtol: float,
-) -> Callable[[float, jax.Array], jax.Array]:
+    linear_options: _ImexLinearOptions,
+    kappa: float,
+) -> Callable[[float, jax.Array, jax.Array, jax.Array], jax.Array]:
     """Build a per-stage solver for ``(I - dt * a_ii * J) delta = residual`` in real view."""
-    if linear_solver == "gmres":
-        eff_gmres_rtol = default_gmres_rtol if gmres_options.rtol is None else gmres_options.rtol
+    if linear_options.linear_solver == "gmres":
+        min_gmres_rtol = jnp.asarray(default_krylov_rtol(real_dtype), dtype=real_dtype)
+        lin_abs_tol = jnp.asarray(_CVLS_EPLIN * kappa, dtype=real_dtype)
+        max_gmres_rtol = jnp.asarray(0.5, dtype=real_dtype)
+        one_r = jnp.ones((), dtype=real_dtype)
 
-        def _solve_gmres(diag_a: float, rhs_real: jax.Array) -> jax.Array:
+        def _solve_gmres(
+            diag_a: float,
+            rhs_real: jax.Array,
+            scale_curr: jax.Array,
+            _r_rms: jax.Array,
+        ) -> jax.Array:
             dt_diag = dt_real * jnp.asarray(diag_a, dtype=real_dtype)
-            precond_fn = gmres_options.preconditioner
+            precond_fn = linear_options.preconditioner
             right_precond = None if precond_fn is None else (lambda v: precond_fn(dt_diag, v))
+            if linear_options.rtol is not None:
+                eff_rtol: float | jax.Array = linear_options.rtol
+            else:
+                # CVODE (cvLsSolve, CVLS_EPLIN = 0.05) and OrdinaryDiffEq.jl absolute linear
+                # tolerance in Newton weights, expressed in unscaled 2-norm without similarity
+                # scaling A: ||A dz - r||_2 <= 0.05 * kappa * min(scale_curr) * sqrt(n)
+                # guarantees ||(A dz - r) / scale_curr||_RMS <= 0.05 * kappa while preserving
+                # A's exact spectrum and preconditioner compatibility.
+                r_norm = jnp.linalg.norm(rhs_real).astype(real_dtype)
+                sqrt_n = jnp.asarray(math.sqrt(scale_curr.size), dtype=real_dtype)
+                abs_tol = lin_abs_tol * jnp.min(scale_curr) * sqrt_n
+                safe_r_norm = jnp.where(r_norm > 0.0, r_norm, one_r)
+                eff_rtol = jnp.minimum(
+                    max_gmres_rtol,
+                    jnp.maximum(abs_tol / safe_r_norm, min_gmres_rtol),
+                )
             return gmres_tangent_solve(
                 lambda v: v - dt_diag * lin_im_real(v),
                 rhs_real,
-                restart=gmres_options.restart,
-                max_cycles=gmres_options.max_cycles,
-                rtol=eff_gmres_rtol,
+                restart=linear_options.restart,
+                max_cycles=linear_options.max_cycles,
+                rtol=eff_rtol,
                 right_preconditioner=right_precond,
             )
 
@@ -349,7 +375,12 @@ def _make_stage_linear_solver(
         else None
     )
 
-    def _solve_dense(diag_a: float, rhs_real: jax.Array) -> jax.Array:
+    def _solve_dense(
+        diag_a: float,
+        rhs_real: jax.Array,
+        _scale_curr: jax.Array,
+        _r_rms: jax.Array,
+    ) -> jax.Array:
         lu_piv = (
             shared_lu
             if shared_lu is not None
@@ -364,24 +395,21 @@ def _make_stage_tangent_solver(
     *,
     dt_diag_real: jax.Array,
     is_complex: bool,
-    linear_solver: ImexLinearSolverKind,
-    gmres_options: _ImexGmresOptions,
-    default_gmres_rtol: float,
+    linear_options: _ImexLinearOptions,
 ) -> TangentSolverFn:
-    """Build an IFT stage tangent solver matching ``linear_solver`` in real-split view."""
+    """Build an IFT stage tangent solver matching ``linear_options`` in real-split view."""
     base_solver: TangentSolverFn
-    if linear_solver == "gmres":
-        eff_gmres_rtol = default_gmres_rtol if gmres_options.rtol is None else gmres_options.rtol
-        precond_fn = gmres_options.preconditioner
+    if linear_options.linear_solver == "gmres":
+        precond_fn = linear_options.preconditioner
         right_precond = None if precond_fn is None else (lambda v: precond_fn(dt_diag_real, v))
 
         def _gmres_solver(lin_op: Callable[[jax.Array], jax.Array], rhs_r: jax.Array) -> jax.Array:
             return gmres_tangent_solve(
                 lin_op,
                 rhs_r,
-                restart=gmres_options.restart,
-                max_cycles=gmres_options.max_cycles,
-                rtol=eff_gmres_rtol,
+                restart=linear_options.restart,
+                max_cycles=linear_options.max_cycles,
+                rtol=linear_options.rtol,
                 right_preconditioner=right_precond,
             )
 
@@ -402,7 +430,7 @@ def _make_stage_tangent_solver(
     return _real_split_solver
 
 
-def _imex_single_step(  # noqa: PLR0913
+def _imex_single_step(
     explicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
     implicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
     t_curr: jax.Array,
@@ -410,20 +438,13 @@ def _imex_single_step(  # noqa: PLR0913
     y_k: jax.Array,
     *,
     tableau: ImexArkTableau,
-    newton_iterations: int,
-    newton_rtol: float | None,
-    newton_atol: float | None,
-    linear_solver: ImexLinearSolverKind,
-    gmres_options: _ImexGmresOptions,
+    newton_config: ChordNewtonConfig,
+    linear_options: _ImexLinearOptions,
 ) -> tuple[jax.Array, jax.Array]:
     """Advance one IMEX-ARK step and return ``(y_next, step_status)``."""
     dtype = y_k.dtype
     is_complex = bool(jnp.iscomplexobj(y_k))
     real_dtype = jnp.finfo(dtype).dtype
-    u_round = float(jnp.finfo(real_dtype).eps)
-    eff_rtol, eff_atol = default_chord_newton_tolerances(real_dtype, newton_rtol, newton_atol)
-    eff_rtol_host = max(1e-6, 32.0 * u_round) if newton_rtol is None else newton_rtol
-    default_gmres_rtol = max(16.0 * u_round, 0.1 * eff_rtol_host)
     dt_real = (t_next - t_curr).astype(real_dtype)
     dt = dt_real.astype(dtype)
     t_dtype = t_curr.dtype
@@ -444,9 +465,8 @@ def _imex_single_step(  # noqa: PLR0913
         tableau=tableau,
         real_dim=y_real.shape[0],
         real_dtype=real_dtype,
-        linear_solver=linear_solver,
-        gmres_options=gmres_options,
-        default_gmres_rtol=default_gmres_rtol,
+        linear_options=linear_options,
+        kappa=newton_config.kappa,
     )
 
     step_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
@@ -471,22 +491,18 @@ def _imex_single_step(  # noqa: PLR0913
         stage_tangent_solver = _make_stage_tangent_solver(
             dt_diag_real=dt_real * jnp.asarray(diag_a, dtype=real_dtype),
             is_complex=is_complex,
-            linear_solver=linear_solver,
-            gmres_options=gmres_options,
-            default_gmres_rtol=default_gmres_rtol,
+            linear_options=linear_options,
         )
         z_stage, stage_y, stage_status = solve_chord_newton_stage(
             lambda u, ts=t_stage: implicit_vec(ts, u),
-            lambda res, da=diag_a: _from_real_split(
-                stage_solve(da, _to_real_split(res)), is_complex
+            lambda res, sc, rms, da=diag_a: _from_real_split(
+                stage_solve(da, _to_real_split(res), sc, rms), is_complex
             ),
             y_k,
             z_base,
             zero_vec if stage_idx == 1 else z_prev,
             dt * diag_a_d,
-            newton_iterations=newton_iterations,
-            rtol=eff_rtol,
-            atol=eff_atol,
+            config=newton_config,
             tangent_solver=stage_tangent_solver,
         )
         step_status = combine_statuses(step_status, stage_status)
@@ -513,10 +529,13 @@ def _imex_single_step(  # noqa: PLR0913
 
 
 class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
-    """Shared base configuration and scan driver for IMEX-ARK methods."""
+    """Shared base configuration and scan driver for IMEX-ARK methods.
+
+    Default ``newton_iterations=10`` matches Diffrax and OrdinaryDiffEq.jl.
+    """
 
     num_steps: int = struct.field(pytree_node=False, default=128)
-    newton_iterations: int = struct.field(pytree_node=False, default=4)
+    newton_iterations: int = struct.field(pytree_node=False, default=10)
     newton_rtol: float | None = struct.field(pytree_node=False, default=None)
     newton_atol: float | None = struct.field(pytree_node=False, default=None)
     linear_solver: ImexLinearSolverKind = struct.field(pytree_node=False, default="dense")
@@ -537,12 +556,12 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
         tableau: ImexArkTableau,
     ) -> Solution:
         """Validate hyperparameters and integrate ``problem`` with ``tableau``."""
-        if self.newton_iterations < 1:
-            raise ValueError(f"newton_iterations must be at least 1, got {self.newton_iterations}")
-        if self.newton_rtol is not None and self.newton_rtol <= 0.0:
-            raise ValueError(f"newton_rtol must be positive, got {self.newton_rtol}")
-        if self.newton_atol is not None and self.newton_atol < 0.0:
-            raise ValueError(f"newton_atol must be non-negative, got {self.newton_atol}")
+        newton_cfg = ChordNewtonConfig(
+            max_iterations=self.newton_iterations,
+            rtol=self.newton_rtol,
+            atol=self.newton_atol,
+        )
+        newton_cfg.validate()
         if self.linear_solver not in ("dense", "gmres"):
             raise ValueError(
                 f"linear_solver must be 'dense' or 'gmres', got {self.linear_solver!r}"
@@ -572,7 +591,8 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
 
             precond_real = _precond_real
 
-        gmres_opts = _ImexGmresOptions(
+        linear_opts = _ImexLinearOptions(
+            linear_solver=self.linear_solver,
             restart=self.gmres_restart,
             max_cycles=self.gmres_max_cycles,
             rtol=self.gmres_rtol,
@@ -589,11 +609,8 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
                 t_next,
                 y_k,
                 tableau=tableau,
-                newton_iterations=self.newton_iterations,
-                newton_rtol=self.newton_rtol,
-                newton_atol=self.newton_atol,
-                linear_solver=self.linear_solver,
-                gmres_options=gmres_opts,
+                newton_config=newton_cfg,
+                linear_options=linear_opts,
             )
 
         return execute_stiff_scan(

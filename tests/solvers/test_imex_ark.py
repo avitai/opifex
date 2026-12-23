@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import typing
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from substrax.solver import is_successful, Status
+from substrax.testing import TraceCounter
 
 from opifex.solvers import ImexLinearSolverKind, LinearSolverKind
 from opifex.solvers.imex_ark import (
@@ -199,8 +202,28 @@ def test_imex_matrix_free_gmres_matches_dense_on_1d_heat_reaction() -> None:
         )
         assert bool(is_successful(sol_dense.status))
         assert bool(is_successful(sol_gmres.status))
+        # Default GMRES enforces CVODE weighted absolute tolerance 0.05 * kappa * (atol + rtol |y|)
+        # per stage (16 steps * 3 stages = 48 stages -> weighted RMS well below 1.0 tolerance unit).
+        scale = 1e-8 + 1e-6 * jnp.abs(sol_dense.fields["y"][-1])
+        wrms_diff = float(
+            jnp.sqrt(
+                jnp.mean(((sol_gmres.fields["y"][-1] - sol_dense.fields["y"][-1]) / scale) ** 2)
+            )
+        )
+        assert wrms_diff <= 48.0 * 0.05 * 1e-2
+
+        # Tight explicit gmres_rtol recovers tight dense parity.
+        sol_gmres_tight = solve_imex_ode(
+            f_exp,
+            f_imp,
+            y0,
+            t0=0.0,
+            t1=0.1,
+            method=KenCarp3(num_steps=16, linear_solver="gmres", gmres_rtol=1e-12),
+        )
+        assert bool(is_successful(sol_gmres_tight.status))
         np.testing.assert_allclose(
-            np.asarray(sol_gmres.fields["y"][-1]),
+            np.asarray(sol_gmres_tight.fields["y"][-1]),
             np.asarray(sol_dense.fields["y"][-1]),
             rtol=1e-9,
             atol=1e-10,
@@ -394,17 +417,24 @@ def test_imex_gmres_preconditioner_and_refused_solve_reports_max_iters() -> None
             method=KenCarp3(num_steps=1, newton_iterations=4, linear_solver="gmres"),
         )
         assert int(sol_gmres_cfl.status) == int(Status.SUCCESS)
-        np.testing.assert_allclose(
-            np.asarray(sol_gmres_cfl.fields["y"][-1]),
-            np.asarray(sol_dense_cfl.fields["y"][-1]),
-            rtol=1e-12,
-            atol=1e-12,
+        # Default GMRES enforces CVODE weighted linear tolerance 0.05 * kappa * (atol + rtol |y|)
+        # per implicit stage (3 stages in 1 KenCarp3 step).
+        cfl_scale = 1e-8 + 1e-6 * jnp.abs(sol_dense_cfl.fields["y"][-1])
+        cfl_wrms = float(
+            jnp.sqrt(
+                jnp.mean(
+                    ((sol_gmres_cfl.fields["y"][-1] - sol_dense_cfl.fields["y"][-1]) / cfl_scale)
+                    ** 2
+                )
+            )
         )
+        assert cfl_wrms <= 3.0 * 0.05 * 1e-2
 
 
 def test_chord_newton_rate_decay_nonfinite_and_divergence_contracts() -> None:
     """Verify slow-rate rejection, extreme linear decay, non-finite f, and theta > 2 divergence."""
-    assert ImexLinearSolverKind != LinearSolverKind
+    assert typing.get_args(ImexLinearSolverKind) == ("dense", "gmres")
+    assert typing.get_args(LinearSolverKind) == ("qr", "cholesky", "lsmr")
 
     # 1. Slow contraction (y' = 1000 - 100 atan(y), dt=0.2065): must NOT report SUCCESS at iter 96.
     with jax.enable_x64(True):
@@ -513,3 +543,130 @@ def test_chord_newton_equilibrium_tangent_matches_off_equilibrium_exactly() -> N
                 jnp.stack([y_eq, y_off])
             )
             assert jnp.array_equal(vmapped[0], vmapped[1])
+
+
+def test_chord_newton_rate_weight_consistency_and_no_unweighted_skip() -> None:
+    """Zero-start multi-scale stages reject false SUCCESS in both float64 and float32."""
+    from opifex.solvers.stiff_ode import Kvaerno3, solve_stiff_ode
+
+    with jax.enable_x64(True):
+
+        def rhs_f64(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return jnp.stack([-1e3 * (y[0] - 1e9), 1000.0 - 100.0 * jnp.arctan(y[1])])
+
+        y0_64 = jnp.zeros((2,), dtype=jnp.float64)
+        for n_it in (16, 128):
+            sol_kv = solve_stiff_ode(
+                rhs_f64,
+                y0_64,
+                t0=0.0,
+                t1=0.2065,
+                method=Kvaerno3(num_steps=1, newton_iterations=n_it),
+            )
+            sol_im = solve_imex_ode(
+                lambda _t, u, _a: jnp.zeros_like(u),
+                rhs_f64,
+                y0_64,
+                t0=0.0,
+                t1=0.2065,
+                method=KenCarp3(num_steps=1, newton_iterations=n_it),
+            )
+            assert int(sol_kv.status) == int(Status.MAX_ITERS)
+            assert int(sol_im.status) == int(Status.MAX_ITERS)
+
+    def rhs_f32(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+        return jnp.stack(
+            [
+                jnp.float32(-1e3) * (y[0] - jnp.float32(1e5)),
+                jnp.float32(1000.0) - jnp.float32(100.0) * jnp.arctan(y[1]),
+            ]
+        )
+
+    sol_f32 = solve_stiff_ode(
+        rhs_f32,
+        jnp.zeros((2,), dtype=jnp.float32),
+        t0=jnp.float32(0.0),
+        t1=jnp.float32(0.2065),
+        method=Kvaerno3(num_steps=1, newton_iterations=16),
+    )
+    assert int(sol_f32.status) == int(Status.MAX_ITERS)
+
+
+def test_imex_gmres_cfl_1e4_uses_newton_weighted_tolerance() -> None:
+    """Default unpreconditioned GMRES at CFL=1e4, n=256 uses CVODE weighted absolute tolerance."""
+    with jax.enable_x64(True):
+        n = 256
+        dx = 1.0 / n
+        dt = 0.1
+        speed = 1e4 * dx / dt
+        grid_x = jnp.linspace(0.0, 1.0, n, endpoint=False, dtype=jnp.float64)
+        y0 = jnp.sin(2.0 * jnp.pi * grid_x)
+
+        def upwind(_t: jax.Array, u: jax.Array, _a: object) -> jax.Array:
+            return -speed * (u - jnp.roll(u, 1)) / dx
+
+        sol_gmres = solve_imex_ode(
+            lambda _t, u, _a: jnp.zeros_like(u),
+            upwind,
+            y0,
+            t0=0.0,
+            t1=dt,
+            method=KenCarp3(num_steps=1, linear_solver="gmres"),
+        )
+        sol_dense = solve_imex_ode(
+            lambda _t, u, _a: jnp.zeros_like(u),
+            upwind,
+            y0,
+            t0=0.0,
+            t1=dt,
+            method=KenCarp3(num_steps=1, linear_solver="dense"),
+        )
+        assert int(sol_gmres.status) == int(Status.SUCCESS)
+        assert int(sol_dense.status) == int(Status.SUCCESS)
+        # CVODE linear tolerance is 0.05 * kappa * (atol + rtol * |y|) per stage (~5e-10).
+        diff = jnp.abs(sol_gmres.fields["y"][-1] - sol_dense.fields["y"][-1])
+        scale = 1e-8 + 1e-6 * jnp.abs(sol_dense.fields["y"][-1])
+        assert float(jnp.sqrt(jnp.mean((diff / scale) ** 2))) <= 1.0
+
+
+def test_default_newton_iterations_van_der_pol_and_chord_config_zero_retrace() -> None:
+    """Default newton_iterations=10 converges van der Pol and ChordNewtonConfig never retraces."""
+    from opifex.solvers.stiff_ode import ChordNewtonConfig, Kvaerno3, solve_stiff_ode
+
+    assert ChordNewtonConfig().max_iterations == 10
+    assert Kvaerno3().newton_iterations == 10
+    for cls in (KenCarp3, KenCarp4, ARS343, SIL3):
+        assert cls().newton_iterations == 10
+
+    with jax.enable_x64(True):
+        eps = 1e-3
+        y0 = jnp.array([2.0, 0.0], dtype=jnp.float64)
+
+        def f_exp(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return jnp.array([y[1], 0.0], dtype=y.dtype)
+
+        def f_imp(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return jnp.array([0.0, ((1.0 - y[0] ** 2) * y[1] - y[0]) / eps], dtype=y.dtype)
+
+        for cls in (KenCarp3, ARS343, SIL3):
+            sol = solve_imex_ode(f_exp, f_imp, y0, t0=0.0, t1=0.2, method=cls(num_steps=32))
+            assert int(sol.status) == int(Status.SUCCESS)
+
+        counter = TraceCounter()
+
+        @jax.jit
+        def run_kv(y_in: jax.Array) -> jax.Array:
+            return counter.wrap(
+                lambda u: solve_stiff_ode(
+                    lambda t, y, a: f_exp(t, y, a) + f_imp(t, y, a),
+                    u,
+                    t0=0.0,
+                    t1=0.2,
+                    method=Kvaerno3(num_steps=16),
+                ).fields["y"][-1]
+            )(y_in)
+
+        out1 = run_kv(y0)
+        out2 = run_kv(y0 + jnp.array([0.1, -0.05], dtype=jnp.float64))
+        assert counter.count == 1
+        assert bool(jnp.all(jnp.isfinite(out1))) and bool(jnp.all(jnp.isfinite(out2)))
