@@ -23,9 +23,13 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from flax.nnx.nn.attention import dot_product_attention_weights
 
 from opifex.neural.base import StandardMLP
 from opifex.neural.dtypes import as_compute_array, canonicalize_dtype
+from opifex.neural.operators.physics.attention import (
+    precision_preserving_dot_product_attention,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -243,25 +247,23 @@ class PhysicsAttention(nnx.Module):
         k = self.to_k(slice_token).transpose(0, 2, 1, 3)
         v = self.to_v(slice_token).transpose(0, 2, 1, 3)
 
-        deterministic = bool(self.dropout is None or self.dropout.deterministic)
-        dropout_rng: jax.Array | None = None
-        if not deterministic and self.dropout is not None and self.dropout.rngs is not None:
-            dropout_rngs = self.dropout.rngs
-            if isinstance(dropout_rngs, nnx.Rngs):
-                dropout_rng = dropout_rngs[self.dropout.rng_collection]()
-            elif isinstance(dropout_rngs, nnx.RngStream):
-                dropout_rng = dropout_rngs()
-            else:
-                dropout_rng = dropout_rngs
-        out_slice = nnx.dot_product_attention(
-            q,
-            k,
-            v,
-            dtype=self.compute_dtype,
-            dropout_rate=self.dropout_rate,
-            dropout_rng=dropout_rng,
-            deterministic=deterministic,
-        ).transpose(0, 2, 1, 3)  # (B, H, G, D)
+        if self.dropout is None:
+            out_slice = precision_preserving_dot_product_attention(
+                q,
+                k,
+                v,
+                dtype=self.compute_dtype,
+                deterministic=True,
+            ).transpose(0, 2, 1, 3)  # (B, H, G, D)
+        else:
+            attn_weights = dot_product_attention_weights(
+                q,
+                k,
+                dtype=self.compute_dtype,
+                deterministic=True,
+            )  # (B, H, G, G)
+            attn_weights = self.dropout(attn_weights)
+            out_slice = jnp.einsum("bhqg,bghd->bhqd", attn_weights, v)
 
         # --- (3) Deslice ---
         out_x = jnp.einsum("bhgc,bhng->bhnc", out_slice, slice_weights)

@@ -25,10 +25,9 @@ from jaxtyping import Array
 from substrax.spmd import replicate_module_on_mesh
 
 from opifex.core.spectral.sht import (
-    _validate_mesh_axes,
-    quadrature_nodes_and_weights,
     RealSphericalHarmonicTransform,
     SHTCollectiveStrategy,
+    validate_mesh_axes,
 )
 
 
@@ -158,7 +157,7 @@ class SphericalHarmonicConvolution(nnx.Module):
             raise ValueError(f"lmax must be positive, got {lmax}")
         if mmax is not None and mmax < 1:
             raise ValueError(f"mmax must be positive, got {mmax}")
-        p_lat, p_lon, _ = _validate_mesh_axes(
+        p_lat, p_lon, _ = validate_mesh_axes(
             mesh=mesh,
             lat_axis=lat_axis,
             lon_axis=lon_axis,
@@ -447,7 +446,7 @@ class SphericalFourierNeuralOperator(nnx.Module):
             raise ValueError(f"lmax must be positive, got {lmax}")
         if mmax is not None and mmax < 1:
             raise ValueError(f"mmax must be positive, got {mmax}")
-        _validate_mesh_axes(
+        validate_mesh_axes(
             mesh=mesh,
             lat_axis=lat_axis,
             lon_axis=lon_axis,
@@ -700,9 +699,6 @@ class SphericalFourierNeuralOperator(nnx.Module):
 
 
 __all__ = [
-    "RealSphericalHarmonicTransform",
-    "SHTCollectiveStrategy",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
-    "quadrature_nodes_and_weights",
 ]

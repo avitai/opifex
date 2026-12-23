@@ -241,7 +241,7 @@ def _place_table_on_mesh(
     )
 
 
-def _validate_mesh_axes(
+def validate_mesh_axes(
     *,
     mesh: Mesh | None,
     lat_axis: str | None,
@@ -382,7 +382,7 @@ class RealSphericalHarmonicTransform:
         if mmax is not None and mmax < 1:
             raise ValueError(f"mmax must be positive, got {mmax}")
 
-        p_lat, p_lon, _ = _validate_mesh_axes(
+        p_lat, p_lon, _ = validate_mesh_axes(
             mesh=mesh,
             lat_axis=lat_axis,
             lon_axis=lon_axis,

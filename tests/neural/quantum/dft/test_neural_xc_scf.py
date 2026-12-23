@@ -82,10 +82,13 @@ def _dropout_functional(*, use_attention: bool) -> NeuralXCFunctional:
 
 
 def test_the_functional_mode_decides_its_dropout() -> None:
-    """``.eval()`` gives one output for one input; ``.train()`` drops units, so two differ."""
+    """Fresh dropout functional runs immediately; ``.eval()`` is deterministic and ``.train()`` varies."""
     functional = _dropout_functional(use_attention=True)
     density = jnp.array([[0.1, 0.5, 1.0, 2.0]])
     gradients = jax.random.normal(jax.random.PRNGKey(1), (1, 4, 3))
+    # Must work on a fresh module before calling .train() or .eval().
+    first_out = functional(density, gradients)
+    assert bool(jnp.all(jnp.isfinite(first_out)))
     functional.eval()
     assert jnp.array_equal(functional(density, gradients), functional(density, gradients))
     functional.train()

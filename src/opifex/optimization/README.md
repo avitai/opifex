@@ -43,7 +43,7 @@ into focused modules and provides:
 Technical characteristics:
 
 - **Neural Meta-Learning**: L2O implementation using FLAX NNX neural networks
-- **Adaptive Scheduling**: Performance-based learning rate adaptation with multiple strategies
+- **Cosine Learning-Rate Scheduling**: Optax `cosine_decay_schedule` integration
 - **Warm-Starting**: Parameter transfer between related optimization problems
 - **Performance Monitoring**: Tracking of optimization convergence and efficiency
 - **Quantum-Aware Optimization**: Specialized algorithms for quantum mechanical problems
@@ -54,7 +54,7 @@ Technical characteristics:
 ## Key Features
 
 - **Learn-to-Optimize (L2O)**: Neural meta-learning optimization engines
-- **Adaptive Learning Rates**: Performance-based adaptation with multiple strategies
+- **Learning-Rate Scheduling**: Optax-backed learning rate schedules
 - **Warm-Starting**: Parameter transfer and similarity-based initialization
 - **Performance Monitoring**: Full tracking and analytics
 - **Quantum-Aware Optimization**: SCF acceleration and energy convergence

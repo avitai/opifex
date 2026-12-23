@@ -81,9 +81,6 @@ from opifex.neural.operators.fno.multiscale import MultiScaleFourierNeuralOperat
 
 # Spherical FNO - For spherical domains
 from opifex.neural.operators.fno.spherical import (
-    quadrature_nodes_and_weights,
-    RealSphericalHarmonicTransform,
-    SHTCollectiveStrategy,
     SphericalFourierNeuralOperator,
     SphericalHarmonicConvolution,
 )
@@ -500,8 +497,6 @@ __all__ = [
     "PhysicsCrossAttention",
     "PhysicsInformedOperator",
     # FNO components
-    "RealSphericalHarmonicTransform",
-    "SHTCollectiveStrategy",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
     "TensorizedFourierNeuralOperator",
@@ -536,6 +531,5 @@ __all__ = [
     "create_wave_local_fno",
     "get_operator_info",
     "list_operators",
-    "quadrature_nodes_and_weights",
     "recommend_operator",
 ]

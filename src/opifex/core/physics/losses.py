@@ -217,7 +217,12 @@ def _build_weight_schedule(
             end_value=final_weight,
             transition_steps=transition_epochs,
         )
-    if schedule_type == "exponential" and initial_weight > 0.0:
+    if schedule_type == "exponential":
+        if initial_weight <= 0.0:
+            raise ValueError(
+                "initial_weight must be strictly positive for exponential schedule; "
+                f"got {initial_weight}."
+            )
         return optax.exponential_decay(
             init_value=initial_weight,
             transition_steps=transition_epochs,
@@ -770,7 +775,7 @@ class PhysicsInformedLoss:
     Attributes:
         config: Physics loss configuration
         composer: Loss composition system
-        weight_scheduler: Adaptive weight scheduler
+        weight_schedule: Optax physics-loss weight schedule
         conservation_enforcer: Conservation law enforcer
         residual_computer: Physics residual computer
         current_epoch: Current training epoch

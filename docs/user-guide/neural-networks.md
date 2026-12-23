@@ -496,8 +496,8 @@ def multi_objective_loss(model, params, x_data, y_data, x_physics):
 Dynamically adjust loss weights during training:
 
 ```python
-class AdaptiveWeightScheduler:
-    """Adaptive weight scheduler for multi-objective training."""
+class LossWeightTracker:
+    """Example adaptive weight tracker for multi-objective training."""
 
     def __init__(self, initial_weights: dict[str, float]):
         self.weights = initial_weights
@@ -519,7 +519,7 @@ class AdaptiveWeightScheduler:
         return self.weights
 
 # Use adaptive weighting
-scheduler = AdaptiveWeightScheduler({
+scheduler = LossWeightTracker({
     "data": 1.0,
     "physics": 1.0,
     "boundary": 10.0

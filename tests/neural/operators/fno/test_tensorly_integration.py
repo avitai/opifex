@@ -135,6 +135,24 @@ class TestEnhancedDecompositions:
         assert out.shape == (2, 4, 6, 6)
         assert jnp.all(jnp.isfinite(out))
 
+    @pytest.mark.parametrize("rank_spec", [0.5, [2, 2, 4, 4], (2, 2, 3, 3)])
+    def test_tucker_rank_specs_and_default_tensorly_init_path(
+        self, rank_spec: float | list[int] | tuple[int, ...]
+    ) -> None:
+        """Tucker decomposition supports float, list, and tuple rank specs and default init."""
+        module = TensorLyEnhancedDecomposition(
+            tensor_shape=(4, 3, 6, 6),
+            rank=rank_spec,
+            decomposition_type="tucker",
+            rngs=nnx.Rngs(3),
+            use_tensorly_init=True,
+            use_complex=True,
+        )
+        rebuilt = module.reconstruct()
+        assert rebuilt.shape == (4, 3, 6, 6)
+        assert jnp.iscomplexobj(rebuilt)
+        assert bool(jnp.all(jnp.isfinite(rebuilt)))
+
 
 @pytest.mark.skipif(not TENSORLY_AVAILABLE, reason="optional tensorly extra not installed")
 class TestOptionalTensorLyInitializers:

@@ -40,7 +40,7 @@ class MetaOptimizer:
     Attributes:
         config: Meta-optimizer configuration
         l2o_engine: Learn-to-optimize engine
-        learning_rate_scheduler: Adaptive learning rate scheduler
+        learning_rate_schedule: Optax cosine learning rate schedule
         warm_start_strategy: Warm-starting strategy
         performance_monitor: Performance monitoring system
         current_step: Current optimization step
@@ -74,13 +74,13 @@ class MetaOptimizer:
         else:
             self.l2o_engine = None
 
-        # Optax warmup-cosine learning rate schedule
-        self.learning_rate_schedule: optax.Schedule = optax.warmup_cosine_decay_schedule(
-            init_value=config.meta_learning_rate * 0.1,
-            peak_value=config.meta_learning_rate,
-            warmup_steps=10,
-            decay_steps=1000,
-            end_value=config.meta_learning_rate * 1e-3,
+        # Optax cosine annealing schedule matching legacy period=100, final_lr=1e-6
+        lr = config.meta_learning_rate
+        alpha_ratio = min(1e-6 / lr, 1.0) if lr > 0.0 else 0.0
+        self.learning_rate_schedule: optax.Schedule = optax.cosine_decay_schedule(
+            init_value=lr,
+            decay_steps=100,
+            alpha=alpha_ratio,
         )
 
         # Warm-starting strategy

@@ -335,8 +335,13 @@ def make_scanned_epoch(
         ``None``), and ``per_step_losses`` has shape ``(num_steps,)``. The
         ``model`` and ``optimizer`` passed in are updated in place (NNX propagates
         the in-place state mutation of the jitted arguments back to the caller).
+
+    Raises:
+        ValueError: If ``ema_decay`` is not ``None`` and lies outside ``[0, 1)``.
     """
     del model, optimizer  # captured by the caller; the step is parametric in them.
+    if ema_decay is not None and not 0.0 <= ema_decay < 1.0:
+        raise ValueError(f"ema_decay must be in [0, 1), got {ema_decay}.")
 
     def loss_fn(model: AtomisticModel, batch: AtomisticBatch) -> Array:
         return _batch_loss(
@@ -430,12 +435,12 @@ def fit_atomistic(
     losses, same order -- it only removes the dispatch gaps. Set ``fused=False``
     to use the explicit Python per-step loop (e.g. for step-level debugging).
 
-    When ``ema_decay`` is set, a :class:`flax.nnx.EMA` shadow is maintained and
-    updated after every training step, and **the model is left holding the EMA
-    (averaged) parameters on return** -- the standard NequIP/MACE convention of
-    evaluating against smoothed weights rather than the noisy last-step
-    weights. With ``ema_decay=None`` (the default) the model
-    holds the raw last-step weights -- the original behaviour, unchanged.
+    When ``ema_decay`` is set, an exponential moving average shadow is maintained
+    via :func:`optax.incremental_update` after every training step, and **the
+    model is left holding the EMA (averaged) parameters on return** -- the
+    standard NequIP/MACE convention of evaluating against smoothed weights rather
+    than the noisy last-step weights. With ``ema_decay=None`` (the default) the
+    model holds the raw last-step weights -- the original behaviour, unchanged.
 
     Args:
         model: The model to train in place.
@@ -454,7 +459,12 @@ def fit_atomistic(
 
     Returns:
         The mean training loss per epoch (length ``num_epochs``).
+
+    Raises:
+        ValueError: If ``ema_decay`` is not ``None`` and lies outside ``[0, 1)``.
     """
+    if ema_decay is not None and not 0.0 <= ema_decay < 1.0:
+        raise ValueError(f"ema_decay must be in [0, 1), got {ema_decay}.")
     optimizer = create_optimizer(model, optimizer_config)
     if fused:
         return _fit_atomistic_fused(
@@ -491,9 +501,10 @@ def _fit_atomistic_per_step(
     train_step = make_atomistic_train_step(
         model, optimizer, energy_weight=energy_weight, force_weight=force_weight
     )
-    if ema_decay is not None and not 0.0 <= ema_decay < 1.0:
-        raise ValueError(f"ema_decay must be in [0, 1), got {ema_decay}.")
-    ema = nnx.EMA(model, decay=ema_decay, only=nnx.Param) if ema_decay is not None else None
+    ema_state: nnx.State | None = (
+        jax.tree.map(jnp.asarray, nnx.state(model, nnx.Param)) if ema_decay is not None else None
+    )
+    decay_array = jnp.asarray(ema_decay) if ema_decay is not None else None
     history: list[float] = []
     for _ in range(num_epochs):
         # Keep the per-step loss on device and accumulate it; sync to host once
@@ -504,13 +515,16 @@ def _fit_atomistic_per_step(
         epoch_loss_sum = jnp.zeros(())
         for batch in batches:
             epoch_loss_sum = epoch_loss_sum + train_step(model, optimizer, batch)
-            if ema is not None:
-                ema.update(model)
+            if ema_state is not None and decay_array is not None:
+                live_state = nnx.state(model, nnx.Param)
+                ema_state = cast(
+                    "nnx.State",
+                    optax.incremental_update(live_state, ema_state, 1.0 - decay_array),
+                )
         history.append(float(epoch_loss_sum) / len(batches))
-    if ema is not None:
+    if ema_state is not None:
         # Leave the model holding the smoothed (EMA) weights for evaluation.
-        ema_model = ema.apply_to(model)
-        nnx.update(model, jax.tree.map(jnp.asarray, nnx.state(ema_model, nnx.Param)))
+        nnx.update(model, ema_state)
     return history
 
 
