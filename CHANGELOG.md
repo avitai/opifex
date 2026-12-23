@@ -67,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (including `gmres_restart`, `gmres_max_cycles`, `gmres_rtol`, and `gmres_preconditioner`),
   real-split `z`-space chord-Newton for non-holomorphic complex implicit fields, and shared
   module-level helpers in `opifex.solvers.stiff_ode` (`StiffScanSchedule`,
-  `default_chord_newton_tolerances`, `solve_chord_newton_stage`, `execute_stiff_scan`,
+  `default_chord_newton_tolerances`, `solve_chord_newton_stage` — differentiated via the
+  implicit function theorem through `solve_custom_root_with_aux`, `execute_stiff_scan`,
   `grid_time_at_index`, `validate_stiff_schedule`) enforcing Hairer–Wanner IV.8
   contraction-rate convergence and reporting distinct `substrax.solver.Status` codes
   (`NONFINITE`, `LINEAR_SOLVE_FAILED`, `CONVERGENCE_FAILURE`, `MAX_ITERS`) across IMEX-ARK

@@ -698,6 +698,26 @@ def test_robertson_taylor_remainder_central_diff_and_checkpoint_parity(factory: 
         rates = jnp.array([0.04, 3e7, 1e4], dtype=jnp.float64)
         weights = jnp.array([0.7, 1e4, 1.3], dtype=jnp.float64)
 
+        def _make_method(*, checkpoint: bool):
+            if factory is Kvaerno3:
+                # Implicit stage differentiation differentiates the exact stage fixed point;
+                # solve stages tighter than 1e-8 so central FD of the primal matches IFT < 1e-8.
+                return Kvaerno3(
+                    num_steps=96,
+                    grid="geometric",
+                    geometric_ratio=1e5,
+                    checkpoint=checkpoint,
+                    newton_iterations=10,
+                    newton_rtol=1e-11,
+                    newton_atol=1e-11,
+                )
+            return factory(
+                num_steps=96,
+                grid="geometric",
+                geometric_ratio=1e5,
+                checkpoint=checkpoint,
+            )
+
         def loss_ckpt(inputs: tuple[jax.Array, ...]) -> jax.Array:
             log_y, log_scale = inputs
             sol = solve_stiff_ode(
@@ -706,9 +726,7 @@ def test_robertson_taylor_remainder_central_diff_and_checkpoint_parity(factory: 
                 t0=0.0,
                 t1=10.0,
                 args=rates * jnp.exp(log_scale),
-                method=factory(
-                    num_steps=96, grid="geometric", geometric_ratio=1e5, checkpoint=True
-                ),
+                method=_make_method(checkpoint=True),
             )
             return jnp.dot(sol.fields["y"][-1], weights)
 
@@ -720,9 +738,7 @@ def test_robertson_taylor_remainder_central_diff_and_checkpoint_parity(factory: 
                 t0=0.0,
                 t1=10.0,
                 args=rates * jnp.exp(log_scale),
-                method=factory(
-                    num_steps=96, grid="geometric", geometric_ratio=1e5, checkpoint=False
-                ),
+                method=_make_method(checkpoint=False),
             )
             return jnp.dot(sol.fields["y"][-1], weights)
 

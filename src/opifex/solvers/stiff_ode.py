@@ -54,7 +54,13 @@ from jax.flatten_util import ravel_pytree
 from substrax.math import safe_norm
 from substrax.solver import combine_statuses, Status
 
-from opifex.core.solver.implicit import cast_inexact_pytree, infer_inexact_dtype
+from opifex.core.solver.implicit import (
+    cast_inexact_pytree,
+    dense_tangent_solve,
+    infer_inexact_dtype,
+    solve_custom_root_with_aux,
+    TangentSolverFn,
+)
 from opifex.core.solver.integrate import FINAL_STATE, integrate, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
@@ -347,14 +353,18 @@ def solve_chord_newton_stage(  # noqa: PLR0913
     rtol: jax.Array,
     atol: jax.Array,
     kappa: float = 1e-2,
+    tangent_solver: TangentSolverFn = dense_tangent_solve,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     r"""Solve an implicit Runge-Kutta stage in :math:`z`-space via chord-Newton.
 
     Solves :math:`z = z_{\text{base}} + h \gamma f(y_k + z)` using a fixed-count
     :func:`jax.lax.scan` with :func:`jax.lax.cond` early stopping so converged stages
-    skip redundant linear solves while remaining forward- and reverse-mode
-    differentiable and ``vmap``-compatible. Termination follows Hairer & Wanner (1996,
-    §IV.8, Eq. 8.19): contraction rate :math:`\theta_k = \|\Delta z_k\|_W /
+    skip redundant linear solves while differentiating implicitly via
+    :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux` so forward- and
+    reverse-mode derivatives depend only on the stage fixed-point equation
+    :math:`z - z_{\text{base}} - h \gamma f(y_k + z) = 0` and not on which chord-Newton
+    iterations ran (including zero-residual equilibria). Termination follows Hairer &
+    Wanner (1996, §IV.8, Eq. 8.19): contraction rate :math:`\theta_k = \|\Delta z_k\|_W /
     \|\Delta z_{k-1}\|_W` is estimated in the fixed step-base norm
     :math:`W = (\text{atol} + \text{rtol}\,|y_k|)^{-1}` directly from loop deltas with
     zero extra post-loop linear solves, accepting when
@@ -378,6 +388,10 @@ def solve_chord_newton_stage(  # noqa: PLR0913
         rtol: Relative state tolerance array in working real dtype.
         atol: Absolute state tolerance array in working real dtype.
         kappa: Hairer–Wanner contraction-rate stopping factor (default ``1e-2``).
+        tangent_solver: Linear solver ``(lin_op, rhs) -> v`` passed to
+            :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux` for
+            implicit differentiation of the converged stage (default
+            :func:`~opifex.core.solver.implicit.dense_tangent_solve`).
 
     Returns:
         Tuple ``(z_stage, y_stage, stage_status)`` where ``y_stage = y_k + z_stage`` and
@@ -386,21 +400,14 @@ def solve_chord_newton_stage(  # noqa: PLR0913
     real_dtype = jnp.finfo(y_k.dtype).dtype
     u_round = jnp.asarray(float(jnp.finfo(real_dtype).eps), dtype=real_dtype)
     tiny_val = jnp.asarray(float(jnp.finfo(real_dtype).tiny), dtype=real_dtype)
-    one_r = jnp.ones((), dtype=real_dtype)
-    zero_r = jnp.zeros((), dtype=real_dtype)
-    two_r = jnp.asarray(2.0, dtype=real_dtype)
+    one_r, zero_r, two_r = (
+        jnp.ones((), dtype=real_dtype),
+        jnp.zeros((), dtype=real_dtype),
+        jnp.asarray(2.0, dtype=real_dtype),
+    )
     kappa_r = jnp.asarray(kappa, dtype=real_dtype)
     lin_skip_tol = jnp.asarray(0.05 * kappa, dtype=real_dtype)
     scale_step = atol + rtol * jnp.abs(y_k)
-
-    init_carry = (
-        z_init,
-        jnp.asarray(jnp.inf, dtype=real_dtype),
-        jnp.asarray(False),
-        jnp.asarray(False),
-        jnp.asarray(False),
-        jnp.asarray(False),
-    )
 
     def _scan_step(
         carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
@@ -417,13 +424,11 @@ def solve_chord_newton_stage(  # noqa: PLR0913
             state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
         ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
             z_curr, d_rate_prev, _conv, _div, _lfail, _nf = state
-            y_curr = y_k + z_curr
-            f_curr = rhs_fn(y_curr)
-            dt_f = dt_diag * f_curr
+            dt_f = dt_diag * rhs_fn(y_k + z_curr)
             residual = (z_base + dt_f) - z_curr
             rhs_finite = jnp.all(jnp.isfinite(residual))
             safe_res = jnp.where(rhs_finite, residual, jnp.zeros_like(residual))
-            scale_curr = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_curr))
+            scale_curr = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_k + z_curr))
             r_rms = jnp.sqrt(jnp.mean(jnp.abs(safe_res / scale_curr) ** 2)).astype(real_dtype)
             r_norm = jnp.linalg.norm(safe_res).astype(real_dtype)
             terms_norm = (
@@ -440,12 +445,7 @@ def solve_chord_newton_stage(  # noqa: PLR0913
                     )
                 )
             )
-            delta_z = jax.lax.cond(
-                skip_lin,
-                jnp.zeros_like,
-                linear_solve_fn,
-                safe_res,
-            )
+            delta_z = jax.lax.cond(skip_lin, jnp.zeros_like, linear_solve_fn, safe_res)
             lin_ok = rhs_finite & jnp.all(jnp.isfinite(delta_z))
             safe_dz = jnp.where(lin_ok, delta_z, jnp.zeros_like(delta_z))
             z_cand = z_curr + safe_dz
@@ -459,19 +459,22 @@ def solve_chord_newton_stage(  # noqa: PLR0913
                 jnp.abs(safe_dz) <= jnp.asarray(16.0, dtype=real_dtype) * u_round * y_mag
             ) & (d_curr <= one_r)
 
-            safe_dp = jnp.where(d_rate_prev > zero_r, d_rate_prev, one_r)
             theta = jnp.where(
                 d_rate_prev > zero_r,
-                d_rate_curr / safe_dp,
+                d_rate_curr / jnp.where(d_rate_prev > zero_r, d_rate_prev, one_r),
                 jnp.asarray(jnp.inf, dtype=real_dtype),
             )
             contracting = theta < one_r
-            safe_denom = jnp.where(contracting, one_r - theta, one_r)
-            eta = jnp.where(contracting, theta / safe_denom, jnp.asarray(jnp.inf, dtype=real_dtype))
-
-            conv_first = (r_norm == zero_r) | (at_fp_limit & (r_rms <= kappa_r))
-            conv_later = at_fp_limit | (contracting & (eta * d_curr <= kappa_r))
-            conv_now = lin_ok & jnp.where(is_first, conv_first, conv_later)
+            eta = jnp.where(
+                contracting,
+                theta / jnp.where(contracting, one_r - theta, one_r),
+                jnp.asarray(jnp.inf, dtype=real_dtype),
+            )
+            conv_now = lin_ok & jnp.where(
+                is_first,
+                (r_norm == zero_r) | (at_fp_limit & (r_rms <= kappa_r)),
+                at_fp_limit | (contracting & (eta * d_curr <= kappa_r)),
+            )
             div_now = lin_ok & (~is_first) & (~conv_now) & (theta > two_r)
             return (
                 z_next,
@@ -484,11 +487,29 @@ def solve_chord_newton_stage(  # noqa: PLR0913
 
         return jax.lax.cond(active, _do_iter, lambda s: s, carry), None
 
-    final_carry, _ = jax.lax.scan(
-        _scan_step, init_carry, jnp.arange(newton_iterations, dtype=jnp.int32)
+    def _forward_solve(x0: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+        false_b = jnp.asarray(False)
+        init_carry = (
+            x0,
+            jnp.asarray(jnp.inf, dtype=real_dtype),
+            false_b,
+            false_b,
+            false_b,
+            false_b,
+        )
+        final_carry, _ = jax.lax.scan(
+            _scan_step, init_carry, jnp.arange(newton_iterations, dtype=jnp.int32)
+        )
+        z_fin, _dp, conv_f, div_f, lfail_f, nf_f = final_carry
+        return z_fin, _chord_newton_status(conv_f, div_f, lfail_f, nf_f), jnp.int32(0)
+
+    z_stage, stage_status, _steps = solve_custom_root_with_aux(
+        lambda z: z - (z_base + dt_diag * rhs_fn(y_k + z)),
+        z_init,
+        _forward_solve,
+        tangent_solver,
     )
-    z_fin, _dp, conv_f, div_f, lfail_f, nf_f = final_carry
-    return z_fin, y_k + z_fin, _chord_newton_status(conv_f, div_f, lfail_f, nf_f)
+    return z_stage, y_k + z_stage, stage_status
 
 
 def _kvaerno3_single_step(
