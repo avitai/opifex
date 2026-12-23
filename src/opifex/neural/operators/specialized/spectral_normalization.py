@@ -23,6 +23,10 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
+from opifex.neural.operators.physics.attention import (
+    precision_preserving_dot_product_attention,
+)
+
 
 def _matrix_shape(weight_shape: tuple[int, ...]) -> tuple[int, int]:
     """Return the 2D shape a weight is flattened to before power iteration.
@@ -561,7 +565,7 @@ class SpectralMultiHeadAttention(nnx.Module):
         k = self.key_proj(x).reshape(batch_size, seq_len, self.num_heads, self.head_dim)
         v = self.value_proj(x).reshape(batch_size, seq_len, self.num_heads, self.head_dim)
 
-        out = nnx.dot_product_attention(q, k, v, mask=mask, deterministic=True)
+        out = precision_preserving_dot_product_attention(q, k, v, mask=mask, deterministic=True)
         out = out.reshape(batch_size, seq_len, self.qkv_features)
 
         # Final projection with spectral normalization

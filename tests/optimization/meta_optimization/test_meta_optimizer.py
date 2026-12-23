@@ -35,11 +35,16 @@ class TestMetaOptimizerInit:
     """Tests for MetaOptimizer initialization."""
 
     def test_creates_with_default_config(self, default_config):
-        """Initializes without errors using adaptive_lr algorithm."""
+        """Initializes without errors and matches base cosine annealing schedule."""
         opt = MetaOptimizer(default_config, rngs=nnx.Rngs(0))
         assert opt.current_step == 0
         assert opt.l2o_engine is None
         assert opt.base_optimizer is not None
+        assert float(jnp.asarray(opt.learning_rate_schedule(0))) == pytest.approx(1e-3, rel=1e-6)
+        assert float(jnp.asarray(opt.learning_rate_schedule(50))) == pytest.approx(
+            0.5 * (1e-3 + 1e-6), rel=1e-5
+        )
+        assert float(jnp.asarray(opt.learning_rate_schedule(100))) == pytest.approx(1e-6, rel=1e-5)
 
     def test_creates_with_l2o(self, l2o_config):
         """Initializes L2O engine when algorithm is 'l2o'."""

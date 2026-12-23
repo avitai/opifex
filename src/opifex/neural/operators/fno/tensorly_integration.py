@@ -304,7 +304,6 @@ class MemoryOptimalContractions:
         input_tensor: jax.Array,
         core: jax.Array,
         factors: Sequence[jax.Array],
-        contract_order: Sequence[int] | None = None,  # noqa: ARG004
     ) -> jax.Array:
         """Memory-optimal Tucker contraction for spectral convolution.
 
@@ -315,7 +314,6 @@ class MemoryOptimalContractions:
             input_tensor: ``(batch, in_channels, *spatial_modes)``.
             core: Tucker core tensor ``(rank_in, rank_out, *rank_modes)``.
             factors: ``[U_in, U_out, *U_modes]`` factor matrices.
-            contract_order: Unused (kept for call-signature compatibility).
 
         Returns:
             Output tensor ``(batch, out_channels, *spatial_modes)``.

@@ -39,7 +39,7 @@ from opifex.neural.atomistic.foundation import (
     trainable_filter,
 )
 from opifex.neural.atomistic.long_range import latent_ewald_energy, LatentEwaldHead
-from opifex.neural.atomistic.lora import apply_lora
+from opifex.neural.atomistic.lora import apply_lora, ScaledLoRA
 from opifex.neural.atomistic.multitask import MultiTaskEnergyHead, TASK_NAME_KEY
 from opifex.neural.atomistic.scale_shift import (
     AtomicScaleShift,
@@ -69,6 +69,7 @@ __all__ = [
     "NequIPConfig",
     "PaiNN",
     "PaiNNConfig",
+    "ScaledLoRA",
     "SchNet",
     "SchNetConfig",
     "apply_lora",

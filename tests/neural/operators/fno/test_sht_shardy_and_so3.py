@@ -35,17 +35,16 @@ from substrax.runtime import JaxRuntime
 from substrax.testing import run_python, TraceCounter
 from substrax.testing.accuracy import assert_forward_error
 
+from opifex.core.spectral import (
+    RealSphericalHarmonicTransform as CoreSHT,
+    SHTCollectiveStrategy as CoreStrategy,
+)
 from opifex.core.spectral.sht import (
     quadrature_nodes_and_weights,
     RealSphericalHarmonicTransform,
     SHTCollectiveStrategy,
 )
-from opifex.neural.operators import (
-    RealSphericalHarmonicTransform as OpSHT,
-    SHTCollectiveStrategy as OpStrategy,
-)
 from opifex.neural.operators.fno import (
-    SHTCollectiveStrategy as FnoStrategy,
     SphericalFourierNeuralOperator,
     SphericalHarmonicConvolution,
 )
@@ -308,11 +307,10 @@ class TestSO3Equivariance:
 class TestShardyValidationAndExports:
     """Verify public exports, validation errors, and static hashability."""
 
-    def test_public_reexports_and_hashability(self) -> None:
-        """SHTCollectiveStrategy is re-exported and hash distinguishes sharding configs."""
-        assert OpSHT is RealSphericalHarmonicTransform
-        assert OpStrategy == SHTCollectiveStrategy
-        assert FnoStrategy == SHTCollectiveStrategy
+    def test_public_exports_and_hashability(self) -> None:
+        """SHT primitives live at opifex.core.spectral and hash distinguishes sharding configs."""
+        assert CoreSHT is RealSphericalHarmonicTransform
+        assert CoreStrategy == SHTCollectiveStrategy
 
         mesh = jax.make_mesh((1,), ("lat",), axis_types=(AxisType.Auto,))
         a = RealSphericalHarmonicTransform(

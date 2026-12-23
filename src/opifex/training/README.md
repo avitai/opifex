@@ -48,7 +48,7 @@ trained_model, history = trainer.fit((x_train, y_train), val_data=(x_val, y_val)
 - **`_uq_capabilities.py`** — UQ capability declarations for the above, collected into
   `opifex.capabilities.UQ_CAPABILITIES`.
 
-Physics-loss composition (`PhysicsInformedLoss`, `AdaptiveWeightScheduler`,
+Physics-loss composition (`PhysicsInformedLoss`, optax weight schedules,
 `ConservationLawEnforcer`, PDE residual computers) lives in **`opifex.core.physics.losses`** and is
 consumed by `Trainer`.
 

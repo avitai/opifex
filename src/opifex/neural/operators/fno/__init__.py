@@ -53,9 +53,6 @@ from opifex.neural.operators.fno.spectral import (
 
 # NEW: Spherical FNO for global domains
 from opifex.neural.operators.fno.spherical import (
-    quadrature_nodes_and_weights,
-    RealSphericalHarmonicTransform,
-    SHTCollectiveStrategy,
     SphericalFourierNeuralOperator,
     SphericalHarmonicConvolution,
 )
@@ -102,8 +99,6 @@ __all__ = [
     "LocalFourierNeuralOperator",
     "MultiScaleFourierNeuralOperator",
     "ProbabilisticFourierNeuralOperator",
-    "RealSphericalHarmonicTransform",
-    "SHTCollectiveStrategy",
     "SpectralNeuralOperator",
     "SphericalFourierNeuralOperator",
     "SphericalHarmonicConvolution",
@@ -126,5 +121,4 @@ __all__ = [
     "create_wave_amfno",
     "create_wave_local_fno",
     "probabilistic_fno_negative_log_likelihood",
-    "quadrature_nodes_and_weights",
 ]

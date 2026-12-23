@@ -701,3 +701,59 @@ class TestEdgeCases:
                 spatial_indices=(0, 1),
                 velocity_indices=(0, 1),
             )
+
+    def test_weight_schedules_interior_values_and_zero_exponential_rejection(self):
+        """Linear, exponential, and step schedules hit exact interior values; exponential rejects 0."""
+        lin_loss = PhysicsInformedLoss(
+            PhysicsLossConfig(
+                adaptive_weighting=True,
+                weight_schedule="linear",
+                physics_loss_weight=0.2,
+            ),
+            "poisson",
+            "2d",
+        )
+        assert lin_loss.weight_schedule is not None
+        assert float(jnp.asarray(lin_loss.weight_schedule(0))) == pytest.approx(0.2, rel=1e-6)
+        assert float(jnp.asarray(lin_loss.weight_schedule(500))) == pytest.approx(0.6, rel=1e-5)
+        assert float(jnp.asarray(lin_loss.weight_schedule(1000))) == pytest.approx(1.0, rel=1e-6)
+
+        exp_loss = PhysicsInformedLoss(
+            PhysicsLossConfig(
+                adaptive_weighting=True,
+                weight_schedule="exponential",
+                physics_loss_weight=0.01,
+            ),
+            "poisson",
+            "2d",
+        )
+        assert exp_loss.weight_schedule is not None
+        assert float(jnp.asarray(exp_loss.weight_schedule(0))) == pytest.approx(0.01, rel=1e-6)
+        assert float(jnp.asarray(exp_loss.weight_schedule(500))) == pytest.approx(0.1, rel=1e-5)
+        assert float(jnp.asarray(exp_loss.weight_schedule(1000))) == pytest.approx(1.0, rel=1e-6)
+
+        step_loss = PhysicsInformedLoss(
+            PhysicsLossConfig(
+                adaptive_weighting=True,
+                weight_schedule="step",
+                physics_loss_weight=0.1,
+                step_milestones=[100, 300],
+            ),
+            "poisson",
+            "2d",
+        )
+        assert step_loss.weight_schedule is not None
+        assert float(jnp.asarray(step_loss.weight_schedule(50))) == pytest.approx(0.1, rel=1e-6)
+        assert float(jnp.asarray(step_loss.weight_schedule(150))) == pytest.approx(0.55, rel=1e-5)
+        assert float(jnp.asarray(step_loss.weight_schedule(400))) == pytest.approx(1.0, rel=1e-6)
+
+        with pytest.raises(ValueError, match="strictly positive for exponential schedule"):
+            PhysicsInformedLoss(
+                PhysicsLossConfig(
+                    adaptive_weighting=True,
+                    weight_schedule="exponential",
+                    physics_loss_weight=0.0,
+                ),
+                "poisson",
+                "2d",
+            )

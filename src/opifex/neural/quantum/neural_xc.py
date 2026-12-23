@@ -212,6 +212,7 @@ class NeuralXCFunctional(nnx.Module):
                 num_heads=num_attention_heads,
                 in_features=feature_dim,
                 dropout_rate=dropout_rate,
+                deterministic=False,
                 decode=False,
                 attention_fn=precision_preserving_dot_product_attention,
                 rngs=rngs,

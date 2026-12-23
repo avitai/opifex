@@ -828,3 +828,22 @@ class TestSpectralNormalizationEdgeCases:
 
         assert jnp.allclose(output1, output2, rtol=1e-6)
         assert jnp.allclose(output2, output3, rtol=1e-6)
+
+    def test_spectral_multihead_attention_matches_reference_in_float64(self, rngs):
+        """SpectralMultiHeadAttention computes true scaled dot-product attention in float64."""
+        with jax.enable_x64(True):
+            attn = SpectralMultiHeadAttention(
+                num_heads=2, in_features=8, qkv_features=8, out_features=8, rngs=rngs
+            )
+            attn.eval()
+            x = jax.random.normal(jax.random.PRNGKey(9), (2, 5, 8), dtype=jnp.float64)
+            got = attn(x)
+            # Build exact reference using the layer's own frozen projections in float64.
+            q = attn.query_proj(x).reshape(2, 5, 2, 4)
+            k = attn.key_proj(x).reshape(2, 5, 2, 4)
+            v = attn.value_proj(x).reshape(2, 5, 2, 4)
+            logits = jnp.einsum("bqhd,bkhd->bhqk", q, k) / jnp.sqrt(jnp.float64(4.0))
+            weights = jax.nn.softmax(logits, axis=-1)
+            attended = jnp.einsum("bhqk,bkhd->bqhd", weights, v).reshape(2, 5, 8)
+            expected = attn.out_proj(attended)
+            assert jnp.allclose(got, expected, rtol=1e-12, atol=1e-12)

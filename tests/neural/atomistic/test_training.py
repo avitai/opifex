@@ -345,6 +345,20 @@ class TestFitAtomisticEMA:
             for raw, ema in zip(raw_leaves, ema_leaves, strict=True)
         )
 
+    @pytest.mark.parametrize("bad_decay", [-0.1, 1.0, 1.5])
+    def test_ema_decay_out_of_range_is_rejected(self, bad_decay: float) -> None:
+        """Both ``make_scanned_epoch`` and ``fit_atomistic`` reject ``ema_decay`` outside [0, 1)."""
+        systems, energies, forces = _synthetic_dataset()
+        batch = AtomisticBatch.from_systems(systems, energies, forces)
+        config = OptimizerConfig(optimizer_type="adam", learning_rate=1e-2)
+        model = _build_model()
+        optimizer = create_optimizer(model, config)
+
+        with pytest.raises(ValueError, match=r"ema_decay must be in \[0, 1\)"):
+            make_scanned_epoch(model, optimizer, ema_decay=bad_decay)
+        with pytest.raises(ValueError, match=r"ema_decay must be in \[0, 1\)"):
+            fit_atomistic(model, [batch], config, num_epochs=1, ema_decay=bad_decay)
+
 
 class TestAtomisticBatchStack:
     """``AtomisticBatch.stack`` builds the leading-step-axis pytree for ``lax.scan``."""

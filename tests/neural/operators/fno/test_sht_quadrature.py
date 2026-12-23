@@ -180,7 +180,7 @@ class TestRealSphericalHarmonicTransform:
         """Exact quadrature grids achieve machine-precision float64 SHT round-trips."""
         from substrax.testing.accuracy import assert_forward_error
 
-        from opifex.neural.operators.fno.spherical import quadrature_nodes_and_weights
+        from opifex.core.spectral.sht import quadrature_nodes_and_weights
 
         cost, weights = quadrature_nodes_and_weights(nlat, grid)
         theta = np.arccos(cost)
@@ -305,14 +305,12 @@ class TestRealSphericalHarmonicTransform:
         from flax import nnx
         from substrax.testing import TraceCounter
 
-        from opifex.neural.operators import (
-            quadrature_nodes_and_weights as op_quadrature,
-            RealSphericalHarmonicTransform as OpSHT,
-            SphericalHarmonicConvolution,
+        from opifex.core.spectral.sht import (
+            quadrature_nodes_and_weights as core_quadrature,
         )
+        from opifex.neural.operators import SphericalHarmonicConvolution
 
-        assert OpSHT is RealSphericalHarmonicTransform
-        assert callable(op_quadrature)
+        assert callable(core_quadrature)
 
         lg_a = RealSphericalHarmonicTransform(
             nlat=16, nlon=32, lmax=8, mmax=8, grid="legendre-gauss"
