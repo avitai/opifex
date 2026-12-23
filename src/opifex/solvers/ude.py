@@ -572,7 +572,7 @@ def _make_tsit5_step_body(
                 k_idx = jnp.minimum(c.step_attempts, cfg.max_steps - 1)
                 rec_dt = jax.lax.stop_gradient(c.dt_buf[k_idx])
                 rec_acc_code = jax.lax.stop_gradient(c.accept_buf[k_idx])
-                has_rec = jnp.isfinite(rec_dt)
+                has_rec = rec_acc_code != jnp.int8(0)
                 accept = jnp.where(has_rec, rec_acc_code > 0, calc_accept)
                 next_dt = jnp.where(has_rec, rec_dt, calc_next_dt)
                 write_pred = active & (~has_rec)
@@ -672,7 +672,7 @@ def _run_tsit5_integration(
     record_in_buffers = cfg.adaptive and isinstance(cfg.adjoint, RecursiveCheckpointAdjoint)
     if record_in_buffers:
         init_carry = init_carry.replace(
-            dt_buf=jnp.full((cfg.max_steps,), jnp.nan, dtype=dtype),
+            dt_buf=jnp.zeros((cfg.max_steps,), dtype=dtype),
             accept_buf=jnp.zeros((cfg.max_steps,), dtype=jnp.int8),
         )
     step_body = _make_tsit5_step_body(rhs_fn, ts_f, t1, direction, cfg)

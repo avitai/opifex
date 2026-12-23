@@ -35,6 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 from calibrax.statistics import decimal_fraction
 from flax import struct
+from substrax.solver import nan_when_false
 
 from opifex.uncertainty.types import (
     MetadataItems,
@@ -332,7 +333,7 @@ def conformal_pid_update(
     # Closed-loop miscoverage indicator against the full issued P + I + D threshold;
     # propagate non-finite scores without constructing an eager NaN literal.
     raw_err = jnp.where(score_arr > state.last_threshold, one, zero)
-    err_t = jnp.where(jnp.isfinite(score_arr), raw_err, score_arr)
+    err_t = nan_when_false(jnp.isfinite(score_arr), raw_err)
     a_hi = jnp.asarray(state.alpha_hi, dtype=dtype)
     a_lo = jnp.asarray(state.alpha_lo, dtype=dtype)
 

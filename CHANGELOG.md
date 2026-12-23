@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `avitai-artifex>=0.1.27,<0.1.28`, and upgraded locked `sqlparse` (`0.6.0 -> 0.6.1`).
 - Replaced custom multi-head attention, scaled dot-product attention, and sigmoid helpers in
   neural operators and quantum-chemistry modules with Flax NNX and JAX primitives, and removed
-  in-place state mutation in `SpectralNorm` and dead `Transolver.scale`.
+  in-place state mutation in `SpectralNorm` and dead `PhysicsAttention.scale`.
 - Configured `xfail_strict = true` in `pyproject.toml`, removed stale skips and dead conftest
   hooks, updated GPU conftest matmul precision from `"high"` (10-bit TF32) to `"highest"`
   (IEEE-754 float32), and enabled 4-host-device distributed test execution.

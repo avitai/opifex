@@ -523,25 +523,27 @@ def periodic_kernel(
     ``order`` changes the covariance by at most ``2 sigma^2 sum_{n > order}
     I_n(x) e^{-x}``. ``I_n(x) e^{-x}`` comes from TensorFlow Probability's ``bessel_ive``.
     """
+    dtype = jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))
     omega = 2.0 * jnp.pi / period
-    harmonic_indices = jnp.arange(order + 1)
+    harmonic_indices = jnp.arange(order + 1, dtype=dtype)
     state_size = 2 * (order + 1)
     bessel_factors = bessel_ive(
-        jnp.asarray(harmonic_indices, dtype=jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))),
-        jnp.asarray(
-            1.0 / lengthscale**2, dtype=jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))
-        ),
+        harmonic_indices,
+        jnp.asarray(1.0 / lengthscale**2, dtype=dtype),
     )
-    q2 = jnp.concatenate([jnp.asarray([1.0]), 2.0 * jnp.ones(order)]) * variance * bessel_factors
+    q2 = jnp.concatenate([jnp.asarray([1.0], dtype=dtype), 2.0 * jnp.ones(order, dtype=dtype)])
+    q2 = q2 * variance * bessel_factors
     return StateSpaceKernel._with_closed_form(
         feedback=jnp.kron(
-            jnp.diag(harmonic_indices.astype(jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_)))),
-            jnp.asarray([[0.0, -omega], [omega, 0.0]]),
+            jnp.diag(harmonic_indices),
+            jnp.asarray([[0.0, -omega], [omega, 0.0]], dtype=dtype),
         ),
-        noise_effect=jnp.eye(state_size),
-        diffusion=jnp.zeros((state_size, state_size)),
-        measurement=jnp.kron(jnp.ones((1, order + 1)), jnp.asarray([[1.0, 0.0]])),
-        stationary_cov=jnp.kron(jnp.diag(q2), jnp.eye(2)),
+        noise_effect=jnp.eye(state_size, dtype=dtype),
+        diffusion=jnp.zeros((state_size, state_size), dtype=dtype),
+        measurement=jnp.kron(
+            jnp.ones((1, order + 1), dtype=dtype), jnp.asarray([[1.0, 0.0]], dtype=dtype)
+        ),
+        stationary_cov=jnp.kron(jnp.diag(q2), jnp.eye(2, dtype=dtype)),
         transition_parameters=harmonic_indices * omega,
         transition_family=_TransitionFamily.ROTATION,
     )

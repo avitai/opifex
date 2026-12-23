@@ -29,10 +29,12 @@ from opifex.uncertainty.conformal.selection import (
     conformal_fdr_selection,
     jomi_post_selection_lower_bound,
 )
+from opifex.uncertainty.conformal.time_series import conformal_pid_init, conformal_pid_update
 from opifex.uncertainty.likelihoods import censored_gaussian_log_likelihood
 from opifex.uncertainty.propagation import propagate_joint_samples
 from opifex.uncertainty.scientific.sampling import halton_sequence
 from opifex.uncertainty.statespace._gramian import exponential_and_gramian
+from opifex.uncertainty.statespace.kernels import periodic_kernel
 
 
 def test_nan_and_negative_masks_evaluate_false_across_mask_sites() -> None:
@@ -142,6 +144,22 @@ def test_strict_dtype_promotion_and_debug_nans_across_hardened_modules() -> None
         )(jnp.array([1.0], dtype=jnp.float32))
         assert bool(jnp.all(jnp.isfinite(ode_sol.fields["y"])))
 
+        # Default adaptive RecursiveCheckpointAdjoint Tsit5 eager & grad under debug_nans(True).
+        ts_grid = jnp.linspace(0.0, 0.5, 4, dtype=jnp.float32)
+        adaptive_sol = tsit5_solve(
+            lambda _t, y, _a: -y,
+            jnp.array([1.0], dtype=jnp.float32),
+            ts_grid,
+            config=UDEConfig(),
+        )
+        assert bool(jnp.all(jnp.isfinite(adaptive_sol.fields["y"])))
+        adaptive_grad = jax.grad(
+            lambda y0: jnp.sum(
+                tsit5_solve(lambda _t, y, _a: -y, y0, ts_grid, config=UDEConfig()).fields["y"]
+            )
+        )(jnp.array([1.0], dtype=jnp.float32))
+        assert bool(jnp.all(jnp.isfinite(adaptive_grad)))
+
         # 3. Ensemble, conformal, propagation, and Gramian under debug_nans(True).
         means = jnp.array([[0.0, 1.0], [1.0, 2.0], [2.0, 3.0]], dtype=jnp.float32)
         scales = jnp.ones_like(means)
@@ -183,3 +201,19 @@ def test_strict_dtype_promotion_and_debug_nans_across_hardened_modules() -> None
             drift, disp, jnp.array([0.1, 0.5], dtype=jnp.float32)
         )
         assert bool(jnp.all(jnp.isfinite(exp_m))) and bool(jnp.all(jnp.isfinite(gram_m)))
+
+    # periodic_kernel under strict dtype promotion (outside debug_nans because upstream TFP
+    # bessel_ive evaluates sin(pi * v) / (pi * v) at v=0 in an unselected branch).
+    with jax.numpy_dtype_promotion("strict"):
+        pk = periodic_kernel(variance=1.0, lengthscale=1.0, period=2.0, order=2)
+        assert pk.feedback.dtype == jnp.float32 and pk.transition_parameters.dtype == jnp.float32
+
+    # Non-finite (+/-inf) scores propagate NaN across all ConformalPID state fields.
+    pid_init = conformal_pid_init(
+        init_quantile=jnp.float32(1.0), target_alpha=0.1, learning_rate=0.05, dtype=jnp.float32
+    )
+    for bad_score in (jnp.float32(jnp.inf), jnp.float32(-jnp.inf)):
+        bad_state, bad_thresh = conformal_pid_update(state=pid_init, score=bad_score)
+        assert bool(jnp.isnan(bad_state.quantile))
+        assert bool(jnp.isnan(bad_state.err_sum))
+        assert bool(jnp.isnan(bad_thresh))

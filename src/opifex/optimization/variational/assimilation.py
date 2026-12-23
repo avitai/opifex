@@ -413,9 +413,7 @@ def _resolve_obs_variance(
     var_np = np.asarray(observation_variance, dtype=np.float64)
     if mask is not None:
         mask_raw = np.asarray(mask)
-        mask_np = (
-            mask_raw if mask_raw.dtype == np.bool_ else (np.isfinite(mask_raw) & (mask_raw > 0))
-        )
+        mask_np = mask_raw if mask_raw.dtype == np.bool_ else (mask_raw > 0)
         var_b, mask_b = np.broadcast_arrays(var_np, mask_np)
         var_np = var_b[mask_b]
     if var_np.size > 0 and (not np.all(np.isfinite(var_np)) or bool(np.any(var_np <= 0.0))):
