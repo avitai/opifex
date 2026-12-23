@@ -18,8 +18,10 @@ from collections.abc import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
+from calibrax.core import eager_scalar_float
+from substrax.math import safe_sqrt
 
-from opifex.core.spectral.spectral_utils import wavenumber_grid
+from opifex.core.spectral.spectral_utils import wavenumber_squared
 
 
 def _rfft_wavenumber_magnitude(
@@ -27,38 +29,9 @@ def _rfft_wavenumber_magnitude(
     spacing: Sequence[float],
     dtype: jnp.dtype,
 ) -> jax.Array:
-    """Build real-FFT angular wavenumber magnitude ``|k|`` for an N-D grid."""
-    if len(shape) != len(spacing):
-        raise ValueError(
-            f"Grid shape rank {len(shape)} does not match spacing length {len(spacing)}."
-        )
-    if any(dx <= 0.0 for dx in spacing):
-        raise ValueError(f"All grid spacings must be strictly positive; got {tuple(spacing)}.")
-    if 1 <= len(shape) <= 3:
-        k_mag = wavenumber_grid(shape, list(spacing), magnitude=True)
-        if not isinstance(k_mag, jax.Array):
-            raise TypeError(
-                f"Expected wavenumber_grid(..., magnitude=True) to return jax.Array, "
-                f"got {type(k_mag).__name__}."
-            )
-        return k_mag.astype(dtype)
-
-    two_pi = jnp.asarray(2.0 * math.pi, dtype=dtype)
-    axes_k: list[jax.Array] = []
-    for axis, (n_pts, dx) in enumerate(zip(shape, spacing, strict=True)):
-        d_val = jnp.asarray(dx, dtype=dtype)
-        freq = (
-            jnp.fft.rfftfreq(n_pts, d=d_val)
-            if axis == len(shape) - 1
-            else jnp.fft.fftfreq(n_pts, d=d_val)
-        ).astype(dtype)
-        axes_k.append(two_pi * freq)
-    grids = jnp.meshgrid(*axes_k, indexing="ij")
-    k_sq = sum((g * g for g in grids), jnp.zeros_like(grids[0]))
-    zero = jnp.zeros((), dtype=dtype)
-    one = jnp.ones((), dtype=dtype)
-    pos = k_sq > zero
-    return jnp.where(pos, jnp.sqrt(jnp.where(pos, k_sq, one)), zero)
+    """Build real-FFT angular wavenumber magnitude ``|k|`` via :func:`wavenumber_squared`."""
+    k_sq = wavenumber_squared(shape, spacing, real_fft=True, dtype=dtype)
+    return safe_sqrt(k_sq)
 
 
 def kspace_correction_factor(
@@ -209,19 +182,13 @@ def kspace_wave_solve(  # noqa: PLR0913
         ValueError: If concrete ``dt <= 0``, ``num_steps < 1``, concrete ``alpha_0 < 0``,
             or ``power_y`` is outside ``(1, 2]``.
     """
-    try:
-        bad_dt = bool(jnp.asarray(dt) <= 0.0)
-    except jax.errors.TracerBoolConversionError:
-        bad_dt = False
-    if bad_dt:
+    dt_val = eager_scalar_float(dt)
+    if dt_val is not None and dt_val <= 0.0:
         raise ValueError(f"dt must be strictly positive; got {dt}.")
     if num_steps < 1:
         raise ValueError(f"num_steps must be at least 1; got {num_steps}.")
-    try:
-        bad_alpha = bool(jnp.asarray(alpha_0) < 0.0)
-    except jax.errors.TracerBoolConversionError:
-        bad_alpha = False
-    if bad_alpha:
+    alpha_val = eager_scalar_float(alpha_0)
+    if alpha_val is not None and alpha_val < 0.0:
         raise ValueError(f"alpha_0 must be non-negative; got {alpha_0}.")
     if not (1.0 < power_y <= 2.0):
         raise ValueError(f"power_y must lie in (1, 2]; got {power_y}.")

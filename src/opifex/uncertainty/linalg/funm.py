@@ -54,42 +54,122 @@ def _sym_funm_impl(matrix: jax.Array, matfun: Callable[[jax.Array], jax.Array]) 
     )
 
 
+def _loewner_log(eigvals: jax.Array, a: jax.Array, b: jax.Array, diff_lam: jax.Array) -> jax.Array:
+    """Three-region cancellation-free Loewner divided difference for ``jnp.log``."""
+    dtype = eigvals.dtype
+    one = jnp.ones((), dtype=dtype)
+    zero = jnp.zeros((), dtype=dtype)
+    two = jnp.asarray(2.0, dtype=dtype)
+    log_e = jnp.log(eigvals)
+    eig_sum = a + b
+    t = diff_lam / eig_sum
+    abs_t = jnp.abs(t)
+    small = abs_t < jnp.asarray(1e-3, dtype=dtype)
+    wide = abs_t >= jnp.asarray(0.5, dtype=dtype)
+    mid = (~small) & (~wide)
+    t2 = t * t
+    poly = one + t2 * (
+        jnp.asarray(1.0 / 3.0, dtype=dtype)
+        + t2 * (jnp.asarray(1.0 / 5.0, dtype=dtype) + t2 * jnp.asarray(1.0 / 7.0, dtype=dtype))
+    )
+    t_mid = jnp.where(mid, t, zero)
+    t_mid_safe = jnp.where(mid, t, one)
+    phi_mid = (two * jnp.arctanh(t_mid) / t_mid_safe) / eig_sum
+    phi_small = (two * poly) / eig_sum
+    diff_safe = jnp.where(wide, diff_lam, one)
+    phi_wide = (log_e[:, None] - log_e[None, :]) / diff_safe
+    return jnp.where(small, phi_small, jnp.where(wide, phi_wide, phi_mid))
+
+
+def _loewner_exp(a: jax.Array, b: jax.Array) -> jax.Array:
+    """McCurdy, Ng & Parlett (1984) cancellation-free Loewner divided difference for ``jnp.exp``."""
+    dtype = a.dtype
+    one = jnp.ones((), dtype=dtype)
+    half = jnp.asarray(0.5, dtype=dtype)
+    lo = jnp.minimum(a, b)
+    hi = jnp.maximum(a, b)
+    delta = hi - lo
+    eps_qtrt = jnp.asarray(float(jnp.finfo(dtype).eps) ** 0.25, dtype=dtype)
+    small = delta < eps_qtrt
+    safe_d = jnp.where(small, one, delta)
+    poly = one + delta * (
+        half
+        + delta
+        * (jnp.asarray(1.0 / 6.0, dtype=dtype) + delta * jnp.asarray(1.0 / 24.0, dtype=dtype))
+    )
+    ratio = jnp.where(small, poly, jnp.expm1(delta) / safe_d)
+    return jnp.exp(lo) * ratio
+
+
+def _loewner_kernel(
+    eigvals: jax.Array,
+    matfun: Callable[[jax.Array], jax.Array],
+) -> jax.Array:
+    """Build the Daleckii-Krein Loewner divided-difference matrix for ``matfun``.
+
+    Uses cancellation-free analytic closed forms for :func:`jax.numpy.log` (three-region
+    ``arctanh`` / Taylor kernel matching ``calibrax.metrics._spd``), :func:`jax.numpy.sqrt`
+    (``1 / (sqrt(a) + sqrt(b))``), and :func:`jax.numpy.exp` (McCurdy, Ng & Parlett 1984
+    ``exp(lo) * expm1(hi - lo) / (hi - lo)``), falling back to a cancellation-balanced
+    midpoint derivative switch for arbitrary user-supplied scalar functions.
+    """
+    dtype = eigvals.dtype
+    one = jnp.ones((), dtype=dtype)
+    half = jnp.asarray(0.5, dtype=dtype)
+    a = eigvals[:, None]
+    b = eigvals[None, :]
+    diff_lam = a - b
+
+    if matfun is jnp.log:
+        return _loewner_log(eigvals, a, b, diff_lam)
+    if matfun is jnp.sqrt:
+        sw = jnp.sqrt(eigvals)
+        return one / (sw[:, None] + sw[None, :])
+    if matfun is jnp.exp:
+        return _loewner_exp(a, b)
+
+    f_vals = matfun(eigvals)
+    f_diff = f_vals[:, None] - f_vals[None, :]
+    pair_scale = jnp.maximum(jnp.abs(a), jnp.abs(b))
+    f_scale = jnp.maximum(jnp.abs(f_vals[:, None]), jnp.abs(f_vals[None, :]))
+    eps = jnp.asarray(float(jnp.finfo(dtype).eps), dtype=dtype)
+    eps_cbrt = jnp.asarray(float(jnp.finfo(dtype).eps) ** (1.0 / 3.0), dtype=dtype)
+    midpoints = half * (a + b)
+    scalar_grad = jax.grad(lambda s: jnp.sum(matfun(s)))
+    midpoint_prime = jax.vmap(jax.vmap(scalar_grad))(midpoints)
+
+    abs_h = jnp.abs(diff_lam)
+    h_cap = jnp.asarray(1e6, dtype=dtype)
+    h_safe = jnp.minimum(abs_h, h_cap)
+    has_cancel = jnp.abs(f_diff) <= jnp.asarray(0.25, dtype=dtype) * f_scale
+    use_midpoint = (abs_h <= eps_cbrt * pair_scale) | (
+        has_cancel
+        & (abs_h < h_cap)
+        & ((h_safe * h_safe * h_safe) * jnp.abs(midpoint_prime) <= eps * f_scale)
+    )
+    distinct = ~use_midpoint
+    safe_diff = jnp.where(distinct, diff_lam, one)
+    div_diff = f_diff / safe_diff
+    return jnp.where(distinct, div_diff, midpoint_prime)
+
+
 def _sym_funm_jvp(
     matfun: Callable[[jax.Array], jax.Array],
     primals: tuple[jax.Array],
     tangents: tuple[jax.Array],
 ) -> tuple[jax.Array, jax.Array]:
-    """First-order Daleckii-Krein JVP using optimal ``eps^(1/3)`` midpoint switching."""
+    """First-order Daleckii-Krein JVP with closed-form and cancellation-balanced kernels."""
     (matrix,) = primals
     (dmatrix,) = tangents
     sym = 0.5 * (matrix + matrix.T)
     dsym = 0.5 * (dmatrix + dmatrix.T)
-    eigvals, eigvecs = safe_eigh(sym)
+    # Delegate primal solve to jnp.linalg.eigh (matching safe_eigh's first-order contract)
+    # so second-order AD at repeated eigenvalues fails loudly (NaN) instead of silently
+    # dropping degenerate-block eigenvector rotations.
+    eigvals, eigvecs = jnp.linalg.eigh(sym)
     f_vals = matfun(eigvals)
     f_mat = jnp.matmul(eigvecs * f_vals[None, :], eigvecs.T, precision=jax.lax.Precision.HIGHEST)
-
-    dtype = eigvals.dtype
-    one = jnp.asarray(1.0, dtype=dtype)
-    half = jnp.asarray(0.5, dtype=dtype)
-    diff_lam = eigvals[:, None] - eigvals[None, :]
-    pair_scale = jnp.maximum(jnp.abs(eigvals[:, None]), jnp.abs(eigvals[None, :]))
-    f_scale = jnp.maximum(jnp.abs(f_vals[:, None]), jnp.abs(f_vals[None, :]))
-    eps_cbrt = jnp.asarray(float(jnp.finfo(dtype).eps) ** (1.0 / 3.0), dtype=dtype)
-    # Local per-pair relative-gap threshold (balancing O(h^2) midpoint truncation against
-    # O(eps / h) divided-difference cancellation), plus a smooth-at-zero guard for functions
-    # such as exp near lambda = 0 where |f(a) - f(b)| << max(|f(a)|, |f(b)|).
-    distinct_rel = jnp.abs(diff_lam) > eps_cbrt * pair_scale
-    near_zero_smooth = (jnp.abs(diff_lam) <= eps_cbrt) & (
-        jnp.abs(f_vals[:, None] - f_vals[None, :]) <= eps_cbrt * f_scale
-    )
-    distinct = distinct_rel & (~near_zero_smooth)
-    safe_diff = jnp.where(distinct, diff_lam, one)
-    div_diff = (f_vals[:, None] - f_vals[None, :]) / safe_diff
-
-    midpoints = half * (eigvals[:, None] + eigvals[None, :])
-    scalar_grad = jax.grad(lambda s: jnp.sum(matfun(s)))
-    midpoint_prime = jax.vmap(jax.vmap(scalar_grad))(midpoints)
-    loewner = jnp.where(distinct, div_diff, midpoint_prime)
+    loewner = _loewner_kernel(eigvals, matfun)
 
     vt_da_v = jnp.matmul(
         jnp.matmul(eigvecs.T, dsym, precision=jax.lax.Precision.HIGHEST),
@@ -177,7 +257,11 @@ def funm_lanczos_sym(
     tridiagonal = jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
     transformed = dense_funm_sym_eigh(matrix=tridiagonal, matfun=matfun)
     e1 = jnp.eye(num_matvecs, dtype=transformed.dtype)[0, :]
-    return length * (basis @ (transformed @ e1))
+    return length * jnp.matmul(
+        basis,
+        jnp.matmul(transformed, e1, precision=jax.lax.Precision.HIGHEST),
+        precision=jax.lax.Precision.HIGHEST,
+    )
 
 
 def funm_arnoldi(
@@ -196,9 +280,13 @@ def funm_arnoldi(
 
     Note:
         Forward values remain exact through lucky/exact Krylov breakdown (including
-        ``num_matvecs == dim``). Reverse-mode differentiation requires ``num_matvecs``
-        strictly below the Krylov breakdown dimension because differentiating the
-        norm of an exact zero residual yields a ``0 / 0`` VJP.
+        ``num_matvecs == dim``). Both forward-mode (:func:`jax.jvp`) and reverse-mode
+        (:func:`jax.grad`) differentiation require no invariant-subspace breakdown
+        (``num_matvecs`` strictly below the breakdown dimension): at exact breakdown,
+        forward-mode tangents drop the zero-residual branch (producing inaccurate
+        tangents) and reverse-mode VJP hits a ``0 / 0`` norm derivative (``NaN``). On
+        non-breakdown inputs (including full-rank ``num_matvecs == dim``), both forward
+        and reverse derivatives remain exact.
 
     Args:
         matvec: callable mapping ``(dim,)`` to ``(dim,)``.

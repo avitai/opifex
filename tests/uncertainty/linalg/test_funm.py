@@ -199,10 +199,11 @@ def test_funm_chebyshev_is_jit_compatible() -> None:
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_dense_funm_sym_eigh_local_loewner_accuracy_across_scales(dtype: jnp.dtype) -> None:
-    """Local per-pair switching keeps Loewner coefficients accurate at small and large clusters."""
+    """Closed-form log/sqrt/exp kernels hit machine precision and generic switch guards stationary points."""
     with jax.enable_x64(True):
         eps = float(jnp.finfo(dtype).eps)
-        bound = 4.0 * (eps ** (2.0 / 3.0))
+        closed_bound = 16.0 * eps
+        generic_bound = 2.0 * (eps**0.5)
 
         def _exact_log(a: float, b: float) -> float:
             if a == b:
@@ -219,14 +220,22 @@ def test_dense_funm_sym_eigh_local_loewner_accuracy_across_scales(dtype: jnp.dty
             lo, hi = (a, b) if a < b else (b, a)
             return float(np.exp(lo) * np.expm1(hi - lo) / (hi - lo))
 
+        def _exact_cos(a: float, b: float) -> float:
+            if a == b:
+                return float(-np.sin(a))
+            return float(-2.0 * np.sin(0.5 * (a + b)) * np.sin(0.5 * (b - a)) / (b - a))
+
         probe_e01 = jnp.zeros((4, 4), dtype=dtype).at[0, 1].set(1.0).at[1, 0].set(1.0)
-        for fn, ref_fn in (
-            (jnp.log, _exact_log),
-            (jnp.sqrt, _exact_sqrt),
-            (jnp.exp, _exact_exp),
+        # Closed-form kernels: log at small 1e-4 / 1e-8, sqrt, exp at large lambda=50.
+        for fn, ref_fn, bases, kappa_fn in (
+            (jnp.log, _exact_log, (1e-4, 0.01, 10.0), lambda x: max(1.0, abs(float(np.log(x))))),
+            (jnp.sqrt, _exact_sqrt, (1e-4, 0.01, 10.0), lambda _x: 1.0),
+            (jnp.exp, _exact_exp, (0.0, 10.0, 50.0), lambda x: max(1.0, abs(x))),
         ):
-            for gap in (0.0, 3e-5, 1e-3):
-                for vals in ([0.01, 0.01 + gap, 1.0, 10.0], [10.0, 10.0 + gap, 0.01, 1.0]):
+            for base_val in bases:
+                bound_val = 30.0 * kappa_fn(base_val) * eps
+                for gap in (0.0, 3e-5, 1e-3):
+                    vals = [base_val, base_val + gap, 1.0, 2.0]
                     mat = jnp.diag(jnp.asarray(vals, dtype=dtype))
                     _, df = jax.jvp(
                         lambda m, f=fn: dense_funm_sym_eigh(matrix=m, matfun=f),
@@ -236,36 +245,63 @@ def test_dense_funm_sym_eigh_local_loewner_accuracy_across_scales(dtype: jnp.dty
                     ev64 = np.asarray(jnp.diag(mat), dtype=np.float64)
                     ref = ref_fn(float(ev64[0]), float(ev64[1]))
                     rel = abs(float(df[0, 1]) - ref) / max(abs(ref), 1e-30)
-                    assert rel <= bound
+                    assert rel <= bound_val
+
+        # Generic stationary-point guard: cos at (0, g) exercises the cancellation guard directly
+        # (fails if the guard is disabled), while x^3 at (0, g) keeps exact divided differences.
+        gap_stat = 1e-4 if dtype == jnp.float64 else 1e-2
+        mat_cos = jnp.diag(jnp.asarray([0.0, gap_stat, 1.0, 2.0], dtype=dtype))
+        _, df_cos = jax.jvp(
+            lambda m: dense_funm_sym_eigh(matrix=m, matfun=jnp.cos),
+            (mat_cos,),
+            (probe_e01,),
+        )
+        ev_cos = np.asarray(jnp.diag(mat_cos), dtype=np.float64)
+        ref_cos = _exact_cos(float(ev_cos[0]), float(ev_cos[1]))
+        assert abs(float(df_cos[0, 1]) - ref_cos) / abs(ref_cos) <= generic_bound
+
+        mat_x3 = jnp.diag(jnp.asarray([0.0, 1e-4, 1.0, 2.0], dtype=dtype))
+        _, df_x3 = jax.jvp(
+            lambda m: dense_funm_sym_eigh(matrix=m, matfun=lambda x: x**3),
+            (mat_x3,),
+            (probe_e01,),
+        )
+        ev_x3 = np.asarray(jnp.diag(mat_x3), dtype=np.float64)
+        ref_x3 = float(ev_x3[0] ** 2 + ev_x3[0] * ev_x3[1] + ev_x3[1] ** 2)
+        assert abs(float(df_x3[0, 1]) - ref_x3) / abs(ref_x3) <= closed_bound
 
 
-def test_funm_arnoldi_reverse_mode_grad_before_and_at_breakdown() -> None:
-    """``funm_arnoldi`` reverse-mode AD matches finite differences for ``num_matvecs < dim``."""
+def test_funm_arnoldi_fwd_and_rev_ad_before_and_at_breakdown() -> None:
+    """``funm_arnoldi`` forward and reverse AD match FD without breakdown; breakdown is documented."""
     with jax.enable_x64(True):
         rng = np.random.default_rng(19)
         mat = jnp.asarray(rng.standard_normal((6, 6)) * 0.2, dtype=jnp.float64)
         init_vec = jnp.asarray(rng.standard_normal((6,)), dtype=jnp.float64)
         probe = jnp.asarray(rng.standard_normal((6,)), dtype=jnp.float64)
+        direction = jnp.asarray(rng.standard_normal((6,)), dtype=jnp.float64)
 
-        for num_matvecs in (4, 5):
+        for num_matvecs in (4, 5, 6):
 
             def _loss(v: jax.Array, k: int = num_matvecs) -> jax.Array:
                 out = funm_arnoldi(matvec=lambda x: mat @ x, init_vec=v, num_matvecs=k)
                 return jnp.sum(out * probe)
 
             grad_ad = jax.grad(_loss)(init_vec)
+            _, jvp_ad = jax.jvp(_loss, (init_vec,), (direction,))
             assert bool(jnp.all(jnp.isfinite(grad_ad)))
-            direction = jnp.asarray(rng.standard_normal((6,)), dtype=jnp.float64)
+            assert bool(jnp.isfinite(jvp_ad))
             eps_fd = 1e-6
             fd = float(
                 (_loss(init_vec + eps_fd * direction) - _loss(init_vec - eps_fd * direction))
                 / (2.0 * eps_fd)
             )
-            ad = float(jnp.sum(grad_ad * direction))
-            assert abs(ad - fd) / max(abs(fd), 1.0) < 1e-7
+            ad_rev = float(jnp.sum(grad_ad * direction))
+            assert abs(ad_rev - fd) / max(abs(fd), 1.0) < 1e-7
+            assert abs(float(jvp_ad) - fd) / max(abs(fd), 1.0) < 1e-7
 
         # Documented breakdown contract: on an exact invariant subspace (exact zero residual),
-        # forward stays exact while reverse-mode VJP hits the 0/0 norm derivative (NaN).
+        # forward value stays exact, reverse-mode VJP hits 0/0 (NaN), and forward-mode JVP
+        # drops the zero-residual branch (diverges from true expm(A) @ d).
         diag_mat = jnp.diag(jnp.array([1.0, 2.0, 3.0], dtype=jnp.float64))
         eig_vec = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
         out_bd = funm_arnoldi(matvec=lambda x: diag_mat @ x, init_vec=eig_vec, num_matvecs=3)
@@ -278,3 +314,12 @@ def test_funm_arnoldi_reverse_mode_grad_before_and_at_breakdown() -> None:
             )
         )(eig_vec)
         assert bool(jnp.any(jnp.isnan(grad_bd)))
+
+        tangent_bd = jnp.array([0.0, 1.0, 0.0], dtype=jnp.float64)
+        _, jvp_bd = jax.jvp(
+            lambda v: funm_arnoldi(matvec=lambda x: diag_mat @ x, init_vec=v, num_matvecs=3),
+            (eig_vec,),
+            (tangent_bd,),
+        )
+        exact_jvp = jsp_linalg.expm(diag_mat) @ tangent_bd
+        assert float(jnp.linalg.norm(jvp_bd - exact_jvp)) > 1.0

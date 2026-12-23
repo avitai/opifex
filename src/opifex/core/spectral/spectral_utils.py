@@ -5,10 +5,12 @@ used across the Opifex framework for frequency domain analysis, energy
 calculations, and wavenumber operations.
 """
 
+import math
 from collections.abc import Sequence
 
 import jax
 import jax.numpy as jnp
+from jax.typing import DTypeLike
 
 from opifex.core.spectral.fft_operations import (
     ensure_static_grid_spacing,
@@ -138,6 +140,83 @@ def spectral_energy(
     return jnp.sum(energy_spec, axis=spatial_axes)
 
 
+def wavenumber_axes(
+    shape: Sequence[int],
+    spacing: Sequence[float],
+    *,
+    real_fft: bool = True,
+    dtype: DTypeLike | None = None,
+) -> list[jax.Array]:
+    """Generate 1-D angular wavenumber arrays ``2 * pi * freq`` for an N-D grid.
+
+    Args:
+        shape: Non-empty spatial grid shape ``(n_1, ..., n_d)``.
+        spacing: Strictly positive grid spacing ``(dx_1, ..., dx_d)``.
+        real_fft: When ``True`` (default), the last axis uses :func:`jax.numpy.fft.rfftfreq`;
+            when ``False``, every axis uses full :func:`jax.numpy.fft.fftfreq`.
+        dtype: Optional real floating dtype for the returned arrays.
+
+    Returns:
+        List of 1-D angular wavenumber arrays, one per spatial axis.
+
+    Raises:
+        ValueError: If ``shape`` is empty, ``len(spacing) != len(shape)``, or any spacing
+            is non-positive.
+    """
+    spatial_dims = len(shape)
+    if spatial_dims < 1:
+        raise ValueError(f"Unsupported spatial dimensions: {spatial_dims}")
+    if len(spacing) != spatial_dims:
+        raise ValueError(
+            f"Grid shape rank {spatial_dims} does not match spacing length {len(spacing)}."
+        )
+    if any(dx <= 0.0 for dx in spacing):
+        raise ValueError(f"All grid spacings must be strictly positive; got {tuple(spacing)}.")
+
+    target_dtype = None if dtype is None else jnp.dtype(dtype)
+    two_pi = (
+        jnp.asarray(2.0 * math.pi, dtype=target_dtype) if target_dtype is not None else 2.0 * jnp.pi
+    )
+    k_arrays: list[jax.Array] = []
+    for axis_idx, (size, dx_i) in enumerate(zip(shape, spacing, strict=True)):
+        d_arg = jnp.asarray(dx_i, dtype=target_dtype) if target_dtype is not None else dx_i
+        freq = (
+            jnp.fft.rfftfreq(size, d=d_arg)
+            if real_fft and axis_idx == spatial_dims - 1
+            else jnp.fft.fftfreq(size, d=d_arg)
+        )
+        if target_dtype is not None:
+            freq = freq.astype(target_dtype)
+        k_arrays.append(two_pi * freq)
+    return k_arrays
+
+
+def wavenumber_squared(
+    shape: Sequence[int],
+    spacing: Sequence[float],
+    *,
+    real_fft: bool = True,
+    dtype: DTypeLike | None = None,
+) -> jax.Array:
+    """Build N-D squared angular wavenumber grid ``|k|^2`` for real or full FFTs.
+
+    Args:
+        shape: Non-empty spatial grid shape ``(n_1, ..., n_d)``.
+        spacing: Strictly positive grid spacing ``(dx_1, ..., dx_d)``.
+        real_fft: When ``True`` (default), uses ``rfftfreq`` on the last axis; when
+            ``False``, uses full ``fftfreq`` on every axis.
+        dtype: Optional real floating dtype for the returned array.
+
+    Returns:
+        Array of squared angular wavenumbers matching the FFT grid shape.
+    """
+    k_arrays = wavenumber_axes(shape, spacing, real_fft=real_fft, dtype=dtype)
+    if len(k_arrays) == 1:
+        return k_arrays[0] * k_arrays[0]
+    grids = jnp.meshgrid(*k_arrays, indexing="ij")
+    return sum((g * g for g in grids), jnp.zeros_like(grids[0]))
+
+
 def wavenumber_grid(
     shape: Sequence[int],
     dx: GridSpacing,
@@ -169,28 +248,11 @@ def wavenumber_grid(
     if len(dx_list) != spatial_dims:
         raise ValueError(f"dx length {len(dx_list)} doesn't match shape dimensions {spatial_dims}")
 
-    # Generate wavenumber arrays for each dimension
-    k_arrays = []
-    for i, (size, dx_i) in enumerate(zip(shape, dx_list, strict=False)):
-        if i == spatial_dims - 1:  # Last dimension uses rfftfreq
-            k = 2 * jnp.pi * jnp.fft.rfftfreq(size, dx_i)
-        else:
-            k = 2 * jnp.pi * jnp.fft.fftfreq(size, dx_i)
-        k_arrays.append(k)
-
+    k_arrays = wavenumber_axes(shape, dx_list, real_fft=True)
     if not magnitude:
         return k_arrays
 
-    # Compute magnitude of wavenumber vector
     if spatial_dims == 1:
-        k_mag = jnp.abs(k_arrays[0])
-    elif spatial_dims == 2:
-        k0, k1 = jnp.meshgrid(k_arrays[0], k_arrays[1], indexing="ij")
-        k_mag = jnp.sqrt(k0**2 + k1**2)
-    elif spatial_dims == 3:
-        k0, k1, k2 = jnp.meshgrid(k_arrays[0], k_arrays[1], k_arrays[2], indexing="ij")
-        k_mag = jnp.sqrt(k0**2 + k1**2 + k2**2)
-    else:  # pragma: no cover - guarded by the 1 <= spatial_dims <= 3 check above
-        raise AssertionError(f"unreachable: spatial_dims={spatial_dims} not in {{1, 2, 3}}")
-
-    return k_mag
+        return jnp.abs(k_arrays[0])
+    grids = jnp.meshgrid(*k_arrays, indexing="ij")
+    return jnp.sqrt(sum((g * g for g in grids), jnp.zeros_like(grids[0])))
