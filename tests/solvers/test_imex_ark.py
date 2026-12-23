@@ -251,3 +251,122 @@ def test_imex_complex_nonholomorphic_state_keeps_physical_time_real() -> None:
         assert sol.fields["y"].dtype == jnp.complex128
         assert sol.fields["t"].dtype == jnp.float64
         assert bool(jnp.all(jnp.isfinite(sol.fields["y"])))
+
+
+def test_imex_float32_stiff_status_and_prothero_robinson_extreme_stiffness() -> None:
+    """y-space chord-Newton check reports SUCCESS on float32 stiff ODEs and extreme PR stiffness."""
+    # (1) float32 van der Pol (mu=100) across all four IMEX-ARK methods
+    mu = jnp.float32(100.0)
+    y0_vdp = jnp.array([2.0, 0.0], dtype=jnp.float32)
+    for cls in (ARS343, KenCarp3, KenCarp4, SIL3):
+        sol_vdp = solve_imex_ode(
+            lambda _t, y, _a: jnp.array([y[1], jnp.float32(0.0)], dtype=jnp.float32),
+            lambda _t, y, _a: jnp.array(
+                [jnp.float32(0.0), mu * ((jnp.float32(1.0) - y[0] ** 2) * y[1] - y[0])],
+                dtype=jnp.float32,
+            ),
+            y0_vdp,
+            t0=jnp.float32(0.0),
+            t1=jnp.float32(0.5),
+            method=cls(num_steps=64, newton_iterations=6),
+        )
+        assert bool(is_successful(sol_vdp.status))
+        assert bool(jnp.all(jnp.isfinite(sol_vdp.fields["y"])))
+
+    # (2) float32 1D heat equation (n=64)
+    n_grid = 64
+    dx = jnp.float32(1.0 / n_grid)
+    x = jnp.linspace(0.0, 1.0, n_grid, endpoint=False, dtype=jnp.float32)
+    y0_heat = jnp.sin(jnp.float32(2.0 * np.pi) * x)
+    sol_heat = solve_imex_ode(
+        lambda _t, y, _a: jnp.zeros_like(y),
+        lambda _t, y, _a: (jnp.roll(y, -1) - jnp.float32(2.0) * y + jnp.roll(y, 1)) / (dx * dx),
+        y0_heat,
+        t0=jnp.float32(0.0),
+        t1=jnp.float32(0.05),
+        method=KenCarp3(num_steps=32, newton_iterations=4),
+    )
+    assert bool(is_successful(sol_heat.status))
+
+    # (3) float64 Prothero-Robinson with extreme stiffness lambda = -1e12
+    with jax.enable_x64(True):
+        lam = jnp.float64(-1e12)
+        sol_pr = solve_imex_ode(
+            lambda t, _y, _a: -jnp.sin(t),
+            lambda t, y, _a: lam * (y - jnp.cos(t)),
+            jnp.array([1.0], dtype=jnp.float64),
+            t0=jnp.float64(0.0),
+            t1=jnp.float64(1.0),
+            method=KenCarp3(num_steps=64, newton_iterations=4),
+        )
+        assert bool(is_successful(sol_pr.status))
+        assert float(jnp.abs(sol_pr.fields["y"][-1, 0] - jnp.cos(1.0))) < 1e-4
+
+
+def test_imex_gmres_preconditioner_and_refused_solve_reports_max_iters() -> None:
+    """Exposed GMRES options precondition stiff upwind advection; refused GMRES gives MAX_ITERS."""
+    with jax.enable_x64(True):
+        n_pts = 256
+        dx = 1.0 / n_pts
+        speed = 200.0
+        x = jnp.linspace(0.0, 1.0, n_pts, endpoint=False, dtype=jnp.float64)
+        y0 = jnp.exp(-(((x - 0.5) / 0.1) ** 2))
+        freqs = jnp.fft.fftfreq(n_pts, d=dx)
+        upwind_symbol = -speed * (1.0 - jnp.exp(-2j * np.pi * freqs * dx)) / dx
+
+        def _upwind_implicit(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return -speed * (y - jnp.roll(y, 1)) / dx
+
+        def _fft_precond(dt_diag: jax.Array, rhs: jax.Array) -> jax.Array:
+            return jnp.real(jnp.fft.ifft(jnp.fft.fft(rhs) / (1.0 - dt_diag * upwind_symbol)))
+
+        sol_dense = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            _upwind_implicit,
+            y0,
+            t0=0.0,
+            t1=0.02,
+            method=KenCarp3(num_steps=4, newton_iterations=2, linear_solver="dense"),
+        )
+        sol_gmres = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            _upwind_implicit,
+            y0,
+            t0=0.0,
+            t1=0.02,
+            method=KenCarp3(
+                num_steps=4,
+                newton_iterations=2,
+                linear_solver="gmres",
+                gmres_restart=16,
+                gmres_max_cycles=10,
+                gmres_rtol=1e-10,
+                gmres_preconditioner=_fft_precond,
+            ),
+        )
+        assert bool(is_successful(sol_dense.status))
+        assert bool(is_successful(sol_gmres.status))
+        np.testing.assert_allclose(
+            np.asarray(sol_gmres.fields["y"][-1]),
+            np.asarray(sol_dense.fields["y"][-1]),
+            rtol=1e-8,
+            atol=1e-9,
+        )
+
+        # Unpreconditioned GMRES with severely truncated budget reports MAX_ITERS (not NONFINITE).
+        sol_refused = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            _upwind_implicit,
+            y0,
+            t0=0.0,
+            t1=0.02,
+            method=KenCarp3(
+                num_steps=4,
+                newton_iterations=2,
+                linear_solver="gmres",
+                gmres_restart=2,
+                gmres_max_cycles=1,
+            ),
+        )
+        assert int(sol_refused.status) == int(Status.MAX_ITERS)
+        assert bool(jnp.all(jnp.isfinite(sol_refused.fields["y"])))

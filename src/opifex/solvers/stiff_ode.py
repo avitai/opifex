@@ -296,22 +296,64 @@ def _rosenbrock_single_step(
     return y_next
 
 
+def check_chord_newton_step(
+    y_k: jax.Array,
+    y_stage: jax.Array,
+    dt_diag: jax.Array,
+    d_prev: jax.Array,
+    df_post: jax.Array,
+    *,
+    rtol: jax.Array,
+    atol: jax.Array,
+) -> jax.Array:
+    """Verify chord-Newton convergence in ``y``-space (Hairer & Wanner IV.8 Eq. 8.19).
+
+    Evaluates the scaled RMS norm of the post-update linearized state correction
+    ``dt_diag * df_post`` against ``atol + rtol * max(|y_k|, |y_stage|)`` and checks
+    both the rounding floor and contraction rate ``theta = d_post / d_prev``.
+    """
+    real_dtype = jnp.finfo(y_k.dtype).dtype
+    u_round = jnp.asarray(float(jnp.finfo(real_dtype).eps), dtype=real_dtype)
+    scale = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_stage))
+    d_post = jnp.sqrt(jnp.mean(jnp.abs((dt_diag * df_post) / scale) ** 2)).astype(real_dtype)
+    one = jnp.ones((), dtype=real_dtype)
+    half = jnp.asarray(0.5, dtype=real_dtype)
+    theta = d_post / jnp.maximum(d_prev, u_round)
+    contracting = theta < jnp.asarray(0.99, dtype=real_dtype)
+    safe_denom = jnp.where(contracting, one - theta, one)
+    eta = jnp.where(contracting, theta / safe_denom, jnp.asarray(jnp.inf, dtype=real_dtype))
+    return jnp.isfinite(d_post) & ((d_post <= half) | ((d_post <= one) & (eta * d_post <= one)))
+
+
 def _kvaerno3_single_step(
     rhs_vec: Callable[[jax.Array, jax.Array], jax.Array],
     t_curr: jax.Array,
     t_next: jax.Array,
     y_k: jax.Array,
     newton_iterations: int,
-) -> jax.Array:
-    """Advance one Kværnø (2004) ESDIRK3(2)4L[2]SA step in dimensionless ``f``-space."""
+    *,
+    newton_rtol: float | None = None,
+    newton_atol: float | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Advance one Kværnø (2004) ESDIRK3(2)4L[2]SA step and return ``(y_next, converged)``."""
     dt = t_next - t_curr
     dim = y_k.shape[0]
+    real_dtype = jnp.finfo(y_k.dtype).dtype
+    u_round = float(jnp.finfo(real_dtype).eps)
+    eff_rtol = jnp.asarray(
+        max(1e-6, 32.0 * u_round) if newton_rtol is None else newton_rtol, dtype=real_dtype
+    )
+    eff_atol = jnp.asarray(
+        max(1e-8, 32.0 * u_round) if newton_atol is None else newton_atol, dtype=real_dtype
+    )
+
     f1, lin_y = jax.linearize(lambda u: rhs_vec(t_curr, u), y_k)
     eye = jnp.eye(dim, dtype=y_k.dtype)
     jac = jax.vmap(lin_y, out_axes=-1)(eye)
     lu_piv = jsp_linalg.lu_factor(eye - (dt * _KV_GAMMA) * jac)
     dt_gamma = dt * _KV_GAMMA
 
+    all_converged = jnp.asarray(True)
     stage_fs: list[jax.Array] = [f1]
     for imp_idx in range(3):
         y_partial = y_k
@@ -321,15 +363,29 @@ def _kvaerno3_single_step(
             f_stage = f_stage + _KV_PREDICTOR[imp_idx][prev_idx] * stage_fs[prev_idx]
         node = _KV_IMPLICIT_NODES[imp_idx]
         t_stage = t_next if node == 1.0 else t_curr + node * dt
+        d_prev = jnp.asarray(jnp.inf, dtype=real_dtype)
         for _ in range(newton_iterations):
-            residual = rhs_vec(t_stage, y_partial + dt_gamma * f_stage) - f_stage
-            f_stage = f_stage + jsp_linalg.lu_solve(lu_piv, residual)
+            y_curr = y_partial + dt_gamma * f_stage
+            residual = rhs_vec(t_stage, y_curr) - f_stage
+            delta_f = jsp_linalg.lu_solve(lu_piv, residual)
+            scale = eff_atol + eff_rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_curr))
+            d_prev = jnp.sqrt(jnp.mean(jnp.abs((dt_gamma * delta_f) / scale) ** 2)).astype(
+                real_dtype
+            )
+            f_stage = f_stage + delta_f
+        y_final = y_partial + dt_gamma * f_stage
+        res_post = rhs_vec(t_stage, y_final) - f_stage
+        df_post = jsp_linalg.lu_solve(lu_piv, res_post)
+        stage_ok = check_chord_newton_step(
+            y_k, y_final, dt_gamma, d_prev, df_post, rtol=eff_rtol, atol=eff_atol
+        )
+        all_converged = all_converged & stage_ok
         stage_fs.append(f_stage)
 
     y_next = y_k
     for stage_idx, weight in enumerate(_KV_WEIGHTS):
         y_next = y_next + (dt * weight) * stage_fs[stage_idx]
-    return y_next
+    return y_next, all_converged
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,6 +612,8 @@ class Kvaerno3(Method[InitialValueProblem]):
 
     num_steps: int = struct.field(pytree_node=False, default=128)
     newton_iterations: int = struct.field(pytree_node=False, default=4)
+    newton_rtol: float | None = struct.field(pytree_node=False, default=None)
+    newton_atol: float | None = struct.field(pytree_node=False, default=None)
     grid: GridKind = struct.field(pytree_node=False, default="uniform")
     geometric_ratio: float = struct.field(pytree_node=False, default=1e6)
     save: Snapshots = struct.field(pytree_node=False, default=FINAL_STATE)
@@ -572,31 +630,53 @@ class Kvaerno3(Method[InitialValueProblem]):
             traced ``status``, and ``stats={"num_steps": ...}``.
 
         Raises:
-            ValueError: If ``newton_iterations`` is less than 1.
+            ValueError: If ``newton_iterations`` is less than 1 or tolerances are invalid.
         """
         if self.newton_iterations < 1:
             msg = f"newton_iterations must be at least 1, got {self.newton_iterations}"
             raise ValueError(msg)
+        if self.newton_rtol is not None and self.newton_rtol <= 0.0:
+            raise ValueError(f"newton_rtol must be positive, got {self.newton_rtol}")
+        if self.newton_atol is not None and self.newton_atol < 0.0:
+            raise ValueError(f"newton_atol must be non-negative, got {self.newton_atol}")
         validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
-        n_iters = self.newton_iterations
+        dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
+        _, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
 
-        def step_fn(
-            rhs_vec: Callable[[jax.Array, jax.Array], jax.Array],
+        def rhs_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
+            """Evaluate flattened ODE vector field at ``(tau, u_vec)``."""
+            dy_flat, _ = ravel_pytree(problem.vector_field(tau, unravel(u_vec), problem.args))
+            return dy_flat.astype(dtype)
+
+        def step_vec_fn(
             t_curr: jax.Array,
             t_next: jax.Array,
             y_k: jax.Array,
-        ) -> jax.Array:
-            """Advance one Kvaerno3 step with ``n_iters`` chord-Newton iterations."""
-            return _kvaerno3_single_step(rhs_vec, t_curr, t_next, y_k, n_iters)
+        ) -> tuple[jax.Array, jax.Array]:
+            """Advance one Kvaerno3 step with y-space chord-Newton verification."""
+            return _kvaerno3_single_step(
+                rhs_vec,
+                t_curr,
+                t_next,
+                y_k,
+                self.newton_iterations,
+                newton_rtol=self.newton_rtol,
+                newton_atol=self.newton_atol,
+            )
 
-        return _execute_stiff_integration(
-            problem,
-            step_fn,
-            num_steps=self.num_steps,
-            grid=self.grid,
-            geometric_ratio=self.geometric_ratio,
-            save=self.save,
-            checkpoint=self.checkpoint,
+        return execute_stiff_scan(
+            problem.y0,
+            problem.t0,
+            problem.t1,
+            step_vec_fn,
+            dtype=dtype,
+            schedule=StiffScanSchedule(
+                num_steps=self.num_steps,
+                grid=self.grid,
+                geometric_ratio=self.geometric_ratio,
+                save=self.save,
+                checkpoint=self.checkpoint,
+            ),
         )
 
 
@@ -672,7 +752,7 @@ def _resolve_event_method(
         validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
         n_iters = method.newton_iterations
         return (
-            lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(rhs, t_c, t_n, y_k, n_iters),
+            lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(rhs, t_c, t_n, y_k, n_iters)[0],
             method.num_steps,
             method.grid,
             method.geometric_ratio,
@@ -919,6 +999,11 @@ __all__ = [
     "Kvaerno3",
     "Rodas4",
     "Ros34PW2",
+    "StiffScanSchedule",
+    "check_chord_newton_step",
+    "execute_stiff_scan",
+    "grid_time_at_index",
     "solve_event_stiff_ode",
     "solve_stiff_ode",
+    "validate_stiff_schedule",
 ]
