@@ -240,15 +240,29 @@ class PhysicsAttention(nnx.Module):
         slice_token = slice_token / (slice_norm[:, :, :, None] + 1e-5)
 
         # --- (2) Attend among slice tokens ---
-        q = self.to_q(slice_token)
-        k = self.to_k(slice_token)
-        v = self.to_v(slice_token)
+        q = self.to_q(slice_token).transpose(0, 2, 1, 3)  # (B, G, H, D)
+        k = self.to_k(slice_token).transpose(0, 2, 1, 3)
+        v = self.to_v(slice_token).transpose(0, 2, 1, 3)
 
-        dots = jnp.matmul(q, k.transpose(0, 1, 3, 2)) * self.scale
-        attn = jax.nn.softmax(dots, axis=-1)
-        if self.dropout is not None:
-            attn = self.dropout(attn)
-        out_slice = jnp.matmul(attn, v)  # (B, H, G, D)
+        deterministic = bool(self.dropout is None or self.dropout.deterministic)
+        dropout_rng: jax.Array | None = None
+        if not deterministic and self.dropout is not None and self.dropout.rngs is not None:
+            dropout_rngs = self.dropout.rngs
+            if isinstance(dropout_rngs, nnx.Rngs):
+                dropout_rng = dropout_rngs[self.dropout.rng_collection]()
+            elif isinstance(dropout_rngs, nnx.RngStream):
+                dropout_rng = dropout_rngs()
+            else:
+                dropout_rng = dropout_rngs
+        out_slice = nnx.dot_product_attention(
+            q,
+            k,
+            v,
+            dtype=self.compute_dtype,
+            dropout_rate=self.dropout_rate,
+            dropout_rng=dropout_rng,
+            deterministic=deterministic,
+        ).transpose(0, 2, 1, 3)  # (B, H, G, D)
 
         # --- (3) Deslice ---
         out_x = jnp.einsum("bhgc,bhng->bhnc", out_slice, slice_weights)

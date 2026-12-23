@@ -65,6 +65,7 @@ References:
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -163,12 +164,7 @@ def lieb_oxford_bounded_enhancement(
     # Bias so F(0) = 1 exactly (untrained network -> LDA limit).
     target = (1.0 - minimum) / span
     bias = jnp.log(target / (1.0 - target))
-    return minimum + span * _sigmoid(raw + bias)
-
-
-def _sigmoid(x: Array) -> Array:
-    """Numerically stable logistic sigmoid."""
-    return 0.5 * (jnp.tanh(0.5 * x) + 1.0)
+    return minimum + span * jax.nn.sigmoid(raw + bias)
 
 
 def constrained_xc_energy_density(raw_enhancement: Array, density: Array, sigma: Array) -> Array:

@@ -27,116 +27,18 @@ opaque leaf and cannot be batched directly).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence  # noqa: TC003
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence  # noqa: TC003
+from typing import cast
 
 import jax
 import jax.numpy as jnp
+import optax
 from flax import nnx, struct
 from jaxtyping import Array, Float  # noqa: TC002
 from substrax.optim import create_optimizer, OptimizerConfig
 
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.neural.atomistic.base import AtomisticModel  # noqa: TC001
-
-
-@jax.jit
-def _ema_blend(ema_state: nnx.State, live_state: nnx.State, decay: Array) -> nnx.State:
-    """Pure ``ema = decay * ema + (1 - decay) * live`` over a Param-state pytree.
-
-    Factored out as a side-effect-free, ``jit``-compiled function so the per-step
-    EMA arithmetic is cheap and traces cleanly; :meth:`ParamEMA.update` only does
-    the (Python-side) reassignment of the returned shadow.
-    """
-    return jax.tree.map(lambda ema, live: decay * ema + (1.0 - decay) * live, ema_state, live_state)
-
-
-class ParamEMA:
-    r"""Exponential moving average (EMA) of a model's :class:`~flax.nnx.Param` state.
-
-    Validation and inference for machine-learning interatomic potentials are
-    standardly run against an EMA of the weights rather than the noisy last-step
-    weights. The shadow weights track
-
-    .. math:: \theta_{\text{ema}} \leftarrow d\,\theta_{\text{ema}}
-              + (1 - d)\,\theta
-
-    where :math:`d` is the decay and :math:`\theta` the live parameters.
-
-    The EMA shadow is a plain :class:`flax.nnx.State` pytree of the model's
-    ``nnx.Param`` leaves, so :meth:`update` is pure pytree arithmetic and stays
-    cheap and ``jit``-friendly when called inside a jitted training loop.
-
-    Attributes:
-        decay: The EMA decay :math:`d \in [0, 1)`; higher decays average over a
-            longer window. ``0.99``-``0.999`` is the MLIP convention.
-    """
-
-    def __init__(self, model: AtomisticModel, *, decay: float) -> None:
-        r"""Initialise the EMA shadow from the model's current parameters.
-
-        Args:
-            model: The model whose ``nnx.Param`` leaves are tracked. The shadow
-                is seeded with a copy of the current parameter values.
-            decay: The EMA decay :math:`d \in [0, 1)`.
-
-        Raises:
-            ValueError: If ``decay`` is not in ``[0, 1)``.
-        """
-        if not 0.0 <= decay < 1.0:
-            raise ValueError(f"ParamEMA decay must be in [0, 1), got {decay}.")
-        self.decay = decay
-        self._decay_array = jnp.asarray(decay)
-        self._ema_state: nnx.State = jax.tree.map(jnp.asarray, nnx.state(model, nnx.Param))
-
-    @property
-    def state(self) -> nnx.State:
-        """The current EMA shadow :class:`~flax.nnx.State` (the averaged params)."""
-        return self._ema_state
-
-    def update(self, model: AtomisticModel) -> None:
-        """Blend the model's live parameters into the EMA shadow in place.
-
-        Computes ``ema = decay * ema + (1 - decay) * params`` over every matching
-        ``nnx.Param`` leaf via the jitted, side-effect-free :func:`_ema_blend`;
-        only the (Python-side) reassignment of the new shadow happens here, so
-        the arithmetic is cheap and the method must not itself be wrapped in
-        ``jit`` (the attribute write is a side effect).
-
-        Args:
-            model: The model whose current parameters update the shadow.
-        """
-        live_state = nnx.state(model, nnx.Param)
-        self._ema_state = _ema_blend(self._ema_state, live_state, self._decay_array)
-
-    def copy_to(self, model: AtomisticModel) -> None:
-        """Overwrite the model's parameters with the EMA shadow (in place).
-
-        Args:
-            model: The model to load the averaged parameters into.
-        """
-        nnx.update(model, self._ema_state)
-
-    @contextmanager
-    def swap_in(self, model: AtomisticModel) -> Iterator[None]:
-        """Temporarily evaluate ``model`` with the EMA params, then restore.
-
-        The raw (live) parameters are saved, the EMA
-        shadow is loaded for the duration of the ``with`` block, and the live
-        parameters are restored on exit so subsequent training is unaffected.
-
-        Args:
-            model: The model to evaluate with EMA weights inside the block.
-
-        Yields:
-            ``None``; use the block to run evaluation against the EMA weights.
-        """
-        saved_state = jax.tree.map(jnp.asarray, nnx.state(model, nnx.Param))
-        try:
-            self.copy_to(model)
-            yield
-        finally:
-            nnx.update(model, saved_state)
 
 
 @struct.dataclass(frozen=True, kw_only=True)
@@ -484,9 +386,12 @@ def make_scanned_epoch(
             )
             loss, grads = nnx.value_and_grad(loss_fn)(step_model, batch)
             step_optimizer.update(step_model, grads)
-            if ema_state is not None:
+            if ema_state is not None and decay_array is not None:
                 live_state = nnx.state(step_model, nnx.Param)
-                ema_state = _ema_blend(ema_state, live_state, decay_array)
+                ema_state = cast(
+                    "nnx.State",
+                    optax.incremental_update(live_state, ema_state, 1.0 - decay_array),
+                )
             _, new_variables, _ = nnx.split((step_model, step_optimizer), nnx.Variable, ...)
             return (new_variables, ema_state), loss
 
@@ -525,7 +430,7 @@ def fit_atomistic(
     losses, same order -- it only removes the dispatch gaps. Set ``fused=False``
     to use the explicit Python per-step loop (e.g. for step-level debugging).
 
-    When ``ema_decay`` is set, a :class:`ParamEMA` shadow is maintained and
+    When ``ema_decay`` is set, a :class:`flax.nnx.EMA` shadow is maintained and
     updated after every training step, and **the model is left holding the EMA
     (averaged) parameters on return** -- the standard NequIP/MACE convention of
     evaluating against smoothed weights rather than the noisy last-step
@@ -586,7 +491,9 @@ def _fit_atomistic_per_step(
     train_step = make_atomistic_train_step(
         model, optimizer, energy_weight=energy_weight, force_weight=force_weight
     )
-    ema = ParamEMA(model, decay=ema_decay) if ema_decay is not None else None
+    if ema_decay is not None and not 0.0 <= ema_decay < 1.0:
+        raise ValueError(f"ema_decay must be in [0, 1), got {ema_decay}.")
+    ema = nnx.EMA(model, decay=ema_decay, only=nnx.Param) if ema_decay is not None else None
     history: list[float] = []
     for _ in range(num_epochs):
         # Keep the per-step loss on device and accumulate it; sync to host once
@@ -602,7 +509,8 @@ def _fit_atomistic_per_step(
         history.append(float(epoch_loss_sum) / len(batches))
     if ema is not None:
         # Leave the model holding the smoothed (EMA) weights for evaluation.
-        ema.copy_to(model)
+        ema_model = ema.apply_to(model)
+        nnx.update(model, jax.tree.map(jnp.asarray, nnx.state(ema_model, nnx.Param)))
     return history
 
 
@@ -641,7 +549,6 @@ def _fit_atomistic_fused(
 
 __all__ = [
     "AtomisticBatch",
-    "ParamEMA",
     "energy_forces_loss",
     "fit_atomistic",
     "make_atomistic_train_step",

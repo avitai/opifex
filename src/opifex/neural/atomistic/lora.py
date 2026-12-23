@@ -1,139 +1,59 @@
-r"""Low-rank (LoRA) adapter for ``nnx.Linear`` layers in atomistic models.
+r"""Low-rank (LoRA) adapter helper for ``nnx.Linear`` layers in atomistic models.
 
-LoRA (Hu et al. 2021, "LoRA: Low-Rank Adaptation of Large Language Models",
-arXiv:2106.09685) freezes a pre-trained weight ``W`` and learns a low-rank
-correction so that the effective weight becomes
-
-.. math:: W_{\text{eff}} = W + \frac{\alpha}{r}\, A B,
-
-with ``A`` of shape ``(in, r)`` and ``B`` of shape ``(r, out)``. ``A`` is
-initialised random-small and ``B`` is initialised to **zero**, so at the start of
-fine-tuning the correction ``A B`` is exactly zero and the adapter reproduces the
-base layer -- training therefore begins from the pre-trained model and only the
-tiny ``A`` / ``B`` factors are optimised.
-
-The adapter applies the ``delta = A @ B`` low-rank correction (``A`` random-small,
-``B`` zero) to the scalar MLP layers of an atomistic model. Flax's
-``nnx.Linear`` uses the ``kernel`` layout ``(in_features, out_features)``, so the
-correction is added
-directly to ``kernel`` and the adapter is **equivariant-safe**: it acts per
-output channel (each output feature is corrected independently), so wrapping the
-per-irrep linear blocks of an equivariant backbone never mixes irreps.
-
-:class:`LoRALinear` is an ``nnx.Module`` whose forward is a single fused matmul
-with the effective kernel, so it is ``jit`` / ``grad`` / ``vmap`` clean and
-introduces no Python-side control flow.
+Delegates directly to Flax's :class:`flax.nnx.LoRALinear` (which tags adapter
+factors with :class:`flax.nnx.LoRAParam` and applies ``x @ W + (x @ A) @ B``
+without materializing a dense ``in_features x out_features`` product).
 """
 
 from __future__ import annotations
 
-import logging
-
-import jax
-import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
 
-
-logger = logging.getLogger(__name__)
 
 _DEFAULT_RANK = 4
-_DEFAULT_ALPHA = 1.0
-_LORA_A_INIT_STD = 1e-3
-"""Standard deviation of the random small ``A`` init."""
-
-
-class LoRALinear(nnx.Module):
-    r"""A LoRA-adapted wrapper around a frozen ``nnx.Linear`` base layer.
-
-    The forward computes ``x @ W_eff + b`` with
-    ``W_eff = W + (alpha / rank) * A @ B`` (Hu et al. 2021, arXiv:2106.09685).
-    The base
-    ``kernel`` and ``bias`` are stored as data leaves so that they travel with
-    the model state but are typically excluded from the fine-tune gradient by a
-    backbone-freeze filter (see
-    :func:`opifex.neural.atomistic.foundation.trainable_filter`).
-
-    Args:
-        base: The pre-trained ``nnx.Linear`` to adapt. Its weights are reused
-            (not copied); only the low-rank ``A`` / ``B`` factors are new
-            parameters.
-        rank: Low-rank bottleneck width ``r`` (the number of ``A`` columns /
-            ``B`` rows). Must be a positive integer.
-        alpha: LoRA scaling numerator; the correction is scaled by
-            ``alpha / rank``.
-        rngs: Random number generators seeding the random-small ``A`` init, from the
-            ``params`` stream.
-
-    Raises:
-        ValueError: If ``rank`` is not a positive integer.
-    """
-
-    def __init__(
-        self,
-        base: nnx.Linear,
-        *,
-        rank: int = _DEFAULT_RANK,
-        alpha: float = _DEFAULT_ALPHA,
-        rngs: nnx.Rngs,
-    ) -> None:
-        """Store the base layer and create the zero-``B`` / small-``A`` factors."""
-        if rank <= 0:
-            raise ValueError(f"LoRA rank must be a positive integer, got {rank}.")
-        in_features = base.in_features
-        out_features = base.out_features
-        self.base = base
-        self.in_features = in_features
-        self.out_features = out_features
-        self.rank = rank
-        self.scaling = float(alpha) / float(rank)
-
-        a_init = _LORA_A_INIT_STD * jax.random.normal(
-            rngs.params(), (in_features, rank), dtype=base.kernel[...].dtype
-        )
-        self.lora_a = nnx.Param(a_init)
-        self.lora_b = nnx.Param(jnp.zeros((rank, out_features), dtype=base.kernel[...].dtype))
-
-    def effective_kernel(self) -> Float[Array, "in_features out_features"]:
-        """Return the fused kernel ``W + (alpha / rank) * A @ B``."""
-        return self.base.kernel[...] + self.scaling * (self.lora_a[...] @ self.lora_b[...])
-
-    def __call__(self, x: Float[Array, "... in_features"]) -> Float[Array, "... out_features"]:
-        """Apply the LoRA-adapted linear map ``x @ W_eff + b``.
-
-        Args:
-            x: Input array whose last axis is ``in_features``.
-
-        Returns:
-            ``x @ (W + (alpha/rank) A @ B) + b`` with the base bias (if any).
-        """
-        out = x @ self.effective_kernel()
-        if self.base.bias is not None:
-            out = out + self.base.bias[...]
-        return out
 
 
 def apply_lora(
     base: nnx.Linear,
     *,
     rank: int = _DEFAULT_RANK,
-    alpha: float = _DEFAULT_ALPHA,
     rngs: nnx.Rngs,
-) -> LoRALinear:
-    """Wrap an ``nnx.Linear`` in a :class:`LoRALinear` adapter.
+) -> nnx.LoRALinear:
+    """Wrap an existing ``nnx.Linear`` in a :class:`flax.nnx.LoRALinear` adapter.
 
-    A thin functional alias for :class:`LoRALinear`.
+    Copies ``base.kernel`` (and ``base.bias`` when present) into a new
+    :class:`flax.nnx.LoRALinear` initialized with zero ``lora_b`` so the adapted
+    layer matches ``base`` identically at initialization.
 
     Args:
-        base: The pre-trained ``nnx.Linear`` to adapt.
-        rank: Low-rank bottleneck width.
-        alpha: LoRA scaling numerator (correction scaled by ``alpha / rank``).
-        rngs: Random number generators for the ``A`` init.
+        base: Pre-trained ``nnx.Linear`` layer whose weights are copied.
+        rank: Positive low-rank bottleneck width.
+        rngs: Random number generators for initializing the ``lora_a`` factor.
 
     Returns:
-        The LoRA-adapted layer.
+        An :class:`flax.nnx.LoRALinear` holding ``base``'s weights plus LoRA
+        factors tagged with :class:`flax.nnx.LoRAParam`.
+
+    Raises:
+        ValueError: If ``rank`` is not a positive integer.
     """
-    return LoRALinear(base, rank=rank, alpha=alpha, rngs=rngs)
+    if rank <= 0:
+        raise ValueError(f"LoRA rank must be a positive integer, got {rank}.")
+    adapted = nnx.LoRALinear(
+        in_features=base.in_features,
+        out_features=base.out_features,
+        lora_rank=rank,
+        use_bias=base.bias is not None,
+        dtype=base.dtype,
+        param_dtype=base.param_dtype,
+        lora_dtype=base.dtype,
+        lora_param_dtype=base.param_dtype,
+        rngs=rngs,
+    )
+    adapted.kernel.set_value(base.kernel[...])
+    if base.bias is not None and adapted.bias is not None:
+        adapted.bias.set_value(base.bias[...])
+    return adapted
 
 
-__all__ = ["LoRALinear", "apply_lora"]
+__all__ = ["apply_lora"]
