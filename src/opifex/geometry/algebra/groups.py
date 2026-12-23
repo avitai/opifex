@@ -9,7 +9,13 @@ proper principal-axis frame rotations for multi-start rigid alignment.
 import jax
 import jax.numpy as jnp
 from jax.typing import DTypeLike
-from substrax.math import safe_atan2, safe_norm, safe_sqrt, working_float_dtype
+from substrax.math import (
+    safe_atan2,
+    safe_norm,
+    safe_sqrt,
+    sanitize_masked_nonfinite,
+    working_float_dtype,
+)
 
 from opifex.linalg import safe_eigh, safe_svd
 
@@ -38,12 +44,9 @@ def _sanitize_and_cast(
     arr: jax.Array,
     valid_xyz: jax.Array,
     dtype: jnp.dtype,
-    *,
-    preserve_finite_masked: bool = False,
 ) -> jax.Array:
-    """Sanitize masked non-finite entries in native dtype before any cast (debug_nans-safe)."""
-    keep = (valid_xyz | jnp.isfinite(arr)) if preserve_finite_masked else valid_xyz
-    safe_raw = jnp.where(keep, arr, jnp.zeros((), dtype=arr.dtype))
+    """Zero masked entries in native dtype before any cast (debug_nans-safe)."""
+    safe_raw = jnp.where(valid_xyz, arr, jnp.zeros((), dtype=arr.dtype))
     return safe_raw if safe_raw.dtype == dtype else safe_raw.astype(dtype)
 
 
@@ -192,7 +195,8 @@ def weighted_kabsch_align(
         valid_xyz = (
             w_raw if w_raw.dtype == jnp.bool_ else (w_raw > jnp.asarray(0, dtype=w_raw.dtype))
         )[..., None]
-        src = _sanitize_and_cast(src_raw, valid_xyz, rot.dtype, preserve_finite_masked=True)
+        src_safe = sanitize_masked_nonfinite(src_raw, valid_xyz)
+        src = src_safe if src_safe.dtype == rot.dtype else src_safe.astype(rot.dtype)
     else:
         src = src_raw if src_raw.dtype == rot.dtype else src_raw.astype(rot.dtype)
     return (

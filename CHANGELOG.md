@@ -159,7 +159,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `stiff_ode`, `nonlinear_least_squares`, `gp.kernels`, and `batch_active` so zero-norm
   derivatives stay free of `0 / 0` intermediates under `jax.debug_nans(True)`),
   `substrax.solver.nan_when_false` (eliminating eager `NaN` literals
-  under `jax.debug_nans(True)`), and `substrax.math.{working_float_dtype,promote_dtypes}`
+  under `jax.debug_nans(True)`), `substrax.math.sanitize_masked_nonfinite` (replacing the
+  duplicate masked-finite sanitizer branch in `opifex.geometry.algebra.groups`), and
+  `substrax.math.{working_float_dtype,promote_dtypes}`
   across `src/opifex/` for `jax.numpy_dtype_promotion("strict")` compatibility.
 
 ## [0.2.29] - 2026-12-22
