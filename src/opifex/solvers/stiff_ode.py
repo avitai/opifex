@@ -25,9 +25,9 @@ from their published tableaux:
   Prothero-Robinson systems.
 * :class:`Kvaerno3` — Kværnø's 4-stage, **3rd-order** (stage order 2) A-L stable stiffly
   accurate ESDIRK3(2)4L[2]SA Butcher tableau with an explicit first stage (Kværnø 2004,
-  *BIT* 44(3), 489-502, §4), paired with linear stage-derivative extrapolation predictors
-  in a dimensionless :math:`f`-space simplified-Newton iteration (Hairer & Wanner 1996,
-  §IV.8).
+  *BIT* 44(3), 489-502, §4), paired with stage-increment predictors in a :math:`z`-space
+  simplified chord-Newton iteration (Hairer & Wanner 1996, §IV.8) differentiated implicitly
+  via :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
 
 All three schemes preserve linear invariants :math:`c^\top y_n = c^\top y_0` (such as
 chemical mass conservation) to floating-point rounding precision and support both uniform
@@ -297,22 +297,72 @@ def _rosenbrock_single_step(
     return y_next
 
 
+# Hairer & Wanner (1996, §IV.8, Radau5) tolerance floor and Newton stopping safety factor
+# (fnewt >= 10 * u / rtol; SciPy validate_tol rtol >= 100 * u), plus CVODE /
+# OrdinaryDiffEq.jl contraction-rate damping factor CRDOWN = 0.3 and CVLS_EPLIN = 0.05.
+_SCIPY_TOL_U_FLOOR: Final[float] = 100.0
+_RADAU_FNEWT_U_FACTOR: Final[float] = 10.0
+_CVODE_CRDOWN: Final[float] = 0.3
+_CVLS_EPLIN: Final[float] = 0.05
+
+
+@dataclass(frozen=True, slots=True)
+class ChordNewtonConfig:
+    """Static convergence configuration for :func:`solve_chord_newton_stage`.
+
+    Defaults match Diffrax and OrdinaryDiffEq.jl (``max_iterations=10``,
+    ``kappa=1e-2``).
+
+    Attributes:
+        max_iterations: Static maximum chord-Newton iterations per implicit stage.
+        rtol: Optional relative state tolerance (defaults to ``max(1e-6, 10 * eps)``).
+        atol: Optional absolute state tolerance (defaults to ``max(1e-8, 10 * eps)``).
+        kappa: Hairer–Wanner contraction-rate stopping factor (default ``1e-2``).
+    """
+
+    max_iterations: int = 10
+    rtol: float | None = None
+    atol: float | None = None
+    kappa: float = 1e-2
+
+    def validate(self) -> None:
+        """Validate iteration budget and tolerance bounds eagerly.
+
+        Raises:
+            ValueError: If ``max_iterations < 1``, ``rtol <= 0``, ``atol < 0``,
+                or ``kappa <= 0``.
+        """
+        if self.max_iterations < 1:
+            raise ValueError(f"newton_iterations must be at least 1, got {self.max_iterations}")
+        if self.rtol is not None and self.rtol <= 0.0:
+            raise ValueError(f"newton_rtol must be positive, got {self.rtol}")
+        if self.atol is not None and self.atol < 0.0:
+            raise ValueError(f"newton_atol must be non-negative, got {self.atol}")
+        if self.kappa <= 0.0:
+            raise ValueError(f"kappa must be positive, got {self.kappa}")
+
+    def resolve_tolerances(self, real_dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
+        """Return dtype-scaled ``(eff_rtol, eff_atol)`` floored at SciPy ``100 * u``."""
+        unit_roundoff = 0.5 * float(jnp.finfo(real_dtype).eps)
+        floor = _SCIPY_TOL_U_FLOOR * unit_roundoff
+        eff_rtol = jnp.asarray(
+            max(1e-6, floor) if self.rtol is None else self.rtol,
+            dtype=real_dtype,
+        )
+        eff_atol = jnp.asarray(
+            max(1e-8, floor) if self.atol is None else self.atol,
+            dtype=real_dtype,
+        )
+        return eff_rtol, eff_atol
+
+
 def default_chord_newton_tolerances(
     real_dtype: jnp.dtype,
     newton_rtol: float | None,
     newton_atol: float | None,
 ) -> tuple[jax.Array, jax.Array]:
     """Return dtype-scaled ``(eff_rtol, eff_atol)`` for chord-Newton stage solves."""
-    u_round = float(jnp.finfo(real_dtype).eps)
-    eff_rtol = jnp.asarray(
-        max(1e-6, 32.0 * u_round) if newton_rtol is None else newton_rtol,
-        dtype=real_dtype,
-    )
-    eff_atol = jnp.asarray(
-        max(1e-8, 32.0 * u_round) if newton_atol is None else newton_atol,
-        dtype=real_dtype,
-    )
-    return eff_rtol, eff_atol
+    return ChordNewtonConfig(rtol=newton_rtol, atol=newton_atol).resolve_tolerances(real_dtype)
 
 
 def _chord_newton_status(
@@ -341,18 +391,15 @@ def _chord_newton_status(
     )
 
 
-def solve_chord_newton_stage(  # noqa: PLR0913
+def solve_chord_newton_stage(
     rhs_fn: Callable[[jax.Array], jax.Array],
-    linear_solve_fn: Callable[[jax.Array], jax.Array],
+    linear_solve_fn: Callable[[jax.Array, jax.Array, jax.Array], jax.Array],
     y_k: jax.Array,
     z_base: jax.Array,
     z_init: jax.Array,
     dt_diag: jax.Array,
     *,
-    newton_iterations: int,
-    rtol: jax.Array,
-    atol: jax.Array,
-    kappa: float = 1e-2,
+    config: ChordNewtonConfig = ChordNewtonConfig(),
     tangent_solver: TangentSolverFn = dense_tangent_solve,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     r"""Solve an implicit Runge-Kutta stage in :math:`z`-space via chord-Newton.
@@ -364,30 +411,27 @@ def solve_chord_newton_stage(  # noqa: PLR0913
     reverse-mode derivatives depend only on the stage fixed-point equation
     :math:`z - z_{\text{base}} - h \gamma f(y_k + z) = 0` and not on which chord-Newton
     iterations ran (including zero-residual equilibria). Termination follows Hairer &
-    Wanner (1996, §IV.8, Eq. 8.19): contraction rate :math:`\theta_k = \|\Delta z_k\|_W /
-    \|\Delta z_{k-1}\|_W` is estimated in the fixed step-base norm
-    :math:`W = (\text{atol} + \text{rtol}\,|y_k|)^{-1}` directly from loop deltas with
-    zero extra post-loop linear solves, accepting when
-    :math:`\frac{\theta_k}{1 - \theta_k} d_k \le \kappa` or when the increment reaches
-    the floating-point rounding limit, flagging :attr:`Status.CONVERGENCE_FAILURE` when
-    :math:`\theta_k > 2`, :attr:`Status.NONFINITE` (propagating ``NaN``) when ``rhs_fn``
-    is non-finite, :attr:`Status.LINEAR_SOLVE_FAILED` (retaining the last finite iterate)
-    when ``linear_solve_fn`` fails on a finite residual, and :attr:`Status.MAX_ITERS` when
-    the iteration budget is exhausted. Residuals already below the Newton-derived linear
-    tolerance return a zero update without invoking ``linear_solve_fn``.
+    Wanner (1996, §IV.8, Eq. 8.19), CVODE, and OrdinaryDiffEq.jl: step norm
+    :math:`d_k = \|\Delta z_k / (\text{atol} + \text{rtol}\max(|y_k|, |y_{k+1}|))\|_{\text{RMS}}`
+    and contraction rate :math:`\theta_k = \max(0.3\,\theta_{k-1}, d_k / d_{k-1})` use the
+    same iterate weights with the ``CRDOWN = 0.3`` floor, accepting when
+    :math:`\frac{\theta_k}{1 - \theta_k} d_k \le \kappa` or when the update reaches the
+    IEEE-754 fixed point ``z_curr + delta_z == z_curr`` with :math:`d_k \le 1`. Matching
+    Diffrax, iteration 1 accepts only when the initial residual is zero or the update is
+    already an IEEE-754 fixed point with weighted residual :math:`\le \kappa`, so a
+    non-zero linear stage with ``max_iterations=1`` reports :attr:`Status.MAX_ITERS`
+    despite an exact linear solve. Residuals with weighted RMS below ``0.05 * kappa``
+    (CVODE ``CVLS_EPLIN``) skip subsequent linear solves.
 
     Args:
         rhs_fn: Implicit stage vector field ``y -> f_I(t_stage, y)``.
-        linear_solve_fn: Linear solver mapping ``residual -> delta_z`` for
-            ``(I - dt_diag * J) delta_z = residual``.
+        linear_solve_fn: Linear solver mapping ``(residual, scale_curr, r_rms) -> delta_z``
+            for ``(I - dt_diag * J) delta_z = residual``.
         y_k: Base state vector at the start of the step.
         z_base: Known lower-stage increment sum ``z_base`` for this stage.
         z_init: Initial guess for the stage increment ``z = Y - y_k``.
         dt_diag: Scalar step-size diagonal product ``h * a_ii``.
-        newton_iterations: Static maximum chord-Newton iterations.
-        rtol: Relative state tolerance array in working real dtype.
-        atol: Absolute state tolerance array in working real dtype.
-        kappa: Hairer–Wanner contraction-rate stopping factor (default ``1e-2``).
+        config: Static :class:`ChordNewtonConfig` specifying iteration budget and tolerances.
         tangent_solver: Linear solver ``(lin_op, rhs) -> v`` passed to
             :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux` for
             implicit differentiation of the converged stage (default
@@ -398,87 +442,78 @@ def solve_chord_newton_stage(  # noqa: PLR0913
         ``stage_status`` is a traced ``int32`` :class:`~substrax.solver.Status` code.
     """
     real_dtype = jnp.finfo(y_k.dtype).dtype
-    u_round = jnp.asarray(float(jnp.finfo(real_dtype).eps), dtype=real_dtype)
-    tiny_val = jnp.asarray(float(jnp.finfo(real_dtype).tiny), dtype=real_dtype)
+    rtol, atol = config.resolve_tolerances(real_dtype)
+    unit_roundoff = jnp.asarray(0.5 * float(jnp.finfo(real_dtype).eps), dtype=real_dtype)
     one_r, zero_r, two_r = (
         jnp.ones((), dtype=real_dtype),
         jnp.zeros((), dtype=real_dtype),
         jnp.asarray(2.0, dtype=real_dtype),
     )
-    kappa_r = jnp.asarray(kappa, dtype=real_dtype)
-    lin_skip_tol = jnp.asarray(0.05 * kappa, dtype=real_dtype)
-    scale_step = atol + rtol * jnp.abs(y_k)
+    crdown = jnp.asarray(_CVODE_CRDOWN, dtype=real_dtype)
+    # Hairer & Wanner (1996, §IV.8, Radau5): floor kappa at 10 * u / rtol so the Newton
+    # target kappa * rtol stays strictly above the IEEE-754 1-ULP grid spacing in float32.
+    kappa_r = jnp.maximum(
+        jnp.asarray(config.kappa, dtype=real_dtype),
+        jnp.asarray(_RADAU_FNEWT_U_FACTOR, dtype=real_dtype) * unit_roundoff / rtol,
+    )
+    lin_skip_tol = jnp.asarray(_CVLS_EPLIN, dtype=real_dtype) * kappa_r
+    inf_r = jnp.asarray(jnp.inf, dtype=real_dtype)
 
     def _scan_step(
-        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
         iter_idx: jax.Array,
     ) -> tuple[
-        tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
         None,
     ]:
-        _z_c, _d_p, conv, div, lfail, nf = carry
+        _z_c, _d_p, _th_p, conv, div, lfail, nf = carry
         active = (~conv) & (~div) & (~lfail) & (~nf)
         is_first = iter_idx == jnp.int32(0)
 
         def _do_iter(
-            state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
-        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-            z_curr, d_rate_prev, _conv, _div, _lfail, _nf = state
-            dt_f = dt_diag * rhs_fn(y_k + z_curr)
-            residual = (z_base + dt_f) - z_curr
+            state: tuple[
+                jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array
+            ],
+        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+            z_curr, d_prev, theta_prev, _conv, _div, _lfail, _nf = state
+            residual = (z_base + dt_diag * rhs_fn(y_k + z_curr)) - z_curr
             rhs_finite = jnp.all(jnp.isfinite(residual))
             safe_res = jnp.where(rhs_finite, residual, jnp.zeros_like(residual))
             scale_curr = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_k + z_curr))
             r_rms = jnp.sqrt(jnp.mean(jnp.abs(safe_res / scale_curr) ** 2)).astype(real_dtype)
-            r_norm = jnp.linalg.norm(safe_res).astype(real_dtype)
-            terms_norm = (
-                jnp.linalg.norm(z_base) + jnp.linalg.norm(dt_f) + jnp.linalg.norm(z_curr)
-            ).astype(real_dtype)
-            skip_lin = (
-                (~rhs_finite)
-                | (r_norm == zero_r)
-                | (
-                    (~is_first)
-                    & (
-                        (r_rms <= lin_skip_tol)
-                        | (r_norm <= jnp.asarray(32.0, dtype=real_dtype) * u_round * terms_norm)
-                    )
-                )
+            r_zero = jnp.all(safe_res == jnp.zeros((), dtype=safe_res.dtype))
+            skip_lin = (~rhs_finite) | r_zero | ((~is_first) & (r_rms <= lin_skip_tol))
+            delta_z = jax.lax.cond(
+                skip_lin,
+                lambda args: jnp.zeros_like(args[0]),
+                lambda args: linear_solve_fn(args[0], args[1], args[2]),
+                (safe_res, scale_curr, r_rms),
             )
-            delta_z = jax.lax.cond(skip_lin, jnp.zeros_like, linear_solve_fn, safe_res)
             lin_ok = rhs_finite & jnp.all(jnp.isfinite(delta_z))
             safe_dz = jnp.where(lin_ok, delta_z, jnp.zeros_like(delta_z))
             z_cand = z_curr + safe_dz
             z_next = jnp.where(rhs_finite, z_cand, z_curr + residual)
-            y_next = y_k + z_cand
-            scale_next = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_next))
-            d_curr = jnp.sqrt(jnp.mean(jnp.abs(safe_dz / scale_next) ** 2)).astype(real_dtype)
-            d_rate_curr = jnp.sqrt(jnp.mean(jnp.abs(safe_dz / scale_step) ** 2)).astype(real_dtype)
-            y_mag = jnp.maximum(jnp.maximum(jnp.abs(y_k), jnp.abs(y_next)), tiny_val)
-            at_fp_limit = jnp.all(
-                jnp.abs(safe_dz) <= jnp.asarray(16.0, dtype=real_dtype) * u_round * y_mag
-            ) & (d_curr <= one_r)
+            d_curr = jnp.sqrt(jnp.mean(jnp.abs(safe_dz / scale_curr) ** 2)).astype(real_dtype)
+            at_fp_limit = jnp.all(z_cand == z_curr) & (d_curr <= one_r)
 
-            theta = jnp.where(
-                d_rate_prev > zero_r,
-                d_rate_curr / jnp.where(d_rate_prev > zero_r, d_rate_prev, one_r),
-                jnp.asarray(jnp.inf, dtype=real_dtype),
+            theta_raw = jnp.where(
+                d_prev > zero_r, d_curr / jnp.where(d_prev > zero_r, d_prev, one_r), inf_r
             )
+            theta = jnp.where(is_first, theta_prev, jnp.maximum(crdown * theta_prev, theta_raw))
             contracting = theta < one_r
             eta = jnp.where(
-                contracting,
-                theta / jnp.where(contracting, one_r - theta, one_r),
-                jnp.asarray(jnp.inf, dtype=real_dtype),
+                contracting, theta / jnp.where(contracting, one_r - theta, one_r), inf_r
             )
             conv_now = lin_ok & jnp.where(
                 is_first,
-                (r_norm == zero_r) | (at_fp_limit & (r_rms <= kappa_r)),
+                r_zero | (at_fp_limit & (r_rms <= kappa_r)),
                 at_fp_limit | (contracting & (eta * d_curr <= kappa_r)),
             )
             div_now = lin_ok & (~is_first) & (~conv_now) & (theta > two_r)
             return (
                 z_next,
-                jnp.where(lin_ok, d_rate_curr, d_rate_prev),
+                jnp.where(lin_ok, d_curr, d_prev),
+                jnp.where(lin_ok, theta, theta_prev),
                 conv_now,
                 div_now,
                 rhs_finite & (~lin_ok),
@@ -489,18 +524,11 @@ def solve_chord_newton_stage(  # noqa: PLR0913
 
     def _forward_solve(x0: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
         false_b = jnp.asarray(False)
-        init_carry = (
-            x0,
-            jnp.asarray(jnp.inf, dtype=real_dtype),
-            false_b,
-            false_b,
-            false_b,
-            false_b,
-        )
+        init_carry = (x0, inf_r, one_r, false_b, false_b, false_b, false_b)
         final_carry, _ = jax.lax.scan(
-            _scan_step, init_carry, jnp.arange(newton_iterations, dtype=jnp.int32)
+            _scan_step, init_carry, jnp.arange(config.max_iterations, dtype=jnp.int32)
         )
-        z_fin, _dp, conv_f, div_f, lfail_f, nf_f = final_carry
+        z_fin, _dp, _tp, conv_f, div_f, lfail_f, nf_f = final_carry
         return z_fin, _chord_newton_status(conv_f, div_f, lfail_f, nf_f), jnp.int32(0)
 
     z_stage, stage_status, _steps = solve_custom_root_with_aux(
@@ -517,17 +545,12 @@ def _kvaerno3_single_step(
     t_curr: jax.Array,
     t_next: jax.Array,
     y_k: jax.Array,
-    newton_iterations: int,
-    *,
-    newton_rtol: float | None = None,
-    newton_atol: float | None = None,
+    newton_config: ChordNewtonConfig,
 ) -> tuple[jax.Array, jax.Array]:
     """Advance one Kværnø (2004) ESDIRK3(2)4L[2]SA step and return ``(y_next, status)``."""
     dt = t_next - t_curr
     dim = y_k.shape[0]
     dtype = y_k.dtype
-    real_dtype = jnp.finfo(dtype).dtype
-    eff_rtol, eff_atol = default_chord_newton_tolerances(real_dtype, newton_rtol, newton_atol)
 
     f1, lin_y = jax.linearize(lambda u: rhs_vec(t_curr, u), y_k)
     eye = jnp.eye(dim, dtype=dtype)
@@ -536,7 +559,7 @@ def _kvaerno3_single_step(
     dt_gamma = dt * gamma_d
     lu_piv = jsp_linalg.lu_factor(eye - dt_gamma * jac)
 
-    def _lu_solve(rhs: jax.Array) -> jax.Array:
+    def _lu_solve(rhs: jax.Array, _scale: jax.Array, _r_rms: jax.Array) -> jax.Array:
         return jsp_linalg.lu_solve(lu_piv, rhs)
 
     step_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
@@ -563,9 +586,7 @@ def _kvaerno3_single_step(
             z_base,
             z_init,
             dt_gamma,
-            newton_iterations=newton_iterations,
-            rtol=eff_rtol,
-            atol=eff_atol,
+            config=newton_config,
         )
         step_status = combine_statuses(step_status, stage_status)
         stage_zs.append(z_stage)
@@ -784,14 +805,22 @@ class Ros34PW2(_RosenbrockMethodBase):
 class Kvaerno3(Method[InitialValueProblem]):
     r"""Kværnø (2004) 4-stage, 3rd-order A-L stable stiffly accurate ESDIRK solver.
 
-    Combines the ESDIRK3(2)4L[2]SA Butcher tableau of Kværnø (2004, §4) with linear
-    earlier-stage derivative predictors and dimensionless ``f``-space simplified
-    Newton iterations (Hairer & Wanner 1996, §IV.8).
+    Combines the ESDIRK3(2)4L[2]SA Butcher tableau of Kværnø (2004, §4) with
+    stage-increment predictors and :math:`z`-space simplified chord-Newton iterations
+    (Hairer & Wanner 1996, §IV.8) differentiated implicitly via
+    :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`. Default
+    ``newton_iterations=10`` matches Diffrax and OrdinaryDiffEq.jl; matching Diffrax,
+    iteration 1 accepts only zero-residual or IEEE-754 fixed-point stages so a non-zero
+    linear stage with ``newton_iterations=1`` reports :attr:`Status.MAX_ITERS`.
 
     Attributes:
         num_steps: Static number of time steps across :math:`[t_0, t_1]`.
-        newton_iterations: Static number of dimensionless ``f``-space chord-Newton
-            iterations per implicit stage reusing the step's LU factorization.
+        newton_iterations: Static maximum :math:`z`-space chord-Newton iterations per
+            implicit stage reusing the step's LU factorization (default ``10``).
+        newton_rtol: Optional relative state tolerance for stage convergence (defaults to
+            ``max(1e-6, 10 * eps)``).
+        newton_atol: Optional absolute state tolerance for stage convergence (defaults to
+            ``max(1e-8, 10 * eps)``).
         grid: Step spacing schedule, ``"uniform"`` or ``"geometric"``.
         geometric_ratio: Ratio parameter :math:`R > 0` for ``grid="geometric"``.
         save: Trajectory snapshot schedule passed to :func:`~opifex.core.solver.integrate`.
@@ -799,7 +828,7 @@ class Kvaerno3(Method[InitialValueProblem]):
     """
 
     num_steps: int = struct.field(pytree_node=False, default=128)
-    newton_iterations: int = struct.field(pytree_node=False, default=4)
+    newton_iterations: int = struct.field(pytree_node=False, default=10)
     newton_rtol: float | None = struct.field(pytree_node=False, default=None)
     newton_atol: float | None = struct.field(pytree_node=False, default=None)
     grid: GridKind = struct.field(pytree_node=False, default="uniform")
@@ -816,17 +845,13 @@ class Kvaerno3(Method[InitialValueProblem]):
         Returns:
             Solution with ``fields={"y": ..., "t": ...}``, ``metrics={"final_norm": ...}``,
             traced ``status``, and ``stats={"num_steps": ...}``.
-
-        Raises:
-            ValueError: If ``newton_iterations`` is less than 1 or tolerances are invalid.
         """
-        if self.newton_iterations < 1:
-            msg = f"newton_iterations must be at least 1, got {self.newton_iterations}"
-            raise ValueError(msg)
-        if self.newton_rtol is not None and self.newton_rtol <= 0.0:
-            raise ValueError(f"newton_rtol must be positive, got {self.newton_rtol}")
-        if self.newton_atol is not None and self.newton_atol < 0.0:
-            raise ValueError(f"newton_atol must be non-negative, got {self.newton_atol}")
+        newton_cfg = ChordNewtonConfig(
+            max_iterations=self.newton_iterations,
+            rtol=self.newton_rtol,
+            atol=self.newton_atol,
+        )
+        newton_cfg.validate()
         validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
         dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
         _, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
@@ -841,16 +866,8 @@ class Kvaerno3(Method[InitialValueProblem]):
             t_next: jax.Array,
             y_k: jax.Array,
         ) -> tuple[jax.Array, jax.Array]:
-            """Advance one Kvaerno3 step with y-space chord-Newton verification."""
-            return _kvaerno3_single_step(
-                rhs_vec,
-                t_curr,
-                t_next,
-                y_k,
-                self.newton_iterations,
-                newton_rtol=self.newton_rtol,
-                newton_atol=self.newton_atol,
-            )
+            """Advance one Kvaerno3 step with z-space chord-Newton verification."""
+            return _kvaerno3_single_step(rhs_vec, t_curr, t_next, y_k, newton_cfg)
 
         return execute_stiff_scan(
             problem.y0,
@@ -939,21 +956,15 @@ def _resolve_event_method(
             method.checkpoint,
         )
     if isinstance(method, Kvaerno3):
-        if method.newton_iterations < 1:
-            msg = f"newton_iterations must be at least 1, got {method.newton_iterations}"
-            raise ValueError(msg)
-        if method.newton_rtol is not None and method.newton_rtol <= 0.0:
-            raise ValueError(f"newton_rtol must be positive, got {method.newton_rtol}")
-        if method.newton_atol is not None and method.newton_atol < 0.0:
-            raise ValueError(f"newton_atol must be non-negative, got {method.newton_atol}")
+        newton_cfg = ChordNewtonConfig(
+            max_iterations=method.newton_iterations,
+            rtol=method.newton_rtol,
+            atol=method.newton_atol,
+        )
+        newton_cfg.validate()
         validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
-        n_iters = method.newton_iterations
-        n_rtol = method.newton_rtol
-        n_atol = method.newton_atol
         return (
-            lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(
-                rhs, t_c, t_n, y_k, n_iters, newton_rtol=n_rtol, newton_atol=n_atol
-            ),
+            lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(rhs, t_c, t_n, y_k, newton_cfg),
             method.num_steps,
             method.grid,
             method.geometric_ratio,
@@ -1210,6 +1221,7 @@ def solve_event_stiff_ode(
 
 
 __all__ = [
+    "ChordNewtonConfig",
     "EventSchedule",
     "GridKind",
     "InitialValueProblem",

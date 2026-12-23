@@ -104,6 +104,11 @@ def _default_krylov_rtol(unit_roundoff: float) -> float:
     return max(_KRYLOV_ROUND_FACTOR * unit_roundoff, _KRYLOV_RTOL_FLOOR)
 
 
+def default_krylov_rtol(dtype: jnp.dtype) -> float:
+    """Return the shared default Krylov relative tolerance for ``dtype``."""
+    return _default_krylov_rtol(_real_unit_roundoff(dtype))
+
+
 def _is_unary_when_args_omitted(fn: Callable[..., Any]) -> bool:
     """Return ``True`` when ``fn`` should be called as ``fn(params)`` if ``args is None``."""
     try:
@@ -676,7 +681,7 @@ class _GmresConfig:
     restart: int
     max_cycles: int | None
     stagnation_iters: int
-    rtol: float | None
+    rtol: float | jax.Array | None
     atol: float | None
     conlim: float | None
     operator_norm_floor: float | jax.Array | None = None
@@ -688,7 +693,7 @@ def _gmres_arnoldi_cycle(
     x_curr: jax.Array,
     norms_prev: tuple[jax.Array, jax.Array],
     *,
-    cycle_tol: tuple[int, float, float],
+    cycle_tol: tuple[int, jax.Array, float],
     precond_mv: Callable[[jax.Array], jax.Array] | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Run one right-preconditioned two-pass ICGS Arnoldi + Givens-QR defect-correction cycle."""
@@ -813,7 +818,11 @@ def _make_unit_gmres_solver(
             if cfg.max_cycles is None
             else cfg.max_cycles
         )
-        eff_rtol = _default_krylov_rtol(u_round) if cfg.rtol is None else cfg.rtol
+        eff_rtol = (
+            jnp.asarray(_default_krylov_rtol(u_round), dtype=real_dtype)
+            if cfg.rtol is None
+            else jnp.asarray(cfg.rtol, dtype=real_dtype)
+        )
         eff_atol = u_round if cfg.atol is None else cfg.atol
         eff_conlim = (1.0 / (math.sqrt(size) * u_round)) if cfg.conlim is None else cfg.conlim
         zero_r = jnp.zeros((), dtype=real_dtype)
@@ -888,7 +897,7 @@ def _validate_gmres_config(
     restart: int,
     max_cycles: int | None,
     stagnation_iters: int,
-    rtol: float | None,
+    rtol: float | jax.Array | None,
     atol: float | None,
     conlim: float | None,
     operator_norm_floor: float | jax.Array | None,
@@ -898,7 +907,11 @@ def _validate_gmres_config(
         raise ValueError("restart and stagnation_iters must be at least 1.")
     if max_cycles is not None and max_cycles < 1:
         raise ValueError("max_cycles must be at least 1.")
-    if (rtol is not None and rtol <= 0.0) or (conlim is not None and conlim <= 0.0):
+    if rtol is not None:
+        rtol_val = eager_scalar_float(rtol)
+        if rtol_val is not None and rtol_val <= 0.0:
+            raise ValueError("rtol and conlim must be positive.")
+    if conlim is not None and conlim <= 0.0:
         raise ValueError("rtol and conlim must be positive.")
     if atol is not None and atol < 0.0:
         raise ValueError("atol must be non-negative.")
@@ -924,7 +937,7 @@ def gmres_tangent_solve(  # noqa: PLR0913
     restart: int = 32,
     max_cycles: int | None = None,
     stagnation_iters: int = 20,
-    rtol: float | None = None,
+    rtol: float | jax.Array | None = None,
     atol: float | None = None,
     conlim: float | None = None,
     right_preconditioner: Callable[[Any], Any] | None = None,
@@ -1019,6 +1032,7 @@ __all__ = [
     "TangentSolverFn",
     "call_unary_or_binary",
     "cast_inexact_pytree",
+    "default_krylov_rtol",
     "dense_tangent_solve",
     "gmres_tangent_solve",
     "infer_inexact_dtype",

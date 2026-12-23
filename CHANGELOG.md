@@ -64,15 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Runge-Kutta IMEX solvers (`ARS343`, `KenCarp3`, `KenCarp4`, `SIL3`, `ImexArkTableau`,
   `ImexLinearSolverKind`, `SplitInitialValueProblem`, `solve_imex_ode`, re-exported from
   `opifex.solvers`) with selectable `"dense"` or matrix-free `"gmres"` stage solves
-  (including `gmres_restart`, `gmres_max_cycles`, `gmres_rtol`, and `gmres_preconditioner`),
-  real-split `z`-space chord-Newton for non-holomorphic complex implicit fields, and shared
-  module-level helpers in `opifex.solvers.stiff_ode` (`StiffScanSchedule`,
+  (including `gmres_restart`, `gmres_max_cycles`, `gmres_rtol`, `gmres_preconditioner`,
+  and CVODE Newton-weighted absolute GMRES tolerance scaling), real-split `z`-space
+  chord-Newton for non-holomorphic complex implicit fields, and shared module-level helpers
+  in `opifex.solvers.stiff_ode` (`ChordNewtonConfig`, `StiffScanSchedule`,
   `default_chord_newton_tolerances`, `solve_chord_newton_stage` — differentiated via the
   implicit function theorem through `solve_custom_root_with_aux`, `execute_stiff_scan`,
-  `grid_time_at_index`, `validate_stiff_schedule`) enforcing Hairer–Wanner IV.8
-  contraction-rate convergence and reporting distinct `substrax.solver.Status` codes
-  (`NONFINITE`, `LINEAR_SOLVE_FAILED`, `CONVERGENCE_FAILURE`, `MAX_ITERS`) across IMEX-ARK
-  and `Kvaerno3` (both main and event-driven paths).
+  `grid_time_at_index`, `validate_stiff_schedule`) enforcing Hairer–Wanner IV.8 / CVODE
+  contraction-rate convergence (using iterate weights with the `CRDOWN = 0.3` floor) and
+  reporting distinct `substrax.solver.Status` codes (`NONFINITE`, `LINEAR_SOLVE_FAILED`,
+  `CONVERGENCE_FAILURE`, `MAX_ITERS`).
 - `opifex.fields.remapping`: added Taylor (2024) Sterbenz-shifted conservative remapping
   (`SeparableRemapper`, `ELLPACKRemapper`, `RemapCorrection`, `conservative_remap`) defaulting
   to true-area conserving `"uniform"` post-correction plus `"anomaly"`, `"multiplicative"`,
@@ -97,6 +98,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `opifex.solvers.stiff_ode.Kvaerno3` and `opifex.solvers.imex_ark`: migrated `Kvaerno3`
+  implicit stages to shared `z`-space chord-Newton with `newton_rtol`, `newton_atol`,
+  implicit-function-theorem stage differentiation via `solve_custom_root_with_aux`, and
+  distinct `substrax.solver.Status` reporting (`NONFINITE`, `LINEAR_SOLVE_FAILED`,
+  `CONVERGENCE_FAILURE`, `MAX_ITERS`) across both main and event-driven paths; raised the
+  default `newton_iterations` from `4` to `10` (matching Diffrax and OrdinaryDiffEq.jl).
 - Updated sibling dependency pins to `substrax>=0.1.53,<0.1.54`,
   `calibrax[publication]>=0.1.39,<0.1.40`, `datarax>=0.1.27,<0.1.28`, and
   `avitai-artifex>=0.1.27,<0.1.28`, and upgraded locked `sqlparse` (`0.6.0 -> 0.6.1`).
