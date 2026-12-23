@@ -152,6 +152,19 @@ class TestSafeSvd:
             assert all(bool(jnp.all(jnp.isfinite(t))) for t in tangents)
             assert primals[1].shape == (min(rows, cols),)
 
+    def test_second_order_rectangular_full_matrices_raises_not_implemented(self) -> None:
+        """2nd-order ``safe_svd`` on rectangular ``full_matrices=True`` surfaces JAX's NotImplementedError."""
+        with jax.enable_x64(True):
+            rng = np.random.default_rng(91)
+            rect = jnp.asarray(rng.standard_normal((5, 3)), dtype=jnp.float64)
+            direction = jnp.asarray(rng.standard_normal((5, 3)), dtype=jnp.float64)
+
+            def _phi(t: jax.Array) -> jax.Array:
+                return jnp.sum(safe_svd(rect + t * direction, full_matrices=True)[1] ** 2)
+
+            with pytest.raises(NotImplementedError):
+                jax.grad(jax.grad(_phi))(jnp.float64(0.0))
+
 
 class TestFunmAndIcgs:
     """Verify ``safe_eigh``/``safe_svd`` HVPs, ``dense_funm_sym_eigh`` near-degeneracy, and ICGS2."""
@@ -184,18 +197,22 @@ class TestFunmAndIcgs:
             d2_deg = jax.grad(jax.grad(_phi_deg))(jnp.float64(0.0))
             assert bool(jnp.isnan(d2_deg))
 
-    def test_orthogonalize_icgs2_beats_single_pass_and_ignores_inactive_nans(self) -> None:
-        """Two-pass ICGS restores machine orthogonality on nearly collinear vectors and masks NaNs."""
+    def test_orthogonalize_icgs2_beats_single_pass_and_masks_inactive_rows(self) -> None:
+        """Two-pass ICGS restores machine orthogonality on nearly collinear vectors and masks inactive rows."""
         with jax.enable_x64(True):
-            # Non-dyadic orthonormal basis [q0, q1] with inactive NaN rows.
+            # Orthonormal basis [q0, q1] with finite non-zero inactive rows (must be ignored).
             rng = np.random.default_rng(123)
             q_mat, _ = jnp.linalg.qr(jnp.asarray(rng.standard_normal((8, 3)), dtype=jnp.float64))
             basis = (
-                jnp.full((4, 8), jnp.nan, dtype=jnp.float64)
+                jnp.zeros((4, 8), dtype=jnp.float64)
                 .at[0]
                 .set(q_mat[:, 0])
                 .at[1]
                 .set(q_mat[:, 1])
+                .at[2]
+                .set(q_mat[:, 2])
+                .at[3]
+                .set(jnp.ones(8, dtype=jnp.float64))
             )
             mask = jnp.array([True, True, False, False])
 
@@ -212,6 +229,8 @@ class TestFunmAndIcgs:
             assert orth_one > 1e-8
             assert orth_two < 1e-15
             assert float(coeffs[2]) == 0.0 and float(coeffs[3]) == 0.0
+            # Inactive finite row q_mat[:, 2] must not have been projected out of resid.
+            assert abs(float(jnp.dot(q_mat[:, 2], resid)) - 1e-10) < 1e-15
 
     def test_dense_funm_sym_eigh_exact_degenerate_jvp_and_second_order_distinct(self) -> None:
         """Daleckii-Krein JVP is exact on ``2 * I`` (1st order) and matches 2nd-order on distinct spectra."""
@@ -251,6 +270,13 @@ class TestFunmAndIcgs:
                     order=2,
                     modes=["fwd", "rev"],
                 )
+
+            # 2nd-order HVP at degenerate 2I must fail loudly (NaN), never finite-and-wrong.
+            def _exp_obj(t: jax.Array) -> jax.Array:
+                return jnp.sum(dense_funm_sym_eigh(matrix=base + t * tangent, matfun=jnp.exp) ** 2)
+
+            d2_deg_funm = jax.grad(jax.grad(_exp_obj))(jnp.float64(0.0))
+            assert bool(jnp.isnan(d2_deg_funm))
 
     def test_dense_output_sample_singular_covariance_has_finite_gradient(self) -> None:
         """Singular covariance with zero eigenvalues has finite gradient through ``dense_output_sample``."""

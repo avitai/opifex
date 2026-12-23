@@ -27,7 +27,9 @@ from opifex.core.spectral.spectral_utils import (
     energy_spectrum,
     power_spectral_density,
     spectral_energy,
+    wavenumber_axes,
     wavenumber_grid,
+    wavenumber_squared,
 )
 from opifex.core.spectral.validation import (
     validate_fft_shape,
@@ -52,5 +54,7 @@ __all__ = [
     "validate_fft_shape",
     "validate_spatial_dims",
     "validate_spectral_input",
+    "wavenumber_axes",
     "wavenumber_grid",
+    "wavenumber_squared",
 ]

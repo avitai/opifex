@@ -59,9 +59,13 @@ def orthogonalize_icgs2(
 
     Computes two passes of iterated classical Gram-Schmidt using the Hermitian inner
     product at ``Precision.HIGHEST`` so GPU TF32 never degrades Krylov orthogonality.
+    Masks projection coefficients rather than copying ``basis`` (matching JAX's
+    internal ICGS), so callers must keep inactive rows of ``basis`` finite (e.g.,
+    zero-initialized).
 
     Args:
-        basis: Basis matrix with orthonormal vectors stored along rows, shape ``(m, n)``.
+        basis: Basis matrix with orthonormal vectors stored along rows, shape ``(m, n)``;
+            inactive rows (where ``active_mask`` is ``False``) must be finite.
         vec: Vector to orthogonalize, shape ``(n,)``.
         active_mask: Boolean mask of active basis rows, shape ``(m,)``.
 
@@ -70,20 +74,19 @@ def orthogonalize_icgs2(
         ``active_mask``) and ``residual`` has shape ``(n,)``.
     """
     zero_c = jnp.zeros(basis.shape[:1], dtype=vec.dtype)
-    safe_basis = jnp.where(active_mask[:, None], basis, jnp.zeros_like(basis))
-    basis_conj = jnp.conj(safe_basis)
+    basis_conj = jnp.conj(basis)
     proj1 = jnp.where(
         active_mask,
         jnp.einsum("jc,c->j", basis_conj, vec, precision=_HIGHEST),
         zero_c,
     )
-    mid = vec - jnp.einsum("j,jc->c", proj1, safe_basis, precision=_HIGHEST)
+    mid = vec - jnp.einsum("j,jc->c", proj1, basis, precision=_HIGHEST)
     proj2 = jnp.where(
         active_mask,
         jnp.einsum("jc,c->j", basis_conj, mid, precision=_HIGHEST),
         zero_c,
     )
-    residual = mid - jnp.einsum("j,jc->c", proj2, safe_basis, precision=_HIGHEST)
+    residual = mid - jnp.einsum("j,jc->c", proj2, basis, precision=_HIGHEST)
     return proj1 + proj2, residual
 
 
@@ -145,6 +148,12 @@ def safe_svd(
     full_matrices: bool = True,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Singular value decomposition with degeneracy- and rank-deficiency-safe autodiff.
+
+    First-order derivatives stay finite at repeated and zero singular values. Second-order
+    differentiation delegates to :func:`jax.numpy.linalg.svd`'s JVP, which fails loudly at
+    degenerate singular values and raises :class:`NotImplementedError` on rectangular inputs
+    when ``full_matrices=True`` (pass ``full_matrices=False`` for higher-order AD on
+    distinct-spectrum rectangular matrices).
 
     Args:
         matrix: Real array of shape ``(..., m, n)``.

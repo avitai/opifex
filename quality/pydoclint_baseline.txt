@@ -112,7 +112,6 @@ src/opifex/core/spectral/spectral_utils.py
     DOC103: Function `spectral_energy`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the function signature but not in the docstring: [axis: Axis | None].
     DOC101: Function `wavenumber_grid`: Docstring contains fewer arguments than in function signature.
     DOC103: Function `wavenumber_grid`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the function signature but not in the docstring: [axis: Axis | None].
-    DOC503: Function `wavenumber_grid` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: ['ValueError']. Raised exceptions in the body: ['AssertionError', 'ValueError'].
 --------------------
 src/opifex/core/spectral/validation.py
     DOC503: Function `validate_grid_spacing` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: ['TypeError', 'ValueError']. Raised exceptions in the body: ['TypeError'].

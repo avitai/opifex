@@ -73,6 +73,7 @@ import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
 import numpy as np
+from calibrax.core import eager_scalar_float
 from jax.flatten_util import ravel_pytree
 from substrax.jacobians import materialize_linear_map
 from substrax.math import pow2_divisor, promote_dtypes
@@ -902,11 +903,8 @@ def _validate_gmres_config(
     if atol is not None and atol < 0.0:
         raise ValueError("atol must be non-negative.")
     if operator_norm_floor is not None:
-        try:
-            neg_floor = bool(jnp.asarray(operator_norm_floor) < 0.0)
-        except jax.errors.TracerBoolConversionError:
-            neg_floor = False
-        if neg_floor:
+        floor_val = eager_scalar_float(operator_norm_floor)
+        if floor_val is not None and floor_val < 0.0:
             raise ValueError("operator_norm_floor must be non-negative.")
     return _GmresConfig(
         restart=restart,
@@ -973,8 +971,10 @@ def gmres_tangent_solve(  # noqa: PLR0913
             :math:`r_k = b - A x_k`; reverse-mode transposition solves :math:`A^\top M^\top`
             using unconjugated :func:`jax.linear_transpose` (matching
             :func:`jax.lax.custom_linear_solve` on both real and complex operators).
-        operator_norm_floor: Optional lower bound on :math:`\|A\|_2` for S1/S3 when a
-            smoothing right preconditioner damps high-frequency modes of :math:`A`.
+        operator_norm_floor: Optional non-negative initial scale floor for the operator norm
+            estimate ``a_norm = max(operator_norm_floor, observed_norm)`` used in S1/S3 (for
+            example, a spectral norm bound such as ``max(|p|^2) + max(|k^2|)`` when a
+            smoothing right preconditioner damps high-frequency modes of :math:`A`).
 
     Returns:
         Solution pytree ``v`` matching ``rhs`` (``NaN`` if refused). Validation errors

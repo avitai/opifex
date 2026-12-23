@@ -180,11 +180,13 @@ class TestHelmholtzSolvers:
 
             target_rtol = 1e-10 if dtype == jnp.complex128 else 2e-5
             psi_cbs = jax.jit(
-                lambda s, k2: helmholtz_cbs_solve(s, k2, (dx, dy), max_iters=400, rtol=target_rtol)
+                lambda s, k2: helmholtz_cbs_solve(
+                    s, k2, (dx, dy), max_iters=400, rtol=target_rtol, atol=0.0
+                )
             )(source, k_sq)
             psi_cslp = jax.jit(
                 lambda s, k2: helmholtz_cslp_solve(
-                    s, k2, (dx, dy), shift_beta=0.5, restart=16, rtol=target_rtol
+                    s, k2, (dx, dy), shift_beta=0.5, restart=16, rtol=target_rtol, atol=0.0
                 )
             )(source, k_sq)
 
@@ -297,14 +299,30 @@ class TestHelmholtzSolvers:
 
             res_cbs = float(jnp.linalg.norm(helmholtz_apply(psi_cbs, k_sq, (dx,)) - source))
             res_cslp = float(jnp.linalg.norm(helmholtz_apply(psi_cslp, k_sq, (dx,)) - source))
-            s1_cbs = max(16.0 * u_round, 1e-6) * s_norm + 4.0 * u_round * h_norm * float(
-                jnp.linalg.norm(psi_cbs)
-            )
-            s1_cslp = max(16.0 * u_round, 1e-12) * s_norm + 4.0 * u_round * h_norm * float(
-                jnp.linalg.norm(psi_cslp)
-            )
-            assert res_cbs <= 1.05 * s1_cbs
-            assert res_cslp <= 1.05 * s1_cslp
+            # Check relative backward error ||H psi - s|| / (||s|| + ||H|| ||psi||) against
+            # independent dtype-derived floor rather than reconstructing internal solver constants.
+            be_cbs = res_cbs / (s_norm + h_norm * float(jnp.linalg.norm(psi_cbs)))
+            be_cslp = res_cslp / (s_norm + h_norm * float(jnp.linalg.norm(psi_cslp)))
+            assert be_cbs <= max(16.0 * u_round, 1e-6)
+            assert be_cslp <= 16.0 * u_round
+
+            # Explicit looser rtol must keep atol independent (never collapse atol to 0 -> NaN).
+            if dtype == jnp.complex64:
+                for req_rtol in (1e-5, 1e-4):
+                    psi_cbs_r = helmholtz_cbs_solve(source, k_sq, (dx,), rtol=req_rtol)
+                    psi_cslp_r = helmholtz_cslp_solve(source, k_sq, (dx,), rtol=req_rtol)
+                    assert bool(jnp.all(jnp.isfinite(psi_cbs_r)))
+                    assert bool(jnp.all(jnp.isfinite(psi_cslp_r)))
+                    r_cbs = float(jnp.linalg.norm(helmholtz_apply(psi_cbs_r, k_sq, (dx,)) - source))
+                    r_cslp = float(
+                        jnp.linalg.norm(helmholtz_apply(psi_cslp_r, k_sq, (dx,)) - source)
+                    )
+                    assert r_cbs <= req_rtol * s_norm + 8.0 * u_round * h_norm * float(
+                        jnp.linalg.norm(psi_cbs_r)
+                    )
+                    assert r_cslp <= req_rtol * s_norm + 8.0 * u_round * h_norm * float(
+                        jnp.linalg.norm(psi_cslp_r)
+                    )
 
     def test_wave_rejects_concrete_nonpositive_jnp_dt_and_negative_alpha(self) -> None:
         """Concrete JAX scalar ``dt <= 0`` or ``alpha_0 < 0`` raises ValueError."""

@@ -32,7 +32,6 @@ References:
       1471-1492.
 """
 
-import math
 from collections.abc import Sequence
 
 import jax
@@ -41,6 +40,7 @@ from substrax.math import pow2_divisor, promote_dtypes
 from substrax.solver import nan_when_false
 
 from opifex.core.solver.implicit import gmres_tangent_solve
+from opifex.core.spectral.spectral_utils import wavenumber_squared
 
 
 def _fft_wavenumber_sq(
@@ -48,21 +48,8 @@ def _fft_wavenumber_sq(
     spacing: Sequence[float],
     real_dtype: jnp.dtype,
 ) -> jax.Array:
-    """Build full-FFT squared angular wavenumber ``|p|^2`` for an N-D grid."""
-    if len(shape) != len(spacing):
-        raise ValueError(
-            f"Grid shape rank {len(shape)} does not match spacing length {len(spacing)}."
-        )
-    if any(dx <= 0.0 for dx in spacing):
-        raise ValueError(f"All grid spacings must be strictly positive; got {tuple(spacing)}.")
-
-    two_pi = jnp.asarray(2.0 * math.pi, dtype=real_dtype)
-    axes_p = [
-        two_pi * jnp.fft.fftfreq(n_pts, d=jnp.asarray(dx, dtype=real_dtype)).astype(real_dtype)
-        for n_pts, dx in zip(shape, spacing, strict=True)
-    ]
-    grids = jnp.meshgrid(*axes_p, indexing="ij")
-    return sum((g * g for g in grids), jnp.zeros_like(grids[0]))
+    """Build full-FFT squared angular wavenumber ``|p|^2`` via :func:`wavenumber_squared`."""
+    return wavenumber_squared(shape, spacing, real_fft=False, dtype=real_dtype)
 
 
 def _complex_dtype_for(dtype: jnp.dtype) -> jnp.dtype:
@@ -147,7 +134,7 @@ def _cbs_primal_solve(
     r_dtype = jnp.finfo(c_dtype).dtype
     u_round = float(jnp.finfo(r_dtype).eps)
     eff_rtol = max(16.0 * u_round, 1e-6) if rtol is None else rtol
-    eff_atol = (4.0 * u_round if rtol is None else 0.0) if atol is None else atol
+    eff_atol = 4.0 * u_round if atol is None else atol
     one_r = jnp.ones((), dtype=r_dtype)
     zero_r = jnp.zeros((), dtype=r_dtype)
 
@@ -240,8 +227,8 @@ def helmholtz_cbs_solve(
         max_iters: Maximum CBS iterations (default ``500``).
         rtol: Optional relative residual tolerance (defaults to ``max(16 * u, 1e-6)``
             from the working real precision ``u``).
-        atol: Optional operator-norm backward-error tolerance (defaults to ``8 * u``;
-            pass ``0.0`` for pure relative residual).
+        atol: Optional operator-norm backward-error tolerance (defaults to ``4 * u``,
+            independent of ``rtol``; pass ``0.0`` for pure relative residual).
         epsilon_scale: Safety multiplier ``> 1.0`` on :math:`\max |k^2 - k_0^2|` (default ``1.05``).
 
     Returns:
@@ -316,8 +303,8 @@ def helmholtz_cslp_solve(
         max_cycles: Optional maximum GMRES restart cycles.
         rtol: Optional relative residual tolerance forwarded to :func:`gmres_tangent_solve`.
         atol: Optional operator-norm backward-error tolerance forwarded to
-            :func:`gmres_tangent_solve` (defaults to ``8 * u`` so FFT rounding floor is
-            respected in ``complex64``).
+            :func:`gmres_tangent_solve` (defaults to ``4 * u``, independent of ``rtol``, so
+            the FFT rounding floor is respected in ``complex64``).
 
     Returns:
         Complex wavefield :math:`\psi` solving :math:`(-\nabla^2 - k^2)\psi = S`.
@@ -351,7 +338,7 @@ def helmholtz_cslp_solve(
         """Apply homogeneous CSLP spectral inverse."""
         return jnp.fft.ifftn(jnp.fft.fftn(v) * m_hat)
 
-    eff_atol = (4.0 * u_round if rtol is None else 0.0) if atol is None else atol
+    eff_atol = 4.0 * u_round if atol is None else atol
     return gmres_tangent_solve(
         _helmholtz_mv,
         src_c,
@@ -362,13 +349,6 @@ def helmholtz_cslp_solve(
         right_preconditioner=_cslp_precond,
         operator_norm_floor=h_norm,
     )
-
-
-__all__ = [
-    "helmholtz_apply",
-    "helmholtz_cbs_solve",
-    "helmholtz_cslp_solve",
-]
 
 
 __all__ = [
