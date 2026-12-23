@@ -67,8 +67,8 @@ dependencies = [
   # substrax.solver (Status, is_successful, combine_statuses, message, guard_unconverged_tangents)
   # and substrax.testing.accuracy.mixed_condition_number; 0.1.46 lifts the jax cap and adds
   # substrax.solver.guard_nonfinite_tangents for JAX 0.12+ custom_root transposition; 0.1.53
-  # adds substrax.math.{as_bool_mask,working_float_dtype,promote_dtype,scaled_norm} and
-  # substrax.solver.nan_when_false.
+  # adds substrax.math.{as_bool_mask,working_float_dtype,promote_dtype,promote_dtypes,scaled_norm}
+  # and substrax.solver.nan_when_false.
   "substrax>=0.1.53,<0.1.54",
   # opifex.neural.bayesian scores variational posteriors with distrax. Up to 0.1.8 distrax calls
   # jax.core.valid_jaxtype, which jax 0.11 removed, so a distribution returned from jax.jit or

@@ -179,8 +179,7 @@ def effective_sample_size(weights: jax.Array) -> jax.Array:
         Scalar ``jax.Array`` in ``[0, n]`` (``0.0`` when all weights are zero).
     """
     w = weights if isinstance(weights, jax.Array) else jnp.asarray(weights)
-    with jax.numpy_dtype_promotion("standard"):
-        dtype = working_float_dtype(w.dtype)
+    dtype = working_float_dtype(w.dtype)
     w_f = w if w.dtype == dtype else w.astype(dtype)
     zero = jnp.zeros((), dtype=dtype)
     sum_w = jnp.sum(w_f)
