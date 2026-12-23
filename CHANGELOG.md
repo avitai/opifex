@@ -89,7 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pseudospectral acoustic wave solvers with exact homogeneous initialization, traceable `dt`
   and `alpha_0`, and Treeby & Cox (2010) fractional-Laplacian power-law absorption
   (`kspace_correction_factor`, `kspace_laplacian`, `kspace_wave_solve`); spectral Helmholtz
-  operator (`helmholtz_apply`); Convergent Born Series (`helmholtz_cbs_solve`, using Higham
+  operator (`helmholtz_apply`, promoting both `field` and `k_sq` dtypes consistently with
+  the solvers); Convergent Born Series (`helmholtz_cbs_solve`, using Higham
   S1 backward-error stopping, signaling `NaN` on non-convergence, and using
   `jax.lax.custom_linear_solve(symmetric=True)`); and CSLP right-preconditioned GMRES
   (`helmholtz_cslp_solve`).
