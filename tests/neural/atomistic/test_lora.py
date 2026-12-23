@@ -20,14 +20,20 @@ class TestApplyLoRA:
     def test_rejects_nonpositive_rank_or_alpha(self) -> None:
         """Non-positive rank or alpha fails fast."""
         with pytest.raises(ValueError, match="LoRA rank must be a positive integer"):
-            apply_lora(_base_linear(), rank=0, rngs=nnx.Rngs(1))
+            apply_lora(_base_linear(), config=FineTuneConfig(lora_rank=0), rngs=nnx.Rngs(1))
         with pytest.raises(ValueError, match="LoRA alpha must be positive"):
-            apply_lora(_base_linear(), rank=2, alpha=0.0, rngs=nnx.Rngs(1))
+            apply_lora(
+                _base_linear(), config=FineTuneConfig(lora_rank=2, lora_alpha=0.0), rngs=nnx.Rngs(1)
+            )
+        with pytest.raises(ValueError, match="LoRA rank must be a positive integer"):
+            ScaledLoRA(_base_linear(), rank=0, rngs=nnx.Rngs(1))
 
     def test_output_equals_base_at_init_and_shares_base_module(self) -> None:
         """With zero ``lora_b`` the adapter reproduces ``base`` and shares it without copying."""
         base = _base_linear()
-        adapter = apply_lora(base, rank=2, alpha=4.0, rngs=nnx.Rngs(1))
+        adapter = apply_lora(
+            base, config=FineTuneConfig(lora_rank=2, lora_alpha=4.0), rngs=nnx.Rngs(1)
+        )
         assert isinstance(adapter, ScaledLoRA)
         assert adapter.base_module is base
         x = jax.random.normal(jax.random.PRNGKey(1), (5, base.in_features))
@@ -53,7 +59,9 @@ class TestApplyLoRA:
         base = _base_linear(in_features=4, out_features=3)
         rank = 2
         alpha = 4.0
-        adapter = apply_lora(base, rank=rank, alpha=alpha, rngs=nnx.Rngs(1))
+        adapter = apply_lora(
+            base, config=FineTuneConfig(lora_rank=rank, lora_alpha=alpha), rngs=nnx.Rngs(1)
+        )
         new_b = jnp.arange(rank * base.out_features, dtype=jnp.float32).reshape(
             rank, base.out_features
         )
@@ -66,7 +74,9 @@ class TestApplyLoRA:
     def test_per_output_channel_independence(self) -> None:
         """A correction on output channel ``j`` only affects channel ``j``."""
         base = _base_linear(in_features=4, out_features=3)
-        adapter = apply_lora(base, rank=2, alpha=2.0, rngs=nnx.Rngs(1))
+        adapter = apply_lora(
+            base, config=FineTuneConfig(lora_rank=2, lora_alpha=2.0), rngs=nnx.Rngs(1)
+        )
         b = jnp.zeros_like(adapter.lora.lora_b[...]).at[:, 0].set(1.0)
         adapter.lora.lora_b.set_value(b)
         x = jax.random.normal(jax.random.PRNGKey(3), (5, base.in_features))
@@ -77,7 +87,9 @@ class TestApplyLoRA:
     def test_jit_grad_vmap_smoke(self) -> None:
         """The adapted layer is ``jit`` / ``grad`` / ``vmap`` clean."""
         base = _base_linear(in_features=4, out_features=3)
-        adapter = apply_lora(base, rank=2, alpha=4.0, rngs=nnx.Rngs(1))
+        adapter = apply_lora(
+            base, config=FineTuneConfig(lora_rank=2, lora_alpha=4.0), rngs=nnx.Rngs(1)
+        )
         adapter.lora.lora_b.set_value(0.1 * jnp.ones_like(adapter.lora.lora_b[...]))
         graphdef, state = nnx.split(adapter)
 

@@ -80,26 +80,21 @@ class ScaledLoRA(nnx.Module):
 def apply_lora(
     base: nnx.Linear,
     *,
-    rank: int | None = None,
-    alpha: float | None = None,
     config: FineTuneConfig | None = None,
     rngs: nnx.Rngs,
 ) -> ScaledLoRA:
     r"""Wrap an existing ``nnx.Linear`` in a scaled :class:`ScaledLoRA` adapter.
 
-    Shares ``base`` directly (no kernel copy) and applies the canonical
-    :math:`\alpha / r` scaling of Hu et al. (2021, §4.1). When ``config`` is
-    provided, ``config.lora_rank`` and ``config.lora_alpha`` supply defaults for
-    ``rank`` and ``alpha`` unless explicitly overridden.
+    Shares ``base`` directly (no kernel copy, preserving any ``base.bias``) and
+    applies the canonical :math:`\alpha / r` scaling of Hu et al. (2021, §4.1)
+    configured through :class:`~opifex.neural.atomistic.foundation.FineTuneConfig`.
+    Callers needing direct ``rank`` / ``alpha`` keyword arguments without a config
+    container can construct :class:`ScaledLoRA` directly.
 
     Args:
         base: Pre-trained ``nnx.Linear`` layer wrapped by reference.
-        rank: Optional override for the low-rank bottleneck width (defaults to
-            ``config.lora_rank`` or :class:`FineTuneConfig` default).
-        alpha: Optional override for the LoRA scaling numerator (defaults to
-            ``config.lora_alpha`` or :class:`FineTuneConfig` default).
         config: Optional :class:`~opifex.neural.atomistic.foundation.FineTuneConfig`
-            supplying ``lora_rank`` and ``lora_alpha``.
+            supplying ``lora_rank`` and ``lora_alpha`` (defaults to ``FineTuneConfig()``).
         rngs: Random number generators for initializing ``lora_a``.
 
     Returns:
@@ -107,9 +102,7 @@ def apply_lora(
         adapter factors.
     """
     resolved = _DEFAULT_CONFIG if config is None else config
-    eff_rank = resolved.lora_rank if rank is None else rank
-    eff_alpha = resolved.lora_alpha if alpha is None else alpha
-    return ScaledLoRA(base, rank=eff_rank, alpha=eff_alpha, rngs=rngs)
+    return ScaledLoRA(base, rank=resolved.lora_rank, alpha=resolved.lora_alpha, rngs=rngs)
 
 
 __all__ = ["ScaledLoRA", "apply_lora"]

@@ -59,9 +59,9 @@ def orthogonalize_icgs2(
 
     Computes two passes of iterated classical Gram-Schmidt using the Hermitian inner
     product at ``Precision.HIGHEST`` so GPU TF32 never degrades Krylov orthogonality.
-    Masks projection coefficients rather than copying ``basis`` (matching JAX's
-    internal ICGS), so callers must keep inactive rows of ``basis`` finite (e.g.,
-    zero-initialized).
+    Masks projection coefficients rather than copying ``basis`` (avoiding an extra
+    basis-sized temporary buffer), so callers must keep inactive rows of ``basis``
+    finite (e.g., zero-initialized).
 
     Args:
         basis: Basis matrix with orthonormal vectors stored along rows, shape ``(m, n)``;

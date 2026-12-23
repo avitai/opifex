@@ -26,22 +26,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schedules).
 - `opifex.optimization.meta_optimization.meta_optimizer`: renamed
   `MetaOptimizer.learning_rate_scheduler` to `learning_rate_schedule` (backed by
-  `optax.cosine_decay_schedule` with `alpha = min(1e-6 / lr, 1.0)`, removing the obsolete
-  `min_lr=1e-8` floor so sub-`1e-6` learning rates never ramp upward).
+  `optax.cosine_decay_schedule` with `alpha = min(1e-6 / lr, 1.0)`, so schedules with
+  initial `lr < 1e-6` remain flat rather than rising toward `1e-6`).
 - `opifex.core.spectral`: relocated `RealSphericalHarmonicTransform`,
   `SHTCollectiveStrategy`, and `quadrature_nodes_and_weights` into `opifex.core.spectral`
   (removing the legacy exports from `opifex.neural.operators`, `opifex.neural.operators.fno`,
   and `opifex.neural.operators.fno.spherical`), exported `wavenumber_axes` and
-  `wavenumber_squared` alongside `wavenumber_grid` (plus module-level
-  `opifex.core.spectral.sht.validate_mesh_axes`), and unified FFT and Tucker decomposition
-  helpers across neural operators.
+  `wavenumber_squared` alongside `wavenumber_grid` (lifting `wavenumber_grid`'s 3D cap to
+  any `spatial_dims >= 1`, plus module-level `opifex.core.spectral.sht.validate_mesh_axes`),
+  and unified FFT and Tucker decomposition helpers across neural operators.
 - `opifex.neural.atomistic`: replaced `LoRALinear` (and `effective_kernel`) with `ScaledLoRA`
-  wrapping `flax.nnx.LoRA` over a shared base `nnx.Linear` with `alpha / rank` scaling and
-  `FineTuneConfig` defaults. This changes the adapter parameter tree (`base_module/kernel`
-  instead of `base/kernel`, `lora.lora_a` / `lora.lora_b` instead of `lora_a` / `lora_b`,
-  and `nnx.LoRAParam` instead of `nnx.Param`, invalidating saved LoRA checkpoints) and
-  switches `lora_a` initialization from `1e-3 * N(0, 1)` to Flax's `he_uniform`; removed
-  `ParamEMA` in favor of `optax.incremental_update` in `opifex.neural.atomistic.training`.
+  wrapping `flax.nnx.LoRA` over a shared base `nnx.Linear` with `alpha / rank` scaling,
+  preserving `base_module.bias` via `base_module(x)`, and narrowing `apply_lora` to a single
+  `config: FineTuneConfig | None` configuration surface. This changes the adapter parameter
+  tree (`base_module/kernel` instead of `base/kernel`, `lora.lora_a` / `lora.lora_b` instead
+  of `lora_a` / `lora_b`, and `nnx.LoRAParam` instead of `nnx.Param`, invalidating saved LoRA
+  checkpoints) and switches `lora_a` initialization from `1e-3 * N(0, 1)` to Flax's
+  `he_uniform`; removed `ParamEMA` in favor of `optax.incremental_update` in
+  `opifex.neural.atomistic.training`.
 - `opifex.neural.quantum.neural_xc`: removed custom `MultiHeadAttention` in favor of
   `flax.nnx.MultiHeadAttention` with `precision_preserving_dot_product_attention`.
 - `opifex.neural.operators.fno.tensorly_integration`: removed `benchmark_tensorly_integration`
@@ -146,9 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`1e-35` to `3e38` in `float32`) do not underflow or overflow while staying exact on
   uniform weights, returning `0.0` on empty/all-zero weights, and returning `NaN` on
   `±inf` or `NaN` weights.
-- `opifex.core.quantum.dft`: switched Löwdin orthogonalization and Fock diagonalization to
-  `opifex.linalg.safe_eigh` so first-order gradients stay finite across degenerate molecular
-  orbitals.
+- `opifex.neural.quantum.dft._energy` and `opifex.neural.quantum.hamiltonian.qh9_eval`:
+  switched Löwdin orthogonalization and Fock diagonalization to `opifex.linalg.safe_eigh` so
+  first-order gradients stay finite across degenerate molecular orbitals.
 - `opifex.uncertainty`, `opifex.neural.operators`, and `opifex.core`: disabled fast-variance
   norms across operators (`amortized`, `gino`, `latent`, `mgno`, `transolver`, `psiformer`),
   removed unscoped `float64` casts (`qh9_padded_source`, `lno`, `neural_xc`, `psiformer`),

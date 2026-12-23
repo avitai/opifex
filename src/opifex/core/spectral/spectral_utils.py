@@ -239,7 +239,7 @@ def wavenumber_grid(
     """
     spatial_dims = len(shape)
 
-    if spatial_dims < 1 or spatial_dims > 3:
+    if spatial_dims < 1:
         raise ValueError(f"Unsupported spatial dimensions: {spatial_dims}")
 
     # Ensure dx is properly validated and normalized for the given shape
