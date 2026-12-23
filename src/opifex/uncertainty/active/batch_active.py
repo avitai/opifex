@@ -25,9 +25,9 @@ Implements:
 
 import jax
 import jax.numpy as jnp
-import optax
 from jax.scipy.special import erfc
 from jax.typing import DTypeLike
+from substrax.math import safe_norm
 from substrax.rng import require_key
 
 from opifex.uncertainty.active.acquisition import (
@@ -690,7 +690,7 @@ def local_penalization(
         ``(N,)`` penalised scores.
     """
     diff = candidates[:, None, :] - pending_points[None, :, :]
-    distances = optax.safe_norm(diff, min_norm=jnp.finfo(diff.dtype).tiny, axis=-1)
+    distances = safe_norm(diff, axis=-1)
     arg = -(lipschitz_constant * distances - max_value) / jnp.sqrt(2.0)
     factors = 0.5 * erfc(arg)
     penalty = jnp.prod(factors, axis=1)

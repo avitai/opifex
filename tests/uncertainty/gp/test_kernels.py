@@ -737,3 +737,18 @@ def test_matern52_fourth_order_zero_lag_derivative_is_exact() -> None:
         assert abs(val_d2 - exact_d2) / (4.0 * abs(exact_d2) * u_64) < _LAPACK_C
         assert abs(val_d4 - exact_d4) / (6.0 * abs(exact_d4) * u_64) < _LAPACK_C
         assert abs(val_d4_mixed - exact_d4) / (6.0 * abs(exact_d4) * u_64) < _LAPACK_C
+
+
+def test_matern12_coinciding_pair_grad_nan_free_under_debug_nans() -> None:
+    """Coinciding inputs in matern12_kernel stay NaN-free under jax.debug_nans(True) during AD."""
+    with jax.debug_nans(True):
+        x = jnp.array([[0.25, -0.5]], dtype=jnp.float32)
+
+        def obj(inp: jax.Array) -> jax.Array:
+            return jnp.sum(matern12_kernel(inp, inp, lengthscale=1.0, output_scale=1.0))
+
+        g = jax.jit(jax.grad(obj))(x)
+        assert bool(jnp.all(jnp.isfinite(g)))
+        np.testing.assert_array_equal(np.asarray(g), np.zeros((1, 2), dtype=np.float32))
+        _, t = jax.jvp(obj, (x,), (jnp.ones_like(x),))
+        assert bool(jnp.isfinite(t))

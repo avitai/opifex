@@ -88,10 +88,10 @@ from typing import Any, cast, Literal, NamedTuple
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
-import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
 from substrax.jacobians import block_jacobian, JacobianMode, materialize_linear_map
+from substrax.math import safe_norm
 from substrax.solver import Status
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
@@ -760,8 +760,8 @@ def _lm_active_step(
     pre_grad_ok = grad_inf <= method.gtol
 
     delta, j_delta = _compute_trial_step(carry, residual, method, bounds)
-    step_norm = optax.safe_norm(delta, 0.0)
-    step_tol = method.xtol * (method.xtol + optax.safe_norm(carry.theta, 0.0))
+    step_norm = safe_norm(delta)
+    step_tol = method.xtol * (method.xtol + safe_norm(carry.theta))
     # Madsen & Nielsen (2010, Algorithm 6.18): parameter-step convergence check.
     xtol_converged = step_norm <= step_tol
 
@@ -820,10 +820,8 @@ def _lm_active_step(
     nu_upd = jnp.where(accept, jnp.asarray(method.damping_up, dtype=dtype), 2.0 * carry.nu)
 
     # Residual-space Cauchy check gated by trust-ratio quality rho > 0.25 (Moré 1978).
-    res_tol = method.ftol * (method.ftol + optax.safe_norm(res_cand, 0.0))
-    ftol_converged = (
-        accept & (rho > 0.25) & (optax.safe_norm(res_cand - carry.res_w, 0.0) <= res_tol)
-    )
+    res_tol = method.ftol * (method.ftol + safe_norm(res_cand))
+    ftol_converged = accept & (rho > 0.25) & (safe_norm(res_cand - carry.res_w) <= res_tol)
     damping_overflow = (
         (~accept) & (~xtol_converged) & (damping_rej >= jnp.asarray(1e15, dtype=dtype))
     )
