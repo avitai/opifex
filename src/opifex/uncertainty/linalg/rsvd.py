@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import safe_svd
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -86,7 +88,7 @@ def randomized_svd(
     range_basis, _ = jnp.linalg.qr(sketched_range)
     projected = jax.vmap(matvec_transpose, in_axes=1, out_axes=1)(range_basis)
     small_b = projected.T
-    small_u, singvals, small_vt = jnp.linalg.svd(small_b, full_matrices=False)
+    small_u, singvals, small_vt = safe_svd(small_b, full_matrices=False)
     left_full = range_basis @ small_u
     right_full = small_vt.T
     return left_full[:, :rank], singvals[:rank], right_full[:, :rank]

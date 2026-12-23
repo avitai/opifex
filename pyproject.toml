@@ -348,7 +348,8 @@ layers = [
   "fields",
   "uncertainty",
   "core",
-  "geometry | distributed | typing | diagnostics"
+  "geometry | distributed | typing | diagnostics",
+  "linalg"
 ]
 name = "opifex is layered from applications down to the core"
 type = "layers"

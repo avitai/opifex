@@ -71,6 +71,7 @@ import jax.numpy as jnp
 import jax.scipy.special as jsp_special
 from flax import struct
 
+from opifex.linalg import safe_eigh
 from opifex.uncertainty._gauss_hermite import gauss_hermite_rule
 from opifex.uncertainty.types import metadata_to_dict, MetadataItems
 
@@ -348,7 +349,7 @@ def _golub_welsch(a: jax.Array, b: jax.Array) -> tuple[jax.Array, jax.Array]:
     """
     off_diagonal = jnp.sqrt(b[1:])
     jacobi_matrix = jnp.diag(a) + jnp.diag(off_diagonal, 1) + jnp.diag(off_diagonal, -1)
-    eigenvalues, eigenvectors = jnp.linalg.eigh(jacobi_matrix)
+    eigenvalues, eigenvectors = safe_eigh(jacobi_matrix)
     weights = b[0] * eigenvectors[0, :] ** 2
     return eigenvalues, weights
 
@@ -771,7 +772,7 @@ class KarhunenLoeveExpansion:
         cov_matrix = rows(domain)
         # Symmetrise to guard against numerical asymmetry under jit.
         cov_matrix = 0.5 * (cov_matrix + cov_matrix.T)
-        full_eigs, full_vecs = jnp.linalg.eigh(cov_matrix)
+        full_eigs, full_vecs = safe_eigh(cov_matrix)
         # ``eigh`` returns ascending order — flip to descending.
         order = jnp.argsort(-full_eigs)
         full_eigs = full_eigs[order]

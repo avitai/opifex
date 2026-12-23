@@ -54,6 +54,8 @@ from typing import Literal
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import safe_eigh
+
 
 # Global convergence order ``p`` of the supported deterministic one-step
 # integrators, keyed by method name. Used to set the Conrad+ 2017
@@ -156,8 +158,12 @@ def dense_output_sample(
     Returns:
         A single sample, shape ``(state_dim,)``.
     """
-    eigenvalues, eigenvectors = jnp.linalg.eigh(cov)
-    square_root = eigenvectors * jnp.sqrt(jnp.clip(eigenvalues, min=0.0))
+    eigenvalues, eigenvectors = safe_eigh(cov)
+    zero = jnp.asarray(0.0, dtype=eigenvalues.dtype)
+    one = jnp.asarray(1.0, dtype=eigenvalues.dtype)
+    is_positive = eigenvalues > zero
+    roots = jnp.where(is_positive, jnp.sqrt(jnp.where(is_positive, eigenvalues, one)), zero)
+    square_root = eigenvectors * roots
     perturbation = jax.random.normal(key, mean.shape)
     return mean + square_root @ perturbation
 

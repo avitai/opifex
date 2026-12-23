@@ -32,6 +32,8 @@ from collections.abc import Callable  # noqa: TC003 — kept eager per opifex co
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import safe_svd
+
 
 def caratheodory_recombination(
     *,
@@ -73,7 +75,7 @@ def caratheodory_recombination(
         indices = jnp.arange(num_points)[nonzero_mask]
         return indices, weights[nonzero_mask]
 
-    _, _, right_vectors = jnp.linalg.svd(augmented.T, full_matrices=True)
+    _, _, right_vectors = safe_svd(augmented.T, full_matrices=True)
     null_space = right_vectors[augmented_dim:, :].T  # (N, N - augmented_dim)
 
     mutable_weights = weights
@@ -115,7 +117,7 @@ def _kernel_svd_sparsify(
     """
     gram_matrix = kernel_fn(nystrom_points, nystrom_points)
     symmetrised = 0.5 * (gram_matrix + gram_matrix.T)
-    left_vectors, _, _ = jnp.linalg.svd(symmetrised, full_matrices=False)
+    left_vectors, _, _ = safe_svd(symmetrised, full_matrices=False)
     return left_vectors[:, :num_features].T
 
 

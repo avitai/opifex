@@ -66,6 +66,7 @@ from __future__ import annotations
 import inspect
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import jax
@@ -337,6 +338,14 @@ def _wrap_iterative_tangent_solve(
         [Callable[[jax.Array], jax.Array], jax.Array],
         tuple[jax.Array, jax.Array],
     ],
+    *,
+    transpose_solve_unit_fn: (
+        Callable[
+            [Callable[[jax.Array], jax.Array], jax.Array],
+            tuple[jax.Array, jax.Array],
+        ]
+        | None
+    ) = None,
 ) -> Any:
     """Wrap a matrix-free iterative unit-RHS solver inside ``jax.lax.custom_linear_solve``."""
     rhs_flat, unravel = ravel_pytree(rhs)
@@ -349,27 +358,41 @@ def _wrap_iterative_tangent_solve(
         out_vec, _ = ravel_pytree(lin_op(unravel(v_vec)))
         return out_vec.astype(dtype)
 
-    def _solve_one(
-        mv: Callable[[jax.Array], jax.Array],
-        b_vec: jax.Array,
-    ) -> jax.Array:
-        """Normalize active RHS lanes, dispatch ``solve_unit_fn``, and poison failed lanes."""
-        unit_b, b_norm, safe_b_norm, active, has_nonfinite = _normalize_rhs_lane(b_vec, dtype)
+    def _make_lane_solver(
+        unit_solver: Callable[
+            [Callable[[jax.Array], jax.Array], jax.Array],
+            tuple[jax.Array, jax.Array],
+        ],
+    ) -> Callable[[Callable[[jax.Array], jax.Array], jax.Array], jax.Array]:
+        def _solve_one(
+            mv: Callable[[jax.Array], jax.Array],
+            b_vec: jax.Array,
+        ) -> jax.Array:
+            """Normalize active RHS lanes, dispatch ``unit_solver``, and poison failed lanes."""
+            unit_b, b_norm, safe_b_norm, active, has_nonfinite = _normalize_rhs_lane(b_vec, dtype)
 
-        def safe_mv(vec: jax.Array) -> jax.Array:
-            """Substitute the identity operator on inactive zero/non-finite RHS lanes."""
-            return jnp.where(active, mv(vec), vec)
+            def safe_mv(vec: jax.Array) -> jax.Array:
+                """Substitute the identity operator on inactive zero/non-finite RHS lanes."""
+                return jnp.where(active, mv(vec), vec)
 
-        unit_sol, is_valid = solve_unit_fn(safe_mv, unit_b)
-        return _finalize_rhs_lane(
-            b_vec, unit_sol, is_valid, b_norm, safe_b_norm, active, has_nonfinite
-        )
+            unit_sol, is_valid = unit_solver(safe_mv, unit_b)
+            return _finalize_rhs_lane(
+                b_vec, unit_sol, is_valid, b_norm, safe_b_norm, active, has_nonfinite
+            )
 
+        return _solve_one
+
+    fwd_solver = _make_lane_solver(solve_unit_fn)
+    rev_solver = (
+        fwd_solver
+        if transpose_solve_unit_fn is None
+        else _make_lane_solver(transpose_solve_unit_fn)
+    )
     sol_flat = jax.lax.custom_linear_solve(
         lin_op_flat,
         rhs_flat,
-        solve=_solve_one,
-        transpose_solve=_solve_one,
+        solve=fwd_solver,
+        transpose_solve=rev_solver,
     )
     # Poison tangents/cotangents at refused primal solves so jacfwd/jacrev/jvp/vjp cannot
     # return finite coordinate derivatives along directions orthogonal to ker(A) when the
@@ -643,26 +666,42 @@ def _gmres_two_pass_mgs(
     return h1 + h2, h_sub, v_next
 
 
+@dataclass(frozen=True, slots=True)
+class _GmresConfig:
+    """Validated GMRES hyperparameters passed into cycle and unit-solve helpers."""
+
+    restart: int
+    max_cycles: int | None
+    stagnation_iters: int
+    rtol: float | None
+    atol: float | None
+    conlim: float | None
+
+
 def _gmres_arnoldi_cycle(
     safe_mv: Callable[[jax.Array], jax.Array],
     unit_b: jax.Array,
     x_curr: jax.Array,
-    hf_sq_prev: jax.Array,
+    norms_prev: tuple[jax.Array, jax.Array],
     *,
-    eff_restart: int,
-    eff_rtol: float,
-    eff_conlim: float,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Run one two-pass MGS Arnoldi + Givens-QR cycle with Hessenberg breakdown detection."""
+    cycle_tol: tuple[int, float, float],
+    precond_mv: Callable[[jax.Array], jax.Array] | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Run one right-preconditioned two-pass MGS Arnoldi + Givens-QR defect-correction cycle."""
+    eff_restart, eff_rtol, eff_conlim = cycle_tol
+    hf_sq_prev, a_norm_prev = norms_prev
     size = unit_b.shape[0]
     dtype = unit_b.dtype
     real_dtype = jnp.finfo(dtype).dtype
     one_r = jnp.ones((), dtype=real_dtype)
+    zero_r = jnp.zeros((), dtype=real_dtype)
+    apply_precond = (lambda vec: vec) if precond_mv is None else precond_mv
 
     r_vec = unit_b - safe_mv(x_curr)
     beta = jnp.linalg.norm(r_vec).astype(real_dtype)
-    safe_beta = jnp.where(beta > 0.0, beta, one_r)
-    v0 = jnp.where(beta > 0.0, r_vec / safe_beta.astype(dtype), jnp.zeros_like(unit_b))
+    v0 = jnp.where(
+        beta > 0.0, r_vec / jnp.where(beta > 0.0, beta, one_r).astype(dtype), jnp.zeros_like(unit_b)
+    )
     init_state = (
         jnp.zeros((eff_restart + 1, size), dtype=dtype).at[0].set(v0),
         jnp.zeros((eff_restart, eff_restart), dtype=dtype),
@@ -672,16 +711,16 @@ def _gmres_arnoldi_cycle(
         beta <= eff_rtol,
         jnp.bool_(False),
         hf_sq_prev,
+        a_norm_prev,
     )
 
-    def arnoldi_step(
-        k: jax.Array,
-        state: tuple[jax.Array, ...],
-    ) -> tuple[jax.Array, ...]:
+    def arnoldi_step(k: jax.Array, state: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
         """Advance one two-pass MGS Arnoldi and Givens-QR step unless converged or broken down."""
-        v_mat, r_mat, cs_vec, sn_vec, g_vec, solved, breakdown, hfsq = state
+        v_mat, r_mat, cs_vec, sn_vec, g_vec, solved, breakdown, hfsq, a_norm = state
         active_k = (~solved) & (~breakdown)
-        w_in = jnp.where(active_k, safe_mv(v_mat[k]), jnp.zeros_like(unit_b))
+        z_k = apply_precond(v_mat[k])
+        w_raw = safe_mv(z_k)
+        w_in = jnp.where(active_k, w_raw, jnp.zeros_like(unit_b))
         h_col, h_sub, v_next = _gmres_two_pass_mgs(
             v_mat, w_in, k, eff_restart, one_r, dtype, real_dtype
         )
@@ -689,14 +728,22 @@ def _gmres_arnoldi_cycle(
         col_sq = jnp.sum(jnp.abs(h_col[:eff_restart]) ** 2).astype(real_dtype) + h_sub * h_sub
         hfsq_cand = jnp.where(active_k, hfsq + col_sq, hfsq)
         h_frob = jnp.sqrt(jnp.maximum(hfsq_cand, hf_sq_prev))
+        if precond_mv is None:
+            a_norm_cand = h_frob
+        else:
+            z_norm = jnp.linalg.norm(z_k).astype(real_dtype)
+            w_norm = jnp.linalg.norm(w_raw).astype(real_dtype)
+            pos_z = active_k & (z_norm > zero_r)
+            a_norm_cand = jnp.maximum(
+                a_norm, jnp.where(pos_z, w_norm / jnp.where(pos_z, z_norm, one_r), zero_r)
+            )
 
         def apply_prev_rot(j: jax.Array, h_vec: jax.Array) -> jax.Array:
             """Apply previous Givens rotations ``0..k-1`` to the active Hessenberg column."""
-            do_rot = (j < k) & active_k
             sn_j = sn_vec[j].astype(dtype)
             nhj = jnp.conj(cs_vec[j]) * h_vec[j] + sn_j * h_vec[j + 1]
             nhj1 = -sn_j * h_vec[j] + cs_vec[j] * h_vec[j + 1]
-            return jnp.where(do_rot, h_vec.at[j].set(nhj).at[j + 1].set(nhj1), h_vec)
+            return jnp.where((j < k) & active_k, h_vec.at[j].set(nhj).at[j + 1].set(nhj1), h_vec)
 
         h_rot = jax.lax.fori_loop(
             0, eff_restart, apply_prev_rot, h_col.at[k + 1].set(h_sub.astype(dtype))
@@ -706,14 +753,12 @@ def _gmres_arnoldi_cycle(
         commit = active_k & (~step_bd)
 
         gk1_new = -sk.astype(dtype) * g_vec[k]
-        res_after = jnp.abs(gk1_new).astype(real_dtype)
         r_col = jnp.where(
             jnp.arange(eff_restart) <= k,
             h_rot[:eff_restart].at[k].set(rad.astype(dtype)),
             jnp.zeros((eff_restart,), dtype=dtype),
         )
         idle_col = jnp.zeros((eff_restart,), dtype=dtype).at[k].set(one_r.astype(dtype))
-        r_next = r_mat.at[:, k].set(jnp.where(commit, r_col, idle_col))
         g_out = jnp.where(
             commit,
             g_vec.at[k].set(jnp.conj(ck) * g_vec[k]).at[k + 1].set(gk1_new),
@@ -721,26 +766,115 @@ def _gmres_arnoldi_cycle(
         )
         return (
             jnp.where(commit, v_mat.at[k + 1].set(v_next), v_mat),
-            r_next,
+            r_mat.at[:, k].set(jnp.where(commit, r_col, idle_col)),
             jnp.where(commit, cs_vec.at[k].set(ck), cs_vec),
             jnp.where(commit, sn_vec.at[k].set(sk), sn_vec),
             g_out,
-            solved | (commit & (res_after <= eff_rtol)),
+            solved | (commit & (jnp.abs(gk1_new).astype(real_dtype) <= eff_rtol)),
             breakdown | step_bd,
             jnp.where(commit, hfsq_cand, hfsq),
+            jnp.where(commit, a_norm_cand, a_norm),
         )
 
-    v_fin, r_fin, _, _, g_fin, _, bd_fin, hfsq_fin = jax.lax.fori_loop(
+    v_fin, r_fin, _, _, g_fin, _, bd_fin, hfsq_fin, a_norm_fin = jax.lax.fori_loop(
         0, eff_restart, arnoldi_step, init_state
     )
     y_coords = jsp_linalg.solve_triangular(r_fin, g_fin[:eff_restart], lower=False)
-    x_next = x_curr + jnp.einsum(
+    delta_z = jnp.einsum(
         "k,kc->c", y_coords, v_fin[:eff_restart], precision=jax.lax.Precision.HIGHEST
     )
-    return x_next, bd_fin, jnp.maximum(hfsq_fin, hf_sq_prev)
+    hfsq_out = jnp.maximum(hfsq_fin, hf_sq_prev)
+    a_norm_out = jnp.sqrt(hfsq_out) if precond_mv is None else jnp.maximum(a_norm_fin, a_norm_prev)
+    return x_curr + apply_precond(delta_z), bd_fin, hfsq_out, a_norm_out
 
 
-def gmres_tangent_solve(
+def _make_unit_gmres_solver(
+    cfg: _GmresConfig,
+    precond_flat: Callable[[jax.Array], jax.Array] | None,
+) -> Callable[[Callable[[jax.Array], jax.Array], jax.Array], tuple[jax.Array, jax.Array]]:
+    """Build a unit-norm restarted GMRES solver bound to ``cfg`` and ``precond_flat``."""
+
+    def _solve_unit_gmres(
+        safe_mv: Callable[[jax.Array], jax.Array],
+        unit_b: jax.Array,
+    ) -> tuple[jax.Array, jax.Array]:
+        """Solve a unit-norm RHS lane by restarted GMRES and verify criteria S1 and S3."""
+        size = unit_b.shape[0]
+        dtype = unit_b.dtype
+        real_dtype = jnp.finfo(dtype).dtype
+        u_round = _real_unit_roundoff(dtype)
+        eff_restart = min(cfg.restart, size)
+        eff_cycles = (
+            max(20, math.ceil(10 * size / eff_restart))
+            if cfg.max_cycles is None
+            else cfg.max_cycles
+        )
+        eff_rtol = _default_krylov_rtol(u_round) if cfg.rtol is None else cfg.rtol
+        eff_atol = u_round if cfg.atol is None else cfg.atol
+        eff_conlim = (1.0 / (math.sqrt(size) * u_round)) if cfg.conlim is None else cfg.conlim
+        zero_r = jnp.zeros((), dtype=real_dtype)
+        cycle_tol = (eff_restart, eff_rtol, eff_conlim)
+
+        def cond_fn(carry: tuple[jax.Array, ...]) -> jax.Array:
+            """Continue restart cycles while within budget, unstagnated, unbroken, above S1."""
+            _y, r_norm, x_norm, _hfsq, a_norm, _r_min, step, stag, bd = carry
+            s1_tol = eff_rtol + eff_atol * a_norm * x_norm
+            return (step < eff_cycles) & (stag < cfg.stagnation_iters) & (~bd) & (r_norm > s1_tol)
+
+        def body_fn(carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
+            """Run one GMRES Arnoldi cycle and update the residual and stagnation counters."""
+            y_curr, _r_curr, _x_curr, hfsq_prev, a_norm_prev, r_min, step, stag, _bd = carry
+            y_next, bd_cyc, hfsq_cyc, a_norm_cyc = _gmres_arnoldi_cycle(
+                safe_mv,
+                unit_b,
+                y_curr,
+                (zero_r, a_norm_prev),
+                cycle_tol=cycle_tol,
+                precond_mv=precond_flat,
+            )
+            r_next = jnp.linalg.norm(safe_mv(y_next) - unit_b).astype(real_dtype)
+            x_next = jnp.linalg.norm(y_next).astype(real_dtype)
+            improved = r_next < r_min * (1.0 - 10.0 * u_round)
+            return (
+                y_next,
+                r_next,
+                x_next,
+                jnp.maximum(hfsq_prev, hfsq_cyc),
+                jnp.maximum(a_norm_prev, a_norm_cyc),
+                jnp.minimum(r_next, r_min),
+                step + jnp.int32(1),
+                jnp.where(improved, jnp.int32(0), stag + jnp.int32(1)),
+                bd_cyc,
+            )
+
+        init_carry = (
+            jnp.zeros_like(unit_b),
+            jnp.ones((), dtype=real_dtype),
+            zero_r,
+            zero_r,
+            zero_r,
+            jnp.asarray(jnp.finfo(real_dtype).max, dtype=real_dtype),
+            jnp.int32(0),
+            jnp.int32(0),
+            jnp.bool_(False),
+        )
+        unit_sol, _, _, _hfsq_fin, a_norm_fin, _, _, _, bd_fin = jax.lax.while_loop(
+            cond_fn, body_fn, init_carry
+        )
+        finite_sol = jnp.where(jnp.isfinite(unit_sol), unit_sol, jnp.zeros_like(unit_sol))
+        final_res = jnp.linalg.norm(safe_mv(finite_sol) - unit_b).astype(real_dtype)
+        final_x_norm = jnp.linalg.norm(finite_sol).astype(real_dtype)
+        s1_ok = final_res <= (eff_rtol + eff_atol * a_norm_fin * final_x_norm)
+        s3_ok = (a_norm_fin * final_x_norm) <= eff_conlim
+        valid = (
+            (~bd_fin) & jnp.all(jnp.isfinite(unit_sol)) & jnp.isfinite(final_res) & s1_ok & s3_ok
+        )
+        return unit_sol, valid
+
+    return _solve_unit_gmres
+
+
+def gmres_tangent_solve(  # noqa: PLR0913
     lin_op: Callable[[Any], Any],
     rhs: Any,
     *,
@@ -750,6 +884,7 @@ def gmres_tangent_solve(
     rtol: float | None = None,
     atol: float | None = None,
     conlim: float | None = None,
+    right_preconditioner: Callable[[Any], Any] | None = None,
 ) -> Any:
     r"""Matrix-free restarted GMRES tangent solve with S1 + S3 and breakdown verification.
 
@@ -758,10 +893,10 @@ def gmres_tangent_solve(
     stagnation and Hessenberg rank-deficiency / breakdown detection
     (:math:`|R_{k,k}| \le \|H\|_F / \text{conlim}`). Accepts the iterate iff no unhappy
     breakdown occurred and both the compatible-system backward-error criterion S1
-    (:math:`\|A\hat{x} - b\|_2 \le \text{rtol}\,\|b\|_2 + \text{atol}\,\|H\|_F\,
+    (:math:`\|A\hat{x} - b\|_2 \le \text{rtol}\,\|b\|_2 + \text{atol}\,\|A\|\,
     \|\hat{x}\|_2`, Higham 2002, Ch. 17, §17.5) and the Paige & Saunders (1982, §6.3)
     solution-growth ceiling S3
-    (:math:`\|H\|_F\,\|\hat{x}\|_2 / \|b\|_2 \le \text{conlim}`) hold, returning ``NaN`` on
+    (:math:`\|A\|\,\|\hat{x}\|_2 / \|b\|_2 \le \text{conlim}`) hold, returning ``NaN`` on
     inconsistent systems exceeding :math:`(\text{rtol} + \text{atol}\cdot\text{conlim})\|b\|_2`
     (about :math:`\|b\|_2 / \sqrt{\text{dim}}` at ``conlim``; use :func:`lsmr_tangent_solve`
     when smaller inconsistent residuals on singular operators must also be refused via S2),
@@ -786,6 +921,12 @@ def gmres_tangent_solve(
             (default unit roundoff ``u``; pass ``0.0`` for pure relative residual).
         conlim: Optional Paige-Saunders S3 / Hessenberg condition ceiling
             (default ``1 / (sqrt(dim) * u)``).
+        right_preconditioner: Optional linear operator ``v -> M(v)`` approximating
+            :math:`A^{-1}` on pytrees matching ``rhs``. Forward solves run right-preconditioned
+            GMRES on :math:`A M` with defect-correction residual replacement
+            :math:`r_k = b - A x_k`; reverse-mode transposition solves :math:`A^\top M^\top`
+            using unconjugated :func:`jax.linear_transpose` (matching
+            :func:`jax.lax.custom_linear_solve` on both real and complex operators).
 
     Returns:
         Solution pytree ``v`` matching ``rhs`` (``NaN`` if refused).
@@ -798,120 +939,40 @@ def gmres_tangent_solve(
         raise ValueError("restart and stagnation_iters must be at least 1.")
     if max_cycles is not None and max_cycles < 1:
         raise ValueError("max_cycles must be at least 1.")
-    if rtol is not None and rtol <= 0.0:
-        raise ValueError("rtol must be positive.")
+    if (rtol is not None and rtol <= 0.0) or (conlim is not None and conlim <= 0.0):
+        raise ValueError("rtol and conlim must be positive.")
     if atol is not None and atol < 0.0:
         raise ValueError("atol must be non-negative.")
-    if conlim is not None and conlim <= 0.0:
-        raise ValueError("conlim must be positive.")
+    cfg = _GmresConfig(
+        restart=restart,
+        max_cycles=max_cycles,
+        stagnation_iters=stagnation_iters,
+        rtol=rtol,
+        atol=atol,
+        conlim=conlim,
+    )
 
-    def _solve_unit_gmres(
-        safe_mv: Callable[[jax.Array], jax.Array],
-        unit_b: jax.Array,
-    ) -> tuple[jax.Array, jax.Array]:
-        """Solve a unit-norm RHS lane by restarted GMRES and verify criteria S1 and S3."""
-        size = unit_b.shape[0]
-        dtype = unit_b.dtype
-        real_dtype = jnp.finfo(dtype).dtype
-        u_round = _real_unit_roundoff(dtype)
-        eff_restart = min(restart, size)
-        eff_cycles = (
-            max(20, math.ceil(10 * size / eff_restart)) if max_cycles is None else max_cycles
-        )
-        eff_rtol = _default_krylov_rtol(u_round) if rtol is None else rtol
-        eff_atol = u_round if atol is None else atol
-        eff_conlim = (1.0 / (math.sqrt(size) * u_round)) if conlim is None else conlim
-        zero_r = jnp.zeros((), dtype=real_dtype)
+    if right_preconditioner is None:
+        return _wrap_iterative_tangent_solve(lin_op, rhs, _make_unit_gmres_solver(cfg, None))
 
-        def cond_fn(
-            carry: tuple[
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-            ],
-        ) -> jax.Array:
-            """Continue restart cycles while within budget, unstagnated, unbroken, and above S1."""
-            _y, r_norm, x_norm, hfsq, _r_min, step, stag, bd = carry
-            s1_tol = eff_rtol + eff_atol * jnp.sqrt(hfsq) * x_norm
-            return (step < eff_cycles) & (stag < stagnation_iters) & (~bd) & (r_norm > s1_tol)
+    rhs_flat, unravel = ravel_pytree(rhs)
+    dtype = rhs_flat.dtype
+    probe_template = jax.ShapeDtypeStruct(rhs_flat.shape, dtype)
 
-        def body_fn(
-            carry: tuple[
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-                jax.Array,
-            ],
-        ) -> tuple[
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-        ]:
-            """Run one GMRES Arnoldi cycle and update the residual and stagnation counters."""
-            y_curr, _r_curr, _x_curr, hfsq_prev, r_min, step, stag, _bd = carry
-            y_next, bd_cyc, hfsq_cyc = _gmres_arnoldi_cycle(
-                safe_mv,
-                unit_b,
-                y_curr,
-                zero_r,
-                eff_restart=eff_restart,
-                eff_rtol=eff_rtol,
-                eff_conlim=eff_conlim,
-            )
-            hfsq_max = jnp.maximum(hfsq_prev, hfsq_cyc)
-            r_next = jnp.linalg.norm(safe_mv(y_next) - unit_b).astype(real_dtype)
-            x_next = jnp.linalg.norm(y_next).astype(real_dtype)
-            improved = r_next < r_min * (1.0 - 10.0 * u_round)
-            next_stag = jnp.where(improved, jnp.int32(0), stag + jnp.int32(1))
-            next_min = jnp.minimum(r_next, r_min)
-            return (
-                y_next,
-                r_next,
-                x_next,
-                hfsq_max,
-                next_min,
-                step + jnp.int32(1),
-                next_stag,
-                bd_cyc,
-            )
+    def _precond_flat(v_vec: jax.Array) -> jax.Array:
+        out_vec, _ = ravel_pytree(right_preconditioner(unravel(v_vec)))
+        return out_vec.astype(dtype)
 
-        init_carry = (
-            jnp.zeros_like(unit_b),
-            jnp.ones((), dtype=real_dtype),
-            zero_r,
-            zero_r,
-            jnp.asarray(jnp.finfo(real_dtype).max, dtype=real_dtype),
-            jnp.int32(0),
-            jnp.int32(0),
-            jnp.bool_(False),
-        )
-        unit_sol, _, _, hfsq_fin, _, _, _, bd_fin = jax.lax.while_loop(cond_fn, body_fn, init_carry)
-        finite_sol = jnp.where(jnp.isfinite(unit_sol), unit_sol, jnp.zeros_like(unit_sol))
-        final_res = jnp.linalg.norm(safe_mv(finite_sol) - unit_b).astype(real_dtype)
-        final_x_norm = jnp.linalg.norm(finite_sol).astype(real_dtype)
-        h_frob_fin = jnp.sqrt(hfsq_fin)
-        s1_ok = final_res <= (eff_rtol + eff_atol * h_frob_fin * final_x_norm)
-        s3_ok = (h_frob_fin * final_x_norm) <= eff_conlim
-        valid = (
-            (~bd_fin) & jnp.all(jnp.isfinite(unit_sol)) & jnp.isfinite(final_res) & s1_ok & s3_ok
-        )
-        return unit_sol, valid
+    def _precond_t_flat(z_vec: jax.Array) -> jax.Array:
+        (out_vec,) = jax.linear_transpose(_precond_flat, probe_template)(z_vec)
+        return out_vec.astype(dtype)
 
-    return _wrap_iterative_tangent_solve(lin_op, rhs, _solve_unit_gmres)
+    return _wrap_iterative_tangent_solve(
+        lin_op,
+        rhs,
+        _make_unit_gmres_solver(cfg, _precond_flat),
+        transpose_solve_unit_fn=_make_unit_gmres_solver(cfg, _precond_t_flat),
+    )
 
 
 __all__ = [

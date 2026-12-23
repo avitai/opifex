@@ -102,94 +102,11 @@ def _extract_pi_axis(R: jax.Array, skew_vec: jax.Array) -> jax.Array:
     return axis * jnp.where(align < 0.0, -1.0, 1.0)
 
 
-@jax.custom_jvp
-def _safe_eigh_3x3(sym: jax.Array) -> tuple[jax.Array, jax.Array]:
-    """Symmetric 3x3 eigendecomposition with degeneracy-safe forward/reverse AD."""
-    return jnp.linalg.eigh(sym)
+from opifex.linalg import safe_eigh, safe_svd
 
 
-def _safe_eigh_3x3_jvp(
-    primals: tuple[jax.Array],
-    tangents: tuple[jax.Array],
-) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
-    """Custom JVP zeroing singular ``1 / (w_j - w_i)`` couplings on repeated eigenvalues."""
-    (sym,) = primals
-    (sym_dot,) = tangents
-    sym_clean = 0.5 * (sym + jnp.swapaxes(sym, -2, -1))
-    sym_dot_clean = 0.5 * (sym_dot + jnp.swapaxes(sym_dot, -2, -1))
-    w, v = jnp.linalg.eigh(sym_clean)
-
-    dtype = w.dtype
-    one = jnp.asarray(1.0, dtype=dtype)
-    zero = jnp.asarray(0.0, dtype=dtype)
-    n = sym_clean.shape[-1]
-    eye_n = jnp.eye(n, dtype=jnp.bool_)
-    delta_w = w[..., None, :] - w[..., :, None]
-    scale = jnp.maximum(one, jnp.max(jnp.abs(w), axis=-1, keepdims=True))[..., None]
-    tol = jnp.asarray(16.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * scale
-    non_deg = (~eye_n) & (jnp.abs(delta_w) > tol)
-    safe_delta = jnp.where(non_deg, delta_w, one)
-    f_mat = jnp.where(non_deg, one / safe_delta, zero)
-
-    vt_adot = jnp.matmul(
-        jnp.swapaxes(v, -2, -1), sym_dot_clean, precision=jax.lax.Precision.HIGHEST
-    )
-    vt_adot_v = jnp.matmul(vt_adot, v, precision=jax.lax.Precision.HIGHEST)
-    dw = jnp.diagonal(vt_adot_v, axis1=-2, axis2=-1)
-    dv = jnp.matmul(v, f_mat * vt_adot_v, precision=jax.lax.Precision.HIGHEST)
-    return (w, v), (dw, dv)
-
-
-_safe_eigh_3x3.defjvp(_safe_eigh_3x3_jvp)
-
-
-@jax.custom_jvp
-def _safe_svd_3x3(mat: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Square 3x3 SVD with degeneracy-safe forward and reverse autodiff."""
-    u, s, vh = jnp.linalg.svd(mat, full_matrices=True)
-    return u, s, vh
-
-
-def _safe_svd_3x3_jvp(
-    primals: tuple[jax.Array],
-    tangents: tuple[jax.Array],
-) -> tuple[tuple[jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array, jax.Array]]:
-    """Custom JVP zeroing singular ``1 / (s_j^2 - s_i^2)`` couplings on repeated singular values."""
-    (mat,) = primals
-    (mat_dot,) = tangents
-    u, s, vh = jnp.linalg.svd(mat, full_matrices=True)
-
-    dtype = s.dtype
-    one = jnp.asarray(1.0, dtype=dtype)
-    zero = jnp.asarray(0.0, dtype=dtype)
-    n = mat.shape[-1]
-    eye_n = jnp.eye(n, dtype=jnp.bool_)
-
-    # dP = U^T dA V
-    ut_adot = jnp.matmul(jnp.swapaxes(u, -2, -1), mat_dot, precision=jax.lax.Precision.HIGHEST)
-    dp = jnp.matmul(ut_adot, jnp.swapaxes(vh, -2, -1), precision=jax.lax.Precision.HIGHEST)
-    dp_t = jnp.swapaxes(dp, -2, -1)
-    ds = jnp.diagonal(dp, axis1=-2, axis2=-1)
-
-    s_sq = s * s
-    delta_s2 = s_sq[..., None, :] - s_sq[..., :, None]
-    scale = jnp.maximum(one, jnp.max(s_sq, axis=-1, keepdims=True))[..., None]
-    tol = jnp.asarray(16.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * scale
-    non_deg = (~eye_n) & (jnp.abs(delta_s2) > tol)
-    safe_delta = jnp.where(non_deg, delta_s2, one)
-    f_mat = jnp.where(non_deg, one / safe_delta, zero)
-
-    s_row = s[..., None, :]
-    s_col = s[..., :, None]
-    omega_u = f_mat * (dp * s_row + s_col * dp_t)
-    omega_v = f_mat * (s_col * dp + dp_t * s_row)
-
-    du = jnp.matmul(u, omega_u, precision=jax.lax.Precision.HIGHEST)
-    dvh = -jnp.matmul(omega_v, vh, precision=jax.lax.Precision.HIGHEST)
-    return (u, s, vh), (du, ds, dvh)
-
-
-_safe_svd_3x3.defjvp(_safe_svd_3x3_jvp)
+_safe_eigh_3x3 = safe_eigh
+_safe_svd_3x3 = safe_svd
 
 
 def kabsch_rotation(

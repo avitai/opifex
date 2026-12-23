@@ -19,6 +19,7 @@ import jax.numpy as jnp
 from flax import nnx
 from jaxtyping import Array
 
+from opifex.linalg import safe_eigh
 from opifex.neural.dtypes import canonicalize_dtype
 from opifex.neural.pinns.dense_stack import DenseStack
 
@@ -43,7 +44,7 @@ def gauss_legendre_quadrature(n: int) -> tuple[Array, Array]:
     companion = jnp.diag(beta, -1) + jnp.diag(beta, 1)
 
     # Eigenvalues = nodes, eigenvectors -> weights
-    eigenvalues, eigenvectors = jnp.linalg.eigh(companion)
+    eigenvalues, eigenvectors = safe_eigh(companion)
 
     points = eigenvalues
     weights = 2.0 * eigenvectors[0, :] ** 2
