@@ -137,6 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `opifex.uncertainty.gp.kernels`: delegated primal evaluation and removed the zero-lag
   `jnp.maximum` subgradient kink in Matérn-3/2 and Matérn-5/2 `custom_jvp` rules so 2nd- and
   4th-order zero-lag autodiff matches closed-form derivatives.
+- `opifex.physics.absorbing`: derived CFS-PML layer membership from integer boundary distance
+  (`dist <= width`, matching Komatitsch & Martin 2007 `abscissa_in_PML >= 0`) and computed
+  `q = (width - dist) / width` so eager and XLA-compiled coefficients agree across all widths.
 - `opifex.uncertainty.conformal.scores`: rescaled `effective_sample_size` by the largest
   finite magnitude `stop_gradient(max(|w_finite|))` so tiny normal and large finite weights
   (`1e-35` to `3e38` in `float32`) do not underflow or overflow while staying exact on
