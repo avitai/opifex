@@ -311,6 +311,7 @@ class TransolverBlock(nnx.Module):
             hidden_dim,
             dtype=self.compute_dtype,
             param_dtype=self.param_dtype,
+            use_fast_variance=False,
             rngs=rngs,
         )
         self.attn = PhysicsAttention(
@@ -329,6 +330,7 @@ class TransolverBlock(nnx.Module):
             hidden_dim,
             dtype=self.compute_dtype,
             param_dtype=self.param_dtype,
+            use_fast_variance=False,
             rngs=rngs,
         )
         self.ffn = StandardMLP(
@@ -346,6 +348,7 @@ class TransolverBlock(nnx.Module):
                 hidden_dim,
                 dtype=self.compute_dtype,
                 param_dtype=self.param_dtype,
+                use_fast_variance=False,
                 rngs=rngs,
             )
             self.out_proj = nnx.Linear(

@@ -181,21 +181,23 @@ def arnoldi_hessenberg(
     hessenberg = jnp.zeros((num_matvecs, num_matvecs), dtype=init_vec.dtype)
 
     def body(step: int, state: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
-        """Perform one Arnoldi iteration, extending the Hessenberg factorisation."""
+        """Perform one Arnoldi iteration with two-pass ICGS reorthogonalisation."""
         basis_state, hessenberg_state = state
         current_unit = basis_state[step]
         image = matvec(current_unit)
-        # Modified Gram-Schmidt against all previous basis vectors.
-        coefficients = basis_state @ image  # (num_matvecs,) inner products
-        # Mask out entries with index > step to keep iteration uncontaminated.
         index_mask = jnp.arange(num_matvecs) <= step
-        masked_coeffs = jnp.where(index_mask, coefficients, 0.0)
-        residual = image - basis_state.T @ masked_coeffs
+        zero = jnp.zeros((), dtype=init_vec.dtype)
+        # Two-pass iterated classical Gram-Schmidt (ICGS) with Hermitian inner product.
+        coeffs_1 = jnp.where(index_mask, jnp.conj(basis_state) @ image, zero)
+        residual_1 = image - basis_state.T @ coeffs_1
+        coeffs_2 = jnp.where(index_mask, jnp.conj(basis_state) @ residual_1, zero)
+        residual = residual_1 - basis_state.T @ coeffs_2
+        masked_coeffs = coeffs_1 + coeffs_2
         next_unit, beta = _safe_normalise(residual)
         hessenberg_state = hessenberg_state.at[:, step].set(masked_coeffs)
         hessenberg_state = jax.lax.cond(
             step < num_matvecs - 1,
-            lambda h: h.at[step + 1, step].set(beta),
+            lambda h: h.at[step + 1, step].set(beta.astype(init_vec.dtype)),
             lambda h: h,
             hessenberg_state,
         )

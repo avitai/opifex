@@ -57,7 +57,7 @@ class MultipoleExpansion(nnx.Module):
         )
 
         # Layer normalization for output stability
-        self.layer_norm = nnx.LayerNorm(channels, rngs=rngs)
+        self.layer_norm = nnx.LayerNorm(channels, use_fast_variance=False, rngs=rngs)
 
         # Learnable scaling factors per order
         self.order_scales = nnx.Param(jnp.ones(max_order + 1) * stabilization_factor)
@@ -214,7 +214,7 @@ class MGNOLayer(nnx.Module):
         )
 
         # Layer normalization for stability
-        self.layer_norm = nnx.LayerNorm(channels, rngs=rngs)
+        self.layer_norm = nnx.LayerNorm(channels, use_fast_variance=False, rngs=rngs)
 
         # Dropout for regularization
         self.dropout = nnx.Dropout(rate=dropout_rate, rngs=rngs)

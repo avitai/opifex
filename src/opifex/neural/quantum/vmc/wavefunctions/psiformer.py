@@ -167,8 +167,8 @@ class _AttentionLayer(nnx.Module):
             self.mlp_layers.append(nnx.Linear(width_in, width_out, rngs=rngs))
             width_in = width_out
         if use_layer_norm:
-            self.attention_norm = nnx.LayerNorm(feature_dim, rngs=rngs)
-            self.mlp_norm = nnx.LayerNorm(feature_dim, rngs=rngs)
+            self.attention_norm = nnx.LayerNorm(feature_dim, use_fast_variance=False, rngs=rngs)
+            self.mlp_norm = nnx.LayerNorm(feature_dim, use_fast_variance=False, rngs=rngs)
 
     def _mlp(self, x: Array) -> Array:
         """Position-wise tanh MLP applied independently per electron."""
