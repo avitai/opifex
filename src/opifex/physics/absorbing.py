@@ -28,15 +28,18 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
+from jax import Array
+from jax.typing import DTypeLike
 
 
-if TYPE_CHECKING:
-    from jax import Array
-    from jax.typing import DTypeLike
+def _rim_integer_distance(n: int, *, skip_low: bool = False) -> Array:
+    """Return integer cell distance from the nearest absorbing boundary."""
+    idx = jnp.arange(n, dtype=jnp.int32)
+    dist_hi = jnp.int32(n - 1) - idx
+    return dist_hi if skip_low else jnp.minimum(idx, dist_hi)
 
 
 def _normalized_rim_distance(
@@ -49,13 +52,11 @@ def _normalized_rim_distance(
     """Return normalized depth ``q in [0, 1]`` inside boundary rim (0 in interior, 1 at edge)."""
     if width <= 0:
         return jnp.zeros((n,), dtype=dtype)
-    idx = jnp.arange(n, dtype=dtype)
+    dist = _rim_integer_distance(n, skip_low=skip_low)
     zero = jnp.zeros((), dtype=dtype)
-    one = jnp.ones((), dtype=dtype)
     w_arr = jnp.asarray(float(width), dtype=dtype)
-    dist_hi = jnp.asarray(float(n - 1), dtype=dtype) - idx
-    dist = dist_hi if skip_low else jnp.minimum(idx, dist_hi)
-    return jnp.clip(one - dist / w_arr, zero, one)
+    in_rim = dist <= width
+    return jnp.where(in_rim, (w_arr - dist.astype(dtype)) / w_arr, zero)
 
 
 def _normalize_free_surface_axes(
@@ -278,9 +279,15 @@ def _cfs_pml_axis_coefficients(
     dtype: jnp.dtype,
 ) -> tuple[Array, Array, Array]:
     """Build 1D ``(b, a, inv_kappa)`` CFS-PML arrays with cancellation-free ``expm1``."""
-    q = _normalized_rim_distance(n, cfg.width, dtype=dtype, skip_low=skip_low)
+    dist = _rim_integer_distance(n, skip_low=skip_low)
+    # Komatitsch & Martin (2007) SEISMIC_CPML convention (abscissa_in_PML >= 0):
+    # integer membership includes the interface node (dist == width, q == 0) so
+    # eager and XLA-compiled lowerings agree identically.
+    in_pml = dist <= cfg.width
     zero = jnp.zeros((), dtype=dtype)
     one = jnp.ones((), dtype=dtype)
+    w_arr = jnp.asarray(float(cfg.width), dtype=dtype)
+    q = jnp.where(in_pml, (w_arr - dist.astype(dtype)) / w_arr, zero)
 
     # Komatitsch & Martin (2007): d_0 = -(N_p + 1) * c_max * ln(R_0) / (2 * L_pml).
     # Compute dimensionless products (d_0 * dt, alpha_max * dt) in host float64 before
@@ -290,13 +297,12 @@ def _cfs_pml_axis_coefficients(
         -(cfg.power + 1.0) * cfg.c_max * math.log(cfg.reflection_coeff) * cfg.dt / (2.0 * thickness)
     )
     alpha_dt_max = cfg.alpha_max * cfg.dt
-    in_pml = q > zero
     q_pow = jnp.where(in_pml, q ** jnp.asarray(cfg.power, dtype=dtype), zero)
     d_dt_prof = jnp.where(in_pml, jnp.asarray(d_dt_max, dtype=dtype) * q_pow, zero)
     kappa = one + jnp.asarray(cfg.kappa_max - 1.0, dtype=dtype) * q_pow
     inv_kappa = one / kappa
-    # Linear alpha taper inside PML (alpha_max at interior interface, 0 at outer edge);
-    # zero in the interior (q == 0).
+    # Linear alpha taper inside PML (alpha_max at interior interface dist == width,
+    # 0 at outer edge); zero in strictly interior cells (dist > width).
     alpha_dt = jnp.where(in_pml, jnp.asarray(alpha_dt_max, dtype=dtype) * (one - q), zero)
 
     rate = d_dt_prof * inv_kappa + alpha_dt

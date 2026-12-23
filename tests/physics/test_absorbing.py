@@ -110,11 +110,27 @@ class TestCFSPML:
             assert coeffs.b_z.shape == (1, 32)
             assert coeffs.b_x.dtype == jnp.float64
 
-            # Interior cells (q == 0): b == 1, a == 0, inv_kappa == 1, no NaNs.
-            assert bool(jnp.array_equal(coeffs.b_x[8:24, 0], jnp.ones((16,), dtype=jnp.float64)))
+            # Strictly interior cells (dist > width): b == 1, a == 0, inv_kappa == 1.
+            assert bool(jnp.array_equal(coeffs.b_x[9:23, 0], jnp.ones((14,), dtype=jnp.float64)))
             assert bool(jnp.array_equal(coeffs.a_x[8:24, 0], jnp.zeros((16,), dtype=jnp.float64)))
             assert bool(
                 jnp.array_equal(coeffs.inv_kappa_x[8:24, 0], jnp.ones((16,), dtype=jnp.float64))
+            )
+            # Interface nodes (dist == width, q == 0): Komatitsch & Martin (2007)
+            # abscissa_in_PML >= 0 gives d == 0, kappa == 1, alpha == alpha_max, so
+            # b == exp(-alpha_max * dt) and a == 0 identically under eager and jit.
+            b_iface = math.exp(-cfg.alpha_max * cfg.dt)
+            assert_forward_error(
+                coeffs.b_x[8, 0],
+                jnp.asarray(b_iface, dtype=jnp.float64),
+                condition=2.0,
+                what="b(interface dist==width)",
+            )
+            assert_forward_error(
+                coeffs.b_x[23, 0],
+                jnp.asarray(b_iface, dtype=jnp.float64),
+                condition=2.0,
+                what="b(high interface dist==width)",
             )
 
             # Free top surface at z = 0: b_z == 1, a_z == 0, inv_kappa_z == 1.
@@ -281,3 +297,48 @@ class TestCFSPML:
             taper = cerjan_sponge_profile((64, 64), width=30, decay=10.0, dtype=jnp.float16)
             assert bool(jnp.all(jnp.isfinite(taper)))
             assert bool(jnp.array_equal(taper[30:34, 30:34], jnp.ones((4, 4), dtype=jnp.float16)))
+
+    @pytest.mark.parametrize("width", [5, 6, 7, 12, 24])
+    def test_cfs_pml_coefficients_eager_and_jit_agree(self, width: int) -> None:
+        """Eager and JIT CFS-PML coefficients agree on CPU within derived rounding bound."""
+        cfg = CFSPMLConfig(
+            width=width,
+            dx=10.0,
+            dz=10.0,
+            dt=0.002,
+            c_max=1500.0,
+            kappa_max=1.5,
+            alpha_max=15.0,
+        )
+        thickness = float(cfg.width) * cfg.dx
+        d_dt_max = (
+            -(cfg.power + 1.0)
+            * cfg.c_max
+            * math.log(cfg.reflection_coeff)
+            * cfg.dt
+            / (2.0 * thickness)
+        )
+        rate_max = d_dt_max / cfg.kappa_max + cfg.alpha_max * cfg.dt
+        eps64 = float(jnp.finfo(jnp.float64).eps)
+        bound = (1.0 + cfg.power + rate_max) * eps64
+
+        cpu_dev = jax.devices("cpu")[0]
+        with (
+            jax.default_device(cpu_dev),
+            jax.enable_x64(True),
+            jax.numpy_dtype_promotion("strict"),
+            jax.debug_nans(True),
+        ):
+            eager = build_cfs_pml_coefficients(48, 48, cfg, dtype=jnp.float64)
+            compiled = jax.jit(lambda: build_cfs_pml_coefficients(48, 48, cfg, dtype=jnp.float64))()
+            for leaf_e, leaf_j in zip(
+                jax.tree.leaves(eager), jax.tree.leaves(compiled), strict=True
+            ):
+                assert float(jnp.max(jnp.abs(leaf_e - leaf_j))) <= bound
+            # Interface node (when PML rims do not overlap) has b == exp(-alpha_max * dt) and a == 0.
+            if 2 * width < 48:
+                b_iface = math.exp(-cfg.alpha_max * cfg.dt)
+                assert abs(float(eager.b_x[width, 0]) - b_iface) <= bound
+                assert abs(float(compiled.b_x[width, 0]) - b_iface) <= bound
+                assert float(eager.a_x[width, 0]) == 0.0
+                assert float(compiled.a_x[width, 0]) == 0.0
