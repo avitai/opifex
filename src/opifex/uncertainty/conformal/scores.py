@@ -184,9 +184,10 @@ def effective_sample_size(weights: jax.Array) -> jax.Array:
     zero = jnp.zeros((), dtype=dtype)
     sum_w = jnp.sum(w_f)
     sum_sq = jnp.sum(w_f * w_f)
-    has_mass = sum_sq > zero
-    safe_denom = jnp.where(has_mass, sum_sq, jnp.ones((), dtype=dtype))
-    return jnp.where(has_mass, (sum_w * sum_w) / safe_denom, zero)
+    # Guard only exact all-zero weights; let NaN weights propagate to NaN rather than 0.0.
+    is_zero_mass = (sum_sq == zero) & (sum_w == zero)
+    safe_denom = jnp.where(is_zero_mass, jnp.ones((), dtype=dtype), sum_sq)
+    return jnp.where(is_zero_mass, zero, (sum_w * sum_w) / safe_denom)
 
 
 def _require_valid_weights(calibration_weights: jax.Array, w_test_arr: jax.Array) -> None:

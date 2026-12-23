@@ -66,32 +66,50 @@ def etdrk4_coefficients(
     Returns:
         The precomputed :class:`ETDRK4Coefficients`.
     """
-    dt_l = dt * linear_operator
-    exp_full = jnp.exp(dt_l)
-    exp_half = jnp.exp(dt_l / 2.0)
+    # Evaluate the Kassam-Trefethen contour integrals in complex128 to eliminate
+    # cancellation near L = 0, then return coefficients in linear_operator's dtype.
+    out_dtype = linear_operator.dtype
+    with jax.enable_x64(True):
+        dt_l64 = jnp.asarray(dt, dtype=jnp.float64) * linear_operator.astype(
+            jnp.complex128 if jnp.iscomplexobj(linear_operator) else jnp.float64
+        )
+        exp_full = jnp.exp(dt_l64)
+        exp_half = jnp.exp(dt_l64 / 2.0)
 
-    roots = jnp.exp(
-        2j * jnp.pi * (jnp.arange(1, num_contour_points + 1) - 0.5) / num_contour_points
-    )
-    # Contour points around each mode: shape (num_contour_points, *L.shape).
-    contour = dt_l[None, ...] + contour_radius * roots.reshape(
-        (num_contour_points,) + (1,) * dt_l.ndim
-    )
+        roots = jnp.exp(
+            2j
+            * jnp.pi
+            * (jnp.arange(1, num_contour_points + 1, dtype=jnp.float64) - 0.5)
+            / num_contour_points
+        )
+        # Contour points around each mode: shape (num_contour_points, *L.shape).
+        contour = dt_l64[None, ...] + contour_radius * roots.reshape(
+            (num_contour_points,) + (1,) * dt_l64.ndim
+        )
 
-    def _mean_real(values: jax.Array) -> jax.Array:
-        return dt * jnp.mean(values.real, axis=0)
+        def _mean_real(values: jax.Array) -> jax.Array:
+            return jnp.asarray(dt, dtype=jnp.float64) * jnp.mean(values.real, axis=0)
 
-    coef_q = _mean_real((jnp.exp(contour / 2.0) - 1.0) / contour)
-    exp_c = jnp.exp(contour)
-    contour_cubed = contour**3
-    coef_f1 = _mean_real(
-        (-4.0 - contour + exp_c * (4.0 - 3.0 * contour + contour**2)) / contour_cubed
+        coef_q = _mean_real((jnp.exp(contour / 2.0) - 1.0) / contour)
+        exp_c = jnp.exp(contour)
+        contour_cubed = contour**3
+        coef_f1 = _mean_real(
+            (-4.0 - contour + exp_c * (4.0 - 3.0 * contour + contour**2)) / contour_cubed
+        )
+        coef_f2 = _mean_real((2.0 + contour + exp_c * (-2.0 + contour)) / contour_cubed)
+        coef_f3 = _mean_real(
+            (-4.0 - 3.0 * contour - contour**2 + exp_c * (4.0 - contour)) / contour_cubed
+        )
+
+    real_out_dtype = jnp.finfo(out_dtype).dtype
+    return ETDRK4Coefficients(
+        exp_full.astype(out_dtype),
+        exp_half.astype(out_dtype),
+        coef_q.astype(real_out_dtype),
+        coef_f1.astype(real_out_dtype),
+        coef_f2.astype(real_out_dtype),
+        coef_f3.astype(real_out_dtype),
     )
-    coef_f2 = _mean_real((2.0 + contour + exp_c * (-2.0 + contour)) / contour_cubed)
-    coef_f3 = _mean_real(
-        (-4.0 - 3.0 * contour - contour**2 + exp_c * (4.0 - contour)) / contour_cubed
-    )
-    return ETDRK4Coefficients(exp_full, exp_half, coef_q, coef_f1, coef_f2, coef_f3)
 
 
 def etdrk4_step(

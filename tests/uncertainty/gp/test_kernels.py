@@ -31,7 +31,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
-import pytest
 from scipy.differentiate import derivative
 
 from opifex.uncertainty.gp import (
@@ -508,17 +507,9 @@ def test_all_gp_kernels_have_finite_predictive_variance_gradients_at_zero_and_no
         assert bool(jnp.isfinite(g_hp))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Matérn 3/2 and 5/2 mixed second derivatives d^2k/(dx1 dx2) at r = 0 require "
-        "closed-form derivative kernels (Rasmussen & Williams 2006, §9.4, Eq. 9.1)."
-    ),
-)
-def test_matern32_and_matern52_second_derivatives_at_zero_lag_xfail() -> None:
-    """Documented limitation (Rasmussen & Williams 2006, §9.4, Eq. 9.1): AD of Euclidean
-    distance gives 0 mixed second derivative at r = 0 instead of 3*sigma^2/ell^2
-    (Matérn-3/2) and 5*sigma^2/(3*ell^2) (Matérn-5/2)."""
+def test_matern32_and_matern52_second_derivatives_at_zero_lag() -> None:
+    """Mixed second derivatives d^2k/(dx1 dx2) at r = 0 match Rasmussen & Williams (2006, §9.4,
+    Eq. 9.1): 3*sigma^2/ell^2 for Matérn-3/2 and 5*sigma^2/(3*ell^2) for Matérn-5/2."""
     with jax.enable_x64(True):
         x0 = jnp.array([[0.25]], dtype=jnp.float64)
         ls = 0.5

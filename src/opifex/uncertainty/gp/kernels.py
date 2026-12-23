@@ -95,6 +95,68 @@ def matern12_kernel(
     return (output_scale**2) * jnp.exp(-r / lengthscale)
 
 
+def _scaled_sqdist(
+    x1: jax.Array,
+    x2: jax.Array,
+    lengthscale: PositiveScalar,
+) -> jax.Array:
+    """Return pairwise squared distances ``||x1 - x2||_2^2 / ell^2``."""
+    diff = (x1[:, None, :] - x2[None, :, :]) / lengthscale
+    return jnp.sum(jnp.square(diff), axis=-1)
+
+
+@jax.custom_jvp
+def _matern32_radial(sqdist: jax.Array) -> jax.Array:
+    """Evaluate ``(1 + sqrt(3 u)) * exp(-sqrt(3 u))`` with exact JVP at ``u = 0``."""
+    safe_u = jnp.maximum(sqdist, 0.0)
+    r = jnp.where(safe_u > 0.0, jnp.sqrt(jnp.where(safe_u > 0.0, 3.0 * safe_u, 1.0)), 0.0)
+    return (1.0 + r) * jnp.exp(-r)
+
+
+def _matern32_radial_jvp(
+    primals: tuple[jax.Array],
+    tangents: tuple[jax.Array],
+) -> tuple[jax.Array, jax.Array]:
+    (sqdist,) = primals
+    (d_sqdist,) = tangents
+    safe_u = jnp.maximum(sqdist, 0.0)
+    r = jnp.where(safe_u > 0.0, jnp.sqrt(jnp.where(safe_u > 0.0, 3.0 * safe_u, 1.0)), 0.0)
+    exp_neg_r = jnp.exp(-r)
+    primal_out = (1.0 + r) * exp_neg_r
+    # Exact d/du [(1 + sqrt(3 u)) exp(-sqrt(3 u))] = -(3/2) exp(-sqrt(3 u)) for all u >= 0.
+    tangent_out = (-1.5 * exp_neg_r) * d_sqdist
+    return primal_out, tangent_out
+
+
+_matern32_radial.defjvp(_matern32_radial_jvp)
+
+
+@jax.custom_jvp
+def _matern52_radial(sqdist: jax.Array) -> jax.Array:
+    """Evaluate ``(1 + sqrt(5 u) + 5 u / 3) * exp(-sqrt(5 u))`` with exact JVP at ``u = 0``."""
+    safe_u = jnp.maximum(sqdist, 0.0)
+    r = jnp.where(safe_u > 0.0, jnp.sqrt(jnp.where(safe_u > 0.0, 5.0 * safe_u, 1.0)), 0.0)
+    return (1.0 + r + (5.0 / 3.0) * safe_u) * jnp.exp(-r)
+
+
+def _matern52_radial_jvp(
+    primals: tuple[jax.Array],
+    tangents: tuple[jax.Array],
+) -> tuple[jax.Array, jax.Array]:
+    (sqdist,) = primals
+    (d_sqdist,) = tangents
+    safe_u = jnp.maximum(sqdist, 0.0)
+    r = jnp.where(safe_u > 0.0, jnp.sqrt(jnp.where(safe_u > 0.0, 5.0 * safe_u, 1.0)), 0.0)
+    primal_out = (1.0 + r + (5.0 / 3.0) * safe_u) * jnp.exp(-r)
+    # Exact d/du [(1 + sqrt(5 u) + 5 u / 3) exp(-sqrt(5 u))]
+    #   = -(5/6) (1 + sqrt(5 u)) exp(-sqrt(5 u)) = -(5/6) * _matern32_radial((5/3) * u).
+    tangent_out = (-(5.0 / 6.0) * _matern32_radial((5.0 / 3.0) * safe_u)) * d_sqdist
+    return primal_out, tangent_out
+
+
+_matern52_radial.defjvp(_matern52_radial_jvp)
+
+
 def matern32_kernel(
     x1: jax.Array,
     x2: jax.Array,
@@ -111,17 +173,17 @@ def matern32_kernel(
             \exp\!\left(-\frac{\sqrt{3}\,r}{\ell}\right).
 
     Note:
-        First-order input derivatives vanish at :math:`r = 0` and are exact under
-        automatic differentiation. Second-order input derivatives
-        :math:`\partial^{2} k / \partial x_{1}\,\partial x_{2}` at coinciding inputs
-        :math:`r = 0` (:math:`3\sigma_{f}^{2} / \ell^{2}` I; Rasmussen & Williams
-        2006, §4.1.1 & §9.4, Eq. 9.1) are unsupported via automatic differentiation
-        of Euclidean distance :math:`r`.
+        Parameterized through squared distance :math:`u = r^{2} / \ell^{2}` with
+        an analytical :func:`jax.custom_jvp` derivative
+        :math:`\mathrm{d}k/\mathrm{d}u = -\frac{3}{2}\sigma_{f}^{2} e^{-\sqrt{3 u}}`,
+        so both first-order and mixed second-order input derivatives
+        :math:`\partial^{2} k / \partial x_{1}\,\partial x_{2}\big|_{r=0}
+        = (3\sigma_{f}^{2}/\ell^{2}) I` are exact under automatic differentiation
+        (Rasmussen & Williams 2006, §4.2 & §9.4, Eq. 9.1).
     """
     _require_positive_kernel_hparams(lengthscale=lengthscale, output_scale=output_scale)
-    sqrt3 = jnp.sqrt(jnp.asarray(3.0))
-    scaled_r = sqrt3 * _pairwise_distances(x1, x2) / lengthscale
-    return (output_scale**2) * (1.0 + scaled_r) * jnp.exp(-scaled_r)
+    sqdist = _scaled_sqdist(x1, x2, lengthscale)
+    return (output_scale**2) * _matern32_radial(sqdist)
 
 
 def matern52_kernel(
@@ -141,19 +203,16 @@ def matern52_kernel(
             \exp\!\left(-\frac{\sqrt{5}\,r}{\ell}\right).
 
     Note:
-        First-order input derivatives vanish at :math:`r = 0` and are exact under
-        automatic differentiation. Second-order input derivatives
-        :math:`\partial^{2} k / \partial x_{1}\,\partial x_{2}` at coinciding inputs
-        :math:`r = 0` (:math:`5\sigma_{f}^{2} / (3\ell^{2})` I; Rasmussen & Williams
-        2006, §4.1.1 & §9.4, Eq. 9.1) are unsupported via automatic differentiation
-        of Euclidean distance :math:`r`.
+        Parameterized through squared distance :math:`u = r^{2} / \ell^{2}` with
+        an analytical :func:`jax.custom_jvp` derivative whose tangent delegates to
+        :func:`_matern32_radial`, so first- through fourth-order input derivatives
+        including :math:`\partial^{2} k / \partial x_{1}\,\partial x_{2}\big|_{r=0}
+        = (5\sigma_{f}^{2}/(3\ell^{2})) I` are exact under automatic
+        differentiation (Rasmussen & Williams 2006, §4.2 & §9.4, Eq. 9.1).
     """
     _require_positive_kernel_hparams(lengthscale=lengthscale, output_scale=output_scale)
-    sqrt5 = jnp.sqrt(jnp.asarray(5.0))
-    r = _pairwise_distances(x1, x2)
-    scaled_r = sqrt5 * r / lengthscale
-    poly = 1.0 + scaled_r + (5.0 / 3.0) * (r / lengthscale) ** 2
-    return (output_scale**2) * poly * jnp.exp(-scaled_r)
+    sqdist = _scaled_sqdist(x1, x2, lengthscale)
+    return (output_scale**2) * _matern52_radial(sqdist)
 
 
 def multi_output_icm_kernel(

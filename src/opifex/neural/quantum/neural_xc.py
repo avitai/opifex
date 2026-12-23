@@ -178,10 +178,9 @@ class DensityFeatureExtractor(nnx.Module):
             self.advanced_proj = nnx.Linear(3, advanced_features, rngs=rngs)
 
         # Feature normalization for stability
-        self.feature_norm = nnx.LayerNorm(feature_dim, rngs=rngs)
+        self.feature_norm = nnx.LayerNorm(feature_dim, use_fast_variance=False, rngs=rngs)
 
-        # Numerical stability parameters  handling
-        self.eps = jnp.finfo(jnp.float64).eps
+        # Numerical stability parameters
         self.density_cutoff = nnx.Param(jnp.array(1e-10))
 
     def __call__(
@@ -213,9 +212,10 @@ class DensityFeatureExtractor(nnx.Module):
 
         # Ensure numerical stability for density
         safe_density = jnp.maximum(density, self.density_cutoff[...])
+        eps = jnp.asarray(jnp.finfo(safe_density.dtype).eps, dtype=safe_density.dtype)
 
         # Create enhanced density features
-        log_density = jnp.log(safe_density + self.eps)
+        log_density = jnp.log(safe_density + eps)
         density_features = jnp.stack([safe_density, log_density], axis=-1)
         density_features = self.density_proj(density_features)
 
@@ -228,13 +228,13 @@ class DensityFeatureExtractor(nnx.Module):
         if self.use_advanced_features:
             # Advanced physics features
             # Reduced density gradient (important for GGA functionals)
-            reduced_gradient = gradient_magnitude / (safe_density[..., None] ** (4 / 3) + self.eps)
+            reduced_gradient = gradient_magnitude / (safe_density[..., None] ** (4 / 3) + eps)
 
             # Approximate kinetic energy density
             kinetic_energy_density = (
                 0.5
                 * jnp.sum(gradients**2, axis=-1, keepdims=True)
-                / (safe_density[..., None] + self.eps)
+                / (safe_density[..., None] + eps)
             )
 
             # Local Fermi wavevector
