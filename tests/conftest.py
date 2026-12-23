@@ -284,18 +284,19 @@ def reset_jax_config():
     * ``jax_enable_x64`` -> False: defensive bookend against x64 leakage when
       ``with jax.enable_x64(True):`` contexts are reordered across files by
       pytest-randomly. Keeps ordering hermetic so dtype assertions stay stable.
-    * ``jax_default_matmul_precision`` -> "high": GPU float32 matmuls otherwise
-      use TF32 (~1e-3), which breaks numerically tight assertions (state-space
-      rotation orthogonality, jit-vs-eager invariance). "high" is error-corrected
-      3xTF32 (Ootomo & Yokota 2022) -- full-fp32 accuracy at tensor-core speed.
+    * ``jax_default_matmul_precision`` -> "highest": on NVIDIA GPUs, both the
+      default and ``"high"`` (``Precision.HIGH``) map to single-pass 10-bit TF32
+      (~1e-3 error), which breaks numerically tight float32 assertions
+      (backward-error solver bounds, state-space orthogonality, jit-vs-eager
+      invariance). ``"highest"`` selects IEEE-754 full float32 precision.
       Pinned via the live config (not an env-var default) because a plugin imports jax before
       pytest-env runs, locking in JAX's config first. No effect on CPU or float64.
     """
     jax.config.update("jax_enable_x64", False)
-    jax.config.update("jax_default_matmul_precision", "high")
+    jax.config.update("jax_default_matmul_precision", "highest")
     yield
     jax.config.update("jax_enable_x64", False)
-    jax.config.update("jax_default_matmul_precision", "high")
+    jax.config.update("jax_default_matmul_precision", "highest")
 
 
 @pytest.fixture(scope="session", autouse=True)
