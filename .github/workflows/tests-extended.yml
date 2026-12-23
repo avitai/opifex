@@ -130,6 +130,7 @@ jobs:
           JAX_PLATFORMS: cpu
           JAX_ENABLE_X64: "0"
           JAX_COMPILATION_CACHE_DIR: ${{ github.workspace }}/.cache/jax
+          XLA_FLAGS: "--xla_force_host_platform_device_count=4"
         # Serial on purpose: several slow suites toggle jax x64 / global config and
         # are sensitive to xdist worker distribution. Nightly tolerates the runtime.
         run: |

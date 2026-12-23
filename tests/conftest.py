@@ -248,22 +248,6 @@ def mock_registry_service():
     return mock
 
 
-def pytest_configure(config):
-    """Register custom markers.  No JAX init or device probing here."""
-    config.addinivalue_line("markers", "gpu_required: mark test as requiring GPU hardware")
-    config.addinivalue_line(
-        "markers", "gpu_preferred: mark test as preferring GPU but can run on CPU"
-    )
-    config.addinivalue_line("markers", "cpu_safe: mark test as safe to run on CPU-only systems")
-    config.addinivalue_line(
-        "markers", "requires_prometheus: mark test as requiring Prometheus client"
-    )
-    config.addinivalue_line("markers", "requires_psutil: mark test as requiring psutil")
-    config.addinivalue_line("markers", "slow: mark test as slow running")
-    config.addinivalue_line("markers", "integration: mark test as integration test")
-    config.addinivalue_line("markers", "cuda_local: mark test as requiring local .venv CUDA")
-
-
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Fail collection when a test module switched x64 on at import.
 
@@ -278,23 +262,6 @@ def pytest_collection_finish(session: pytest.Session) -> None:
             "jax_enable_x64 is on after collection: a test module enabled it at "
             "import time; enable it in a fixture instead"
         )
-
-
-def pytest_collection_modifyitems(config, items):
-    """Modify test collection based on environment capabilities."""
-    dep_manager = get_dependency_manager()
-
-    if dep_manager is None:
-        return
-
-    for item in items:
-        if item.get_closest_marker("requires_prometheus") and not dep_manager.is_available(
-            "prometheus_client"
-        ):
-            item.add_marker(pytest.mark.skip(reason="Prometheus client not available"))
-
-        if item.get_closest_marker("requires_psutil") and not dep_manager.is_available("psutil"):
-            item.add_marker(pytest.mark.skip(reason="psutil not available"))
 
 
 def pytest_runtest_makereport(item, call):

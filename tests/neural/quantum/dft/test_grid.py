@@ -84,7 +84,6 @@ def test_grid_integrates_gaussian_density() -> None:
 
 def test_grid_integrates_scf_density_to_electron_count() -> None:
     """Integrating the converged H2 density recovers two electrons."""
-    pytest.importorskip("scipy")
     from opifex.neural.quantum.dft.scf import SCFSolver
 
     with jax.enable_x64(True):
