@@ -304,7 +304,7 @@ wheels = [
 
 [[package]]
 name = "avitai-artifex"
-version = "0.1.26"
+version = "0.1.27"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "blackjax" },
@@ -332,9 +332,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1c/34/df44b6a0dc1b489fe4cd88ac091eb2371c9e0f85521cc8e268fbbf5b7730/avitai_artifex-0.1.26.tar.gz", hash = "sha256:e451a2e8d39bdf0a2c6846240f0890fd8b56ca8c685d7207d46e48267ae62f92", size = 669989, upload-time = "2026-12-22T02:46:00.338Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3e/52/0d5f0cd88959bdbeee0843a6738c4795c407dccb0c530c76cefc2f2f35c4/avitai_artifex-0.1.27.tar.gz", hash = "sha256:ecec5be533f07cfa1a1232ce29badafbbf84273f198e035ff058f3a407b1f288", size = 677302, upload-time = "2026-12-23T07:28:33.783Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/47/4b3e0ff14b785b9ba73098ebeec44245ba5e046f3d459285045e219952fa/avitai_artifex-0.1.26-py3-none-any.whl", hash = "sha256:facbab55a0db78eb9f9166c35ff08bf8809d2f45026b8ea29e8a992183feda6a", size = 882343, upload-time = "2026-12-22T02:45:58.142Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/54/755413ed1b87ff76285af53e47d42d1dc5d2116b7c1cd71ed4f53238db31/avitai_artifex-0.1.27-py3-none-any.whl", hash = "sha256:a33b69483ecb557f1a800c3498cdf5fc60cfc4ba40921eb43b5bd57924b19e01", size = 889432, upload-time = "2026-12-23T07:28:31.993Z" },
 ]
 
 [[package]]
@@ -506,7 +506,7 @@ wheels = [
 
 [[package]]
 name = "calibrax"
-version = "0.1.37"
+version = "0.1.39"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -521,9 +521,9 @@ dependencies = [
     { name = "scipy" },
     { name = "substrax" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/71/ecbfd07339b7826897193120a5ed1d624e0a1bc48c917396704776395955/calibrax-0.1.37.tar.gz", hash = "sha256:f52e7b229f5b581e180eef9c47a6b1681859cf4e93a17c1a456a0792dabf4af7", size = 329889, upload-time = "2026-12-22T01:43:58.491Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/12/314285e971fcb96c3386831bbb400e6721cd2d6101c250f6cb3ef7d48a40/calibrax-0.1.39.tar.gz", hash = "sha256:3c854822d99fa1b576c246d1bed3a97352544420d3c5a169bf9c6dfb1d9a04ee", size = 340232, upload-time = "2026-12-23T00:53:31.888Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/f1/0df9285d7fc920da8f5cc57753e2696a2e07f5389ef1d841707d5a98ff3e/calibrax-0.1.37-py3-none-any.whl", hash = "sha256:38764cb88a6a5314b214cf3b144c16c9ddf2c4ae65d002617ee4165345a3ce9b", size = 403882, upload-time = "2026-12-22T01:43:56.932Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/26/78f69b96365bb4bc93919f29a02b18d14d699ec5f9f10d3826dccfb6aac2/calibrax-0.1.39-py3-none-any.whl", hash = "sha256:ddb896eeedc254573c1e606d82808427b291ef16f44b58ad4b47c5326a0810b4", size = 416795, upload-time = "2026-12-23T00:53:29.706Z" },
 ]
 
 [package.optional-dependencies]
@@ -1025,7 +1025,7 @@ wheels = [
 
 [[package]]
 name = "datarax"
-version = "0.1.25"
+version = "0.1.27"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "array-record" },
@@ -1043,9 +1043,9 @@ dependencies = [
     { name = "substrax" },
     { name = "tomli-w" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/25/b7/dc187877aaabeef085569f8c25341d21d34221ca215ecfdbb4db33078256/datarax-0.1.25.tar.gz", hash = "sha256:d20b919418a4a49724ca8d01a87ef3f3f0581fb37891ed44288b78f0531d0265", size = 366552, upload-time = "2026-12-22T02:10:43.02Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4d/fa/9d4efae150aa9896aa71059b4009ba54a661f3657b7be750122725243669/datarax-0.1.27.tar.gz", hash = "sha256:d5797fd2088b29c424daf9c706b6cd938ffbe3d6d98ed46581511312aa7a2908", size = 366564, upload-time = "2026-12-23T02:00:42.243Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/8d/6b9db1d8ab802ec3a5fc1b41a80a2a86495dddc6e8c92790b934070a2fca/datarax-0.1.25-py3-none-any.whl", hash = "sha256:426e6a3a188f4025b12591225547e4c52ebea13fefd655497e86bcdaf83ca153", size = 430857, upload-time = "2026-12-22T02:10:40.682Z" },
+    { url = "https://files.pythonhosted.org/packages/61/3e/99c3a43f9b9a0197e2b33bbd77905accb58bdc15ad79392cd8d6ee80fc7c/datarax-0.1.27-py3-none-any.whl", hash = "sha256:e03881dc5abe07151cc6d8d4b791c2072d34afdef5b5ca753d52788e123b9441", size = 430908, upload-time = "2026-12-23T02:00:40Z" },
 ]
 
 [[package]]
@@ -4233,17 +4233,17 @@ requires-dist = [
     { name = "alembic", marker = "extra == 'platform'", specifier = ">=1.13.0" },
     { name = "ase", marker = "extra == 'neural-dft'", specifier = ">=3.22.0" },
     { name = "asyncpg", marker = "extra == 'platform'", specifier = ">=0.29.0" },
-    { name = "avitai-artifex", specifier = ">=0.1.26,<0.1.27" },
+    { name = "avitai-artifex", specifier = ">=0.1.27,<0.1.28" },
     { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.7.5" },
     { name = "basis-set-exchange", marker = "extra == 'quantum-chemistry'", specifier = ">=0.9.0" },
     { name = "beartype", specifier = ">=0.15.0" },
     { name = "beartype", marker = "extra == 'test'", specifier = ">=0.14.1" },
     { name = "blackjax", specifier = ">=1.2.5" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.0.3" },
-    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.37,<0.1.38" },
+    { name = "calibrax", extras = ["publication"], specifier = ">=0.1.39,<0.1.40" },
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.9.2" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.9.2" },
-    { name = "datarax", specifier = ">=0.1.25,<0.1.26" },
+    { name = "datarax", specifier = ">=0.1.27,<0.1.28" },
     { name = "distrax", specifier = ">=0.1.9" },
     { name = "fastapi", marker = "extra == 'platform'", specifier = ">=0.115.13" },
     { name = "flax", specifier = ">=0.12.11" },
@@ -4339,10 +4339,10 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.10.0" },
     { name = "sqlalchemy", marker = "extra == 'platform'", specifier = ">=2.0.0" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'platform'", specifier = ">=2.0.0" },
-    { name = "substrax", specifier = ">=0.1.50,<0.1.51" },
-    { name = "substrax", extras = ["mlflow"], marker = "extra == 'mlflow'", specifier = ">=0.1.50,<0.1.51" },
-    { name = "substrax", extras = ["modal"], marker = "extra == 'dev'", specifier = ">=0.1.50,<0.1.51" },
-    { name = "substrax", extras = ["notebooks", "testing"], marker = "extra == 'test'", specifier = ">=0.1.50,<0.1.51" },
+    { name = "substrax", specifier = ">=0.1.53,<0.1.54" },
+    { name = "substrax", extras = ["mlflow"], marker = "extra == 'mlflow'", specifier = ">=0.1.53,<0.1.54" },
+    { name = "substrax", extras = ["modal"], marker = "extra == 'dev'", specifier = ">=0.1.53,<0.1.54" },
+    { name = "substrax", extras = ["notebooks", "testing"], marker = "extra == 'test'", specifier = ">=0.1.53,<0.1.54" },
     { name = "tensorboard-plugin-profile", marker = "extra == 'profiling'", specifier = ">=2.20.6" },
     { name = "tensorflow", marker = "extra == 'profiling'", specifier = ">=2.20.0" },
     { name = "tensorly", specifier = ">=0.9.0" },
@@ -6010,11 +6010,11 @@ asyncio = [
 
 [[package]]
 name = "sqlparse"
-version = "0.6.0"
+version = "0.6.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5f/d3/3f06a1006f2261d1342aefb3c71eed02f5d4ca5bdbecd86ebc12ad38306e/sqlparse-0.6.0.tar.gz", hash = "sha256:113c35c75365ab9cc9c7231d68c6428fb11c085fc8e9eb1ad659b7ddbf6cd2b9", size = 178477, upload-time = "2026-08-13T19:16:06.396Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/e0/361c764ea58cc1a75f7b4b424a74b08449db8bfa5e9199c7275999fdd1b9/sqlparse-0.6.1.tar.gz", hash = "sha256:ca722573f848ff2d30e40ea30f53a104b7dea7635ea9285891263eb2c58fb6e7", size = 182236, upload-time = "2026-11-01T18:06:45.951Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/50/f00935da0ec7cbf325f8dc4f772ae46fbc7b672dd62876e73f0a94adda57/sqlparse-0.6.0-py3-none-any.whl", hash = "sha256:b861c0288ce2fa56209a9a6412d2e066ac664b3873b89c26c9d8415e8e32996f", size = 50070, upload-time = "2026-08-13T19:16:04.062Z" },
+    { url = "https://files.pythonhosted.org/packages/df/ff/2fee788e82e75be8f210c65c5d103bf44c880e3769c884652a4cd911b8ba/sqlparse-0.6.1-py3-none-any.whl", hash = "sha256:3be5a72d04c873d690d7c6dedd33d6fae2ef82759881ceec02fc2efd0cba564f", size = 51200, upload-time = "2026-11-01T18:06:47.434Z" },
 ]
 
 [[package]]
@@ -6064,7 +6064,7 @@ wheels = [
 
 [[package]]
 name = "substrax"
-version = "0.1.50"
+version = "0.1.53"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "chex" },
@@ -6076,9 +6076,9 @@ dependencies = [
     { name = "orbax-checkpoint" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/92/47/f87e0591822cf1d53ef01cbb3263adf5e6025365111aab956efd78deab07/substrax-0.1.50.tar.gz", hash = "sha256:ecaf41838cb3781bbeb9e9bfd0dfc5b9184e114ab509681bab2dcfea94d1d502", size = 312526, upload-time = "2026-12-22T01:28:55.542Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/d4/fef56b4dedda1979008dbee6ac21f20b9ddb6e4600a3143b0ac208459697/substrax-0.1.53.tar.gz", hash = "sha256:00a15166645df6822d4ca0e34d4c13b937e3fc24df80402254cd4271edd99a54", size = 324298, upload-time = "2026-12-22T21:11:13.324Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/db/c3/55d1b698b07eb802bbce6972e2f69c2bb8363f851f048a544562b5f7e9ef/substrax-0.1.50-py3-none-any.whl", hash = "sha256:d4fcd78704f88f8cf25de438a4cc8d97d390fde99d967712d28f95e113ea0648", size = 369485, upload-time = "2026-12-22T01:28:53.641Z" },
+    { url = "https://files.pythonhosted.org/packages/89/44/e16b9f4cbfa3ad380406fb405a92ba30b5c2a3fa0971116261cee9793d6d/substrax-0.1.53-py3-none-any.whl", hash = "sha256:82daf7a189fd62cf1f857e0120ec2c96667b2d4317c63bb8fd2d33ee52cd2b99", size = 383645, upload-time = "2026-12-22T21:11:11.614Z" },
 ]
 
 [package.optional-dependencies]
