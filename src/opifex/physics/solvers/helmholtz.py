@@ -77,7 +77,7 @@ def helmholtz_apply(
     Returns:
         Complex array :math:`(-\nabla^2 - k^2(\mathbf{r}))\psi` matching ``field.shape``.
     """
-    c_dtype = _complex_dtype_for(field.dtype)
+    c_dtype = _complex_dtype_for(promote_dtypes(field.dtype, jnp.asarray(k_sq).dtype))
     r_dtype = jnp.finfo(c_dtype).dtype
     psi = field.astype(c_dtype)
     k2 = jnp.asarray(k_sq, dtype=c_dtype)

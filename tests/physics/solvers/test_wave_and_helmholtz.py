@@ -317,12 +317,39 @@ class TestHelmholtzSolvers:
                     r_cslp = float(
                         jnp.linalg.norm(helmholtz_apply(psi_cslp_r, k_sq, (dx,)) - source)
                     )
-                    assert r_cbs <= req_rtol * s_norm + 8.0 * u_round * h_norm * float(
+                    # Solvers enforce Higham S1 stopping ||H psi - s|| <= rtol*||s|| + 4*u*||H||*||psi||.
+                    assert r_cbs <= req_rtol * s_norm + 4.0 * u_round * h_norm * float(
                         jnp.linalg.norm(psi_cbs_r)
                     )
-                    assert r_cslp <= req_rtol * s_norm + 8.0 * u_round * h_norm * float(
+                    assert r_cslp <= req_rtol * s_norm + 4.0 * u_round * h_norm * float(
                         jnp.linalg.norm(psi_cslp_r)
                     )
+
+    def test_helmholtz_apply_promotes_k_sq_and_transforms(self) -> None:
+        """``helmholtz_apply`` promotes ``field`` and ``k_sq`` dtypes and composes with jit/vmap/grad."""
+        with jax.enable_x64(True):
+            field = jnp.ones((8,), dtype=jnp.float32)
+            k_sq = jnp.full((8,), 1.0 + 1e-10j, dtype=jnp.complex128)
+            out = helmholtz_apply(field, k_sq, (0.1,))
+            assert out.dtype == jnp.complex128
+            eps64 = float(jnp.finfo(jnp.float64).eps)
+            assert abs(float(jnp.imag(out)[0]) - (-1e-10)) <= eps64 * 1e-10
+
+            # Compose cleanly with jit, vmap, and grad.
+            out_jit = jax.jit(lambda f, k2: helmholtz_apply(f, k2, (0.1,)))(field, k_sq)
+            assert out_jit.dtype == jnp.complex128
+            assert abs(float(jnp.imag(out_jit)[0]) - (-1e-10)) <= eps64 * 1e-10
+
+            batch_out = jax.jit(jax.vmap(lambda f: helmholtz_apply(f, k_sq, (0.1,))))(
+                jnp.stack([field, 2.0 * field], axis=0)
+            )
+            assert batch_out.shape == (2, 8)
+            assert batch_out.dtype == jnp.complex128
+
+            g_field = jax.jit(
+                jax.grad(lambda f: jnp.sum(jnp.abs(helmholtz_apply(f, k_sq, (0.1,))) ** 2))
+            )(field)
+            assert bool(jnp.all(jnp.isfinite(g_field)))
 
     def test_wave_rejects_concrete_nonpositive_jnp_dt_and_negative_alpha(self) -> None:
         """Concrete JAX scalar ``dt <= 0`` or ``alpha_0 < 0`` raises ValueError."""
