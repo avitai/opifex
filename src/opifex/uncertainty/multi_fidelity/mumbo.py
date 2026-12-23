@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from substrax.math import promote_dtypes, working_float_dtype
 
 from opifex.uncertainty.multi_fidelity.linear import (
     _augment_with_level,
@@ -78,7 +79,7 @@ def _gumbel_fit_and_sample(
     The quartiles are interpolated on 200 levels spanning five standard
     deviations beyond the grid.
     """
-    dtype = jnp.result_type(grid_means, grid_stds, jnp.float32)
+    dtype = working_float_dtype(grid_means, grid_stds)
     means_f = jnp.asarray(grid_means, dtype=dtype)
     stds_f = jnp.asarray(grid_stds, dtype=dtype)
     y_low = jnp.min(means_f - 5.0 * stds_f)
@@ -159,7 +160,7 @@ def _mumbo_information_gain(
         raise ValueError(
             f"num_quadrature_points must be odd and at least 3; got {num_quadrature_points}."
         )
-    dtype = jnp.result_type(correlation, gamma, jnp.float32)
+    dtype = working_float_dtype(correlation, gamma)
     rho = jnp.clip(jnp.asarray(correlation, dtype=dtype), -1.0, 1.0)
     gamma_f = jnp.asarray(gamma, dtype=dtype)
     floor = jnp.asarray(_PSEUDO_NOISE_FLOOR, dtype=dtype)
@@ -229,7 +230,7 @@ def mumbo_acquisition(
             f"candidate_levels must be 1-D of length {x_candidates.shape[0]}; "
             f"got shape {candidate_levels.shape}."
         )
-    dtype = jnp.result_type(x_candidates.dtype, jnp.float32)
+    dtype = working_float_dtype(x_candidates.dtype)
     x_cand = jnp.asarray(x_candidates, dtype=dtype)
     num_candidates = x_cand.shape[0]
     grid_key, gumbel_key = jax.random.split(rng_key)
@@ -300,7 +301,7 @@ def mumbo_acquisition(
             scaling_factors=state.scaling_factors,
             base_kernel_fn=state.base_kernel_fn,
         )
-        solve_dtype = jnp.result_type(k_train_c.dtype, state.cholesky.dtype)
+        solve_dtype = promote_dtypes(k_train_c.dtype, state.cholesky.dtype)
         v_solve = jax.scipy.linalg.solve_triangular(
             state.cholesky.astype(solve_dtype), k_train_c.T.astype(solve_dtype), lower=True
         )

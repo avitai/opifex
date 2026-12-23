@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import optax
 from jaxtyping import PyTree  # noqa: TC002
-from substrax.solver import is_successful
+from substrax.solver import is_successful, nan_when_false
 
 from opifex.optimization.l2o.core import Task  # noqa: TC001
 from opifex.optimization.l2o.optimizers import OptaxOptimizer, Optimizer
@@ -77,11 +77,11 @@ def bfgs_minimise(
     ok = is_successful(solution.status)
     raw_params = solution.fields["params"]
     best_params = jax.tree.map(
-        lambda leaf: jnp.where(ok, leaf, jnp.full_like(leaf, jnp.nan)),
+        lambda leaf: nan_when_false(ok, leaf),
         raw_params,
     )
     raw_loss = task.loss(raw_params, key)
-    final_loss = jnp.where(ok, raw_loss, jnp.asarray(jnp.nan, dtype=raw_loss.dtype))
+    final_loss = nan_when_false(ok, raw_loss)
     return best_params, final_loss
 
 

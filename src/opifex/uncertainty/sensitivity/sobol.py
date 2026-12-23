@@ -26,6 +26,7 @@ from typing import Literal, TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 from flax import struct
+from substrax.math import working_float_dtype
 
 from opifex.uncertainty.scientific.sampling import (
     _HALTON_PRIMES,
@@ -154,7 +155,7 @@ def sobol_indices(
         raise ValueError(f"num_samples must be positive; got {num_samples}.")
 
     dim = int(lower.shape[0])
-    dtype = jnp.result_type(lower, upper, jnp.float32)
+    dtype = working_float_dtype(lower, upper)
     lo = jnp.asarray(lower, dtype=dtype)
     hi = jnp.asarray(upper, dtype=dtype)
 

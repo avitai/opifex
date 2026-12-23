@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 from jaxtyping import Array  # noqa: TC002
 
@@ -17,7 +18,7 @@ def default_float_dtype() -> jnp.dtype:
     matching how raw ``jax.random.normal`` weights already promote under ``x64`` --
     instead of being pinned to ``float32`` by Flax's hardcoded default.
     """
-    return jnp.dtype(jnp.result_type(float))
+    return jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))
 
 
 def canonicalize_dtype(dtype: Any = jnp.float32) -> jnp.dtype:

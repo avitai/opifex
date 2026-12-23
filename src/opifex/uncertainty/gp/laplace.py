@@ -46,6 +46,7 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 from flax import struct
+from substrax.math import promote_dtypes
 
 from opifex.uncertainty.gp.exact import kernel_diagonal, rbf_kernel
 
@@ -162,7 +163,7 @@ def fit_laplace_gp(
     n = y_train.shape[0]
     k_train = kernel_fn(x_train, x_train, lengthscale=lengthscale, output_scale=output_scale)
     # The scan carry must keep the dtype the Newton step produces from the kernel and the targets.
-    dtype = jnp.result_type(k_train, y_train)
+    dtype = promote_dtypes(k_train, y_train)
     initial_f = jnp.zeros((n,), dtype=dtype)
     initial_objective = jnp.asarray(-jnp.inf, dtype=dtype)
     (f_final, _), _ = jax.lax.scan(

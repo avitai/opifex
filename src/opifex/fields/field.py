@@ -16,6 +16,7 @@ from enum import Enum
 
 import jax
 import jax.numpy as jnp
+from substrax.math import promote_dtypes
 
 
 class Extrapolation(Enum):
@@ -150,7 +151,7 @@ class CenteredGrid:
     @property
     def dx(self) -> jnp.ndarray:
         """Cell size in each dimension."""
-        dtype = jnp.result_type(self.values, 0.0)
+        dtype = promote_dtypes(self.values, 0.0)
         res = jnp.array(self.resolution, dtype=dtype)
         return self.box.size.astype(dtype) / res
 

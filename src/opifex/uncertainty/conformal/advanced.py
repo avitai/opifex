@@ -23,6 +23,8 @@ import jax
 import jax.numpy as jnp
 from calibrax.statistics import conformal_plus_ranks
 from flax import nnx, struct
+from substrax.math import working_float_dtype
+from substrax.solver import nan_when_false
 
 from opifex.uncertainty.conformal.scores import cqr_score, ipcw_conformal_quantile
 from opifex.uncertainty.types import (
@@ -49,7 +51,7 @@ def _plus_order_statistic_bounds(
 ) -> tuple[jax.Array, jax.Array]:
     """Compute Barber et al. (2021) finite-sample order-statistic interval bounds."""
     n = lower_candidates.shape[0]
-    dtype = jnp.result_type(lower_candidates, upper_candidates, jnp.float32)
+    dtype = working_float_dtype(lower_candidates, upper_candidates)
     lo_cand = jnp.asarray(lower_candidates, dtype=dtype)
     hi_cand = jnp.asarray(upper_candidates, dtype=dtype)
     out_shape = lo_cand.shape[1:]
@@ -121,7 +123,7 @@ def jackknife_plus_intervals(
             "loo_test_predictions leading dim must equal n_calib; "
             f"got {loo_test_predictions.shape[0]} vs {loo_val_predictions.shape[0]}."
         )
-    dtype = jnp.result_type(loo_val_predictions, loo_val_targets, loo_test_predictions, jnp.float32)
+    dtype = working_float_dtype(loo_val_predictions, loo_val_targets, loo_test_predictions)
     val_preds = jnp.asarray(loo_val_predictions, dtype=dtype)
     val_targets = jnp.asarray(loo_val_targets, dtype=dtype)
     test_preds = jnp.asarray(loo_test_predictions, dtype=dtype)
@@ -190,9 +192,7 @@ def cv_plus_intervals(
     n_folds, n_per_fold = fold_val_predictions.shape
     if n_folds * n_per_fold < 1:
         raise ValueError("fold_val_predictions must contain at least 1 calibration sample.")
-    dtype = jnp.result_type(
-        fold_val_predictions, fold_val_targets, fold_test_predictions, jnp.float32
-    )
+    dtype = working_float_dtype(fold_val_predictions, fold_val_targets, fold_test_predictions)
     val_preds = jnp.asarray(fold_val_predictions, dtype=dtype)
     val_targets = jnp.asarray(fold_val_targets, dtype=dtype)
     test_preds = jnp.asarray(fold_test_predictions, dtype=dtype)
@@ -291,9 +291,7 @@ def weighted_split_conformal_intervals(
     """
     if predictions.ndim != 1:
         raise ValueError(f"predictions must be a 1-D array; got shape {predictions.shape}.")
-    dtype = jnp.result_type(
-        calibration_scores, calibration_weights, predictions, test_weights, jnp.float32
-    )
+    dtype = working_float_dtype(calibration_scores, calibration_weights, predictions, test_weights)
     preds = jnp.asarray(predictions, dtype=dtype)
     w_test_arr = jnp.asarray(test_weights, dtype=dtype)
     if w_test_arr.ndim == 0:
@@ -408,7 +406,7 @@ def _cv_plus_cqr_bounds(
 ) -> tuple[jax.Array, jax.Array]:
     """Compute Barber et al. (2021) CV+ order-statistic bounds from OOF CQR scores."""
     n_per_fold = conformity_scores.shape[1]
-    dtype = jnp.result_type(conformity_scores, fold_test_lower, fold_test_upper, jnp.float32)
+    dtype = working_float_dtype(conformity_scores, fold_test_lower, fold_test_upper)
     scores_flat = jnp.asarray(conformity_scores, dtype=dtype).reshape((-1,))
     test_lo = jnp.asarray(fold_test_lower, dtype=dtype)
     test_hi = jnp.asarray(fold_test_upper, dtype=dtype)
@@ -449,13 +447,12 @@ def cv_plus_cqr_intervals(
         fold_val_lower, fold_val_upper, fold_val_targets
     )
     _validate_cv_plus_cqr_predict(fold_test_lower, fold_test_upper, num_folds=n_folds)
-    dtype = jnp.result_type(
+    dtype = working_float_dtype(
         fold_val_lower,
         fold_val_upper,
         fold_val_targets,
         fold_test_lower,
         fold_test_upper,
-        jnp.float32,
     )
     scores = cqr_score(
         lower=jnp.asarray(fold_val_lower, dtype=dtype),
@@ -526,7 +523,7 @@ class CrossConformalizedQuantileRegressor:
             fold_val_lower, fold_val_upper, fold_val_targets
         )
         conformal_plus_ranks(n_folds * n_per_fold, self.alpha)
-        dtype = jnp.result_type(fold_val_lower, fold_val_upper, fold_val_targets, jnp.float32)
+        dtype = working_float_dtype(fold_val_lower, fold_val_upper, fold_val_targets)
         scores = cqr_score(
             lower=jnp.asarray(fold_val_lower, dtype=dtype),
             upper=jnp.asarray(fold_val_upper, dtype=dtype),
@@ -617,7 +614,7 @@ def _assemble_factorized_log_ratios(
             "log_calibration_ratios (n_calib >= 1) and log_test_ratios (n_test,) must "
             f"be 1-D arrays; got {log_calibration_ratios.shape} and {log_test_ratios.shape}."
         )
-    dtype = jnp.result_type(log_calibration_ratios, log_test_ratios, jnp.float32)
+    dtype = working_float_dtype(log_calibration_ratios, log_test_ratios)
     cal_lr = jnp.asarray(log_calibration_ratios, dtype=dtype)
     test_lr = jnp.asarray(log_test_ratios, dtype=dtype)
     n_test = test_lr.shape[0]
@@ -657,7 +654,7 @@ def _resolve_feedback_log_ratio_matrix(
                 "swapped_log_ratios must be 2-D of shape (n_test, n_calib + 1) with "
                 f"n_calib >= 1; got shape {swapped_log_ratios.shape}."
             )
-        dtype = jnp.result_type(swapped_log_ratios, jnp.float32)
+        dtype = working_float_dtype(swapped_log_ratios)
         return jnp.asarray(swapped_log_ratios, dtype=dtype), "swapped"
 
     matrix = _assemble_factorized_log_ratios(log_calibration_ratios, log_test_ratios)
@@ -718,7 +715,7 @@ def feedback_covariate_shift_weights(
     row_sum = jnp.sum(unnorm, axis=-1, keepdims=True)
     safe_sum = jnp.where(row_sum > 0.0, row_sum, jnp.asarray(1.0, dtype=dtype))
     normalized = jnp.where(row_sum > 0.0, unnorm / safe_sum, jnp.zeros_like(unnorm))
-    normalized = jnp.where(has_nan, jnp.full_like(normalized, jnp.nan), normalized)
+    normalized = nan_when_false(~has_nan, normalized)
     return normalized[:, :-1], normalized[:, -1]
 
 
@@ -749,7 +746,7 @@ def boltzmann_log_density_ratios(scores: ArrayLike, *, beta: float) -> jax.Array
     arr = jnp.asarray(scores)
     if arr.ndim != 1 or arr.shape[0] < 1:
         raise ValueError(f"scores must be a non-empty 1-D array; got shape {arr.shape}.")
-    dtype = jnp.result_type(arr.dtype, jnp.float32)
+    dtype = working_float_dtype(arr.dtype)
     return jnp.asarray(beta_val, dtype=dtype) * arr.astype(dtype)
 
 
@@ -807,7 +804,7 @@ def feedback_covariate_shift_intervals(
             f"Log-ratio matrix shape {cal_weights.shape} must match "
             f"(n_test, n_calib) = {expected_shape}."
         )
-    dtype = jnp.result_type(calibration_scores, predictions, cal_weights, test_weights, jnp.float32)
+    dtype = working_float_dtype(calibration_scores, predictions, cal_weights, test_weights)
     scores_f = jnp.asarray(calibration_scores, dtype=dtype)
     preds_f = jnp.asarray(predictions, dtype=dtype)
     thresholds = jax.vmap(

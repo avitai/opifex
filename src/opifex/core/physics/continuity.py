@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 from calibrax.core import validate_scalar_numeric
 from jax.typing import ArrayLike
+from substrax.math import promote_dtypes
 
 
 BoundaryMode = Literal["interior", "periodic", "no_flux", "neumann", "zero"]
@@ -63,7 +64,7 @@ def extrapolation_to_boundary(extrapolation: object) -> PaddingBoundaryMode:
 
 def _floating_dtype(*arrays: jax.Array) -> jnp.dtype:
     """Resolve the working floating-point dtype, preserving bfloat16/float16 and x64."""
-    return jnp.result_type(*arrays, 0.0)
+    return promote_dtypes(*arrays, 0.0)
 
 
 def _validate_positive_scalar(value: float | ArrayLike, name: str) -> float | jax.Array:

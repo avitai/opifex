@@ -56,6 +56,8 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from substrax.math import promote_dtypes
+from substrax.solver import nan_when_false
 
 from opifex.linalg import safe_eigh
 
@@ -263,7 +265,7 @@ def exponential_and_gramian(
         to that step is zero, as in GPJax's ``Matern12SDE.discretise``, because the Gramian factor
         scales with ``sqrt(dt)``.
     """
-    dtype = jnp.result_type(drift, dispersion_factor, steps)
+    dtype = promote_dtypes(drift, dispersion_factor, steps)
     drift = jnp.asarray(drift, dtype=dtype)
     dispersion_factor = jnp.asarray(dispersion_factor, dtype=dtype)
     steps = jnp.asarray(steps, dtype=dtype)
@@ -305,8 +307,8 @@ def exponential_and_gramian(
     process_noises = 0.5 * (process_noises + jnp.swapaxes(process_noises, -1, -2))
     is_beyond_limit = (counts > _MAX_DOUBLINGS)[:, None, None]
     return (
-        jnp.where(is_beyond_limit, jnp.nan, exponentials),
-        jnp.where(is_beyond_limit, jnp.nan, process_noises),
+        nan_when_false(~is_beyond_limit, exponentials),
+        nan_when_false(~is_beyond_limit, process_noises),
     )
 
 

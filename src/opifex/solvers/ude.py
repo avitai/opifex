@@ -32,7 +32,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx, struct
 from jaxtyping import Array, Float
-from substrax.solver import is_successful, Status
+from substrax.solver import is_successful, nan_when_false, Status
 
 from opifex.core.solver.adjoint import DirectAdjoint, ForwardMode, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import infer_inexact_dtype
@@ -820,7 +820,7 @@ def tsit5_solve(
         valid_ts_status,
         jnp.asarray(int(Status.INITIAL_FAILURE), dtype=jnp.int32),
     )
-    ys = jnp.where(ts_valid, raw_ys, jnp.full_like(raw_ys, jnp.nan))
+    ys = nan_when_false(ts_valid, raw_ys)
     return Solution(
         fields={"y": ys, "t": ts_f},
         metrics={},
@@ -993,11 +993,7 @@ class UDESolver(nnx.Module):
         sol = self.solve(y0, t_obs)
         y_pred = sol.fields["y"]
         mse = jnp.mean((y_pred - jnp.asarray(y_obs, dtype=y_pred.dtype)) ** 2)
-        return jnp.where(
-            is_successful(sol.status),
-            mse,
-            jnp.asarray(jnp.nan, dtype=y_pred.dtype),
-        )
+        return nan_when_false(is_successful(sol.status), mse)
 
 
 def _solve_nnx_ode(

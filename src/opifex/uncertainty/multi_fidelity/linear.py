@@ -37,6 +37,7 @@ from collections.abc import Callable, Sequence
 import jax
 import jax.numpy as jnp
 from flax import struct
+from substrax.math import promote_dtypes, working_float_dtype
 
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
@@ -109,7 +110,7 @@ def linear_multi_fidelity_kernel(
             "scaling_factors length must equal num_levels-1: got "
             f"{sf_arr.shape[0]} for {num_levels} levels."
         )
-    dtype = jnp.result_type(x1.dtype, x2.dtype, ls_arr.dtype, os_arr.dtype, jnp.float32)
+    dtype = working_float_dtype(x1.dtype, x2.dtype, ls_arr.dtype, os_arr.dtype)
     ls_typed = ls_arr.astype(dtype)
     os_typed = os_arr.astype(dtype)
     sf_typed = sf_arr.astype(dtype)
@@ -184,7 +185,7 @@ class LinearMultiFidelityGPState:
 
 def _augment_with_level(x: jax.Array, level: int) -> jax.Array:
     """Append a constant fidelity-level column to ``x`` preserving floating dtype."""
-    dtype = jnp.result_type(x.dtype, jnp.float32)
+    dtype = working_float_dtype(x.dtype)
     level_column = jnp.full((x.shape[0], 1), float(level), dtype=dtype)
     return jnp.concatenate([x.astype(dtype), level_column], axis=1)
 
@@ -271,7 +272,7 @@ def _linear_mf_diagonal(
     os_arr = jnp.asarray(output_scales)
     sf_arr = jnp.asarray(scaling_factors)
     validate_target_level(target_level, ls_arr.shape[0])
-    dtype = jnp.result_type(x_test.dtype, ls_arr.dtype, os_arr.dtype, jnp.float32)
+    dtype = working_float_dtype(x_test.dtype, ls_arr.dtype, os_arr.dtype)
     inputs = x_test.astype(dtype)
     ls_typed = ls_arr.astype(dtype)
     os_typed = os_arr.astype(dtype)
@@ -327,8 +328,8 @@ def predict_linear_multi_fidelity_gp(
         scaling_factors=state.scaling_factors,
         base_kernel_fn=state.base_kernel_fn,
     )
-    out_dtype = jnp.result_type(x_test.dtype, jnp.float32)
-    solve_dtype = jnp.result_type(k_cross.dtype, state.cholesky.dtype)
+    out_dtype = working_float_dtype(x_test.dtype)
+    solve_dtype = promote_dtypes(k_cross.dtype, state.cholesky.dtype)
     mean = (k_cross.astype(solve_dtype) @ state.alpha.astype(solve_dtype)).astype(out_dtype)
     v_solve = jax.scipy.linalg.solve_triangular(
         state.cholesky.astype(solve_dtype), k_cross.T.astype(solve_dtype), lower=True

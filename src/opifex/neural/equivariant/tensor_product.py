@@ -27,6 +27,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
+from substrax.math import promote_dtypes
 
 from opifex.geometry.algebra.wigner import clebsch_gordan
 from opifex.neural.equivariant._assembly import from_chunks
@@ -171,7 +172,7 @@ class FullyConnectedTensorProduct(nnx.Module):
         chunks_x = x.chunks
         chunks_y = y.chunks
         leading_shape = jnp.broadcast_shapes(x.array.shape[:-1], y.array.shape[:-1])
-        dtype = jnp.result_type(x.array.dtype, y.array.dtype)
+        dtype = promote_dtypes(x.array.dtype, y.array.dtype)
         accumulators: list[jax.Array | None] = [None] * len(self.irreps_out.blocks)
         for path in range(len(self._path_out)):
             i1 = self._path_in1[path]
@@ -344,7 +345,7 @@ class ChannelwiseTensorProduct(nnx.Module):
         chunks_x = x.chunks
         chunks_y = y.chunks
         leading_shape = jnp.broadcast_shapes(x.array.shape[:-1], y.array.shape[:-1])
-        dtype = jnp.result_type(x.array.dtype, y.array.dtype, weights.dtype)
+        dtype = promote_dtypes(x.array.dtype, y.array.dtype, weights.dtype)
         accumulators: list[jax.Array | None] = [None] * len(self.irreps_out.blocks)
         for path in range(len(self._path_out)):
             i1 = self._path_in1[path]

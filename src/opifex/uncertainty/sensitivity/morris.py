@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 from flax import struct
-from substrax.math import safe_sqrt
+from substrax.math import safe_sqrt, working_float_dtype
 
 
 if TYPE_CHECKING:
@@ -216,7 +216,7 @@ def morris_screening(
         )
 
     dim = int(lower.shape[0])
-    dtype = jnp.result_type(lower, upper, jnp.float32)
+    dtype = working_float_dtype(lower, upper)
     lo = jnp.asarray(lower, dtype=dtype)
     hi = jnp.asarray(upper, dtype=dtype)
     scale = hi - lo

@@ -28,6 +28,8 @@ from calibrax.statistics import (
     decimal_fraction,
     minimum_conformal_calibration_size,
 )
+from substrax.math import working_float_dtype
+from substrax.solver import nan_when_false
 
 
 def absolute_residual_score(*, predictions: jax.Array, targets: jax.Array) -> jax.Array:
@@ -97,13 +99,12 @@ def conformal_quantile(*, scores: jax.Array, alpha: float) -> jax.Array:
         raise ValueError(f"scores must be a non-empty 1-D array; got shape {scores.shape}.")
     n = scores.shape[0]
     needed_rank = conformal_quantile_rank(n, alpha)
-    dtype = jnp.result_type(scores, jnp.float32)
+    dtype = working_float_dtype(scores)
     scores_f = jnp.asarray(scores, dtype=dtype)
     has_nan = jnp.any(jnp.isnan(scores_f))
-    nan_val = jnp.asarray(jnp.nan, dtype=dtype)
     if needed_rank > n:
-        return jnp.where(has_nan, nan_val, jnp.asarray(jnp.inf, dtype=dtype))
-    return jnp.where(has_nan, nan_val, jnp.sort(scores_f)[needed_rank - 1])
+        return nan_when_false(~has_nan, jnp.asarray(jnp.inf, dtype=dtype))
+    return nan_when_false(~has_nan, jnp.sort(scores_f)[needed_rank - 1])
 
 
 def signed_lower_residual_score(
@@ -137,7 +138,7 @@ def signed_lower_residual_score(
     """
     if scale_floor <= 0.0:
         raise ValueError(f"scale_floor must be strictly positive; got {scale_floor!r}.")
-    dtype = jnp.result_type(predictions, targets, jnp.float32)
+    dtype = working_float_dtype(predictions, targets)
     preds = jnp.asarray(predictions, dtype=dtype)
     targs = jnp.asarray(targets, dtype=dtype)
 
@@ -179,7 +180,7 @@ def effective_sample_size(weights: jax.Array) -> jax.Array:
     """
     w = weights if isinstance(weights, jax.Array) else jnp.asarray(weights)
     with jax.numpy_dtype_promotion("standard"):
-        dtype = jnp.result_type(w.dtype, jnp.float32)
+        dtype = working_float_dtype(w.dtype)
     w_f = w if w.dtype == dtype else w.astype(dtype)
     zero = jnp.zeros((), dtype=dtype)
     sum_w = jnp.sum(w_f)
@@ -358,7 +359,7 @@ def ipcw_conformal_quantile(
     )
     n_total = scores.shape[0]
     rank_table = _lookup_active_rank_table(n_total, alpha)
-    dtype = jnp.result_type(scores, calibration_weights, test_weight, jnp.float32)
+    dtype = working_float_dtype(scores, calibration_weights, test_weight)
     scores_f = jnp.asarray(scores, dtype=dtype)
     weights_f = jnp.asarray(calibration_weights, dtype=dtype)
     w_test = jnp.asarray(test_weight, dtype=dtype)
@@ -405,4 +406,4 @@ def ipcw_conformal_quantile(
     idx = jnp.where(jnp.any(reached), jnp.argmax(reached), sorted_scores.shape[0] - 1)
     idx = jnp.where(all_pos_equal, rank_table[n_active] - jnp.int32(1), idx)
     quantile = jnp.where(total > 0.0, sorted_scores[idx], jnp.asarray(jnp.inf, dtype=dtype))
-    return jnp.where(has_invalid, jnp.asarray(jnp.nan, dtype=dtype), quantile)
+    return nan_when_false(~has_invalid, quantile)

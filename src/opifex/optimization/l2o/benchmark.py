@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 import optax
+from substrax.solver import nan_when_false
 
 from opifex.optimization.l2o.baselines import loss_curve
 from opifex.optimization.l2o.optimizers import OptaxOptimizer
@@ -134,7 +135,7 @@ def benchmark_on_held_out_tasks(  # noqa: PLR0913 - distinct benchmark knobs
         return learned_curve, baseline_curve, speedup
 
     learned_curves, baseline_curves, speedups = jax.vmap(per_task)(task_keys)
-    finite_speedups = jnp.where(jnp.isfinite(speedups), speedups, jnp.nan)
+    finite_speedups = nan_when_false(jnp.isfinite(speedups), speedups)
     return {
         "learned_curve_mean": jnp.mean(learned_curves, axis=0),
         "baseline_curve_mean": jnp.mean(baseline_curves, axis=0),

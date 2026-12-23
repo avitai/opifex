@@ -28,7 +28,7 @@ import jax.numpy as jnp
 from flax import struct
 from jax.core import Tracer
 from substrax.jacobians import materialize_linear_map
-from substrax.math import safe_norm
+from substrax.math import safe_norm, working_float_dtype
 
 
 if TYPE_CHECKING:
@@ -186,7 +186,7 @@ def jacobian_identifiability(
     p_raw = jnp.asarray(params)
     if p_raw.ndim != 1 or p_raw.shape[0] < 1:
         raise ValueError(f"params must be a non-empty 1-D array; got shape {p_raw.shape}.")
-    dtype = jnp.result_type(p_raw.dtype, jnp.float32)
+    dtype = working_float_dtype(p_raw.dtype)
     p = p_raw.astype(dtype)
     n_params = int(p.shape[0])
 

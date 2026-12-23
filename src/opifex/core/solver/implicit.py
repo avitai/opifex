@@ -75,11 +75,12 @@ import jax.scipy.linalg as jsp_linalg
 import numpy as np
 from jax.flatten_util import ravel_pytree
 from substrax.jacobians import materialize_linear_map
-from substrax.math import pow2_divisor
+from substrax.math import pow2_divisor, promote_dtypes
 from substrax.solver import (
     guard_nonfinite_tangents,
     guard_unconverged_tangents,
     is_successful,
+    nan_when_false,
     Status,
 )
 
@@ -240,7 +241,7 @@ def infer_inexact_dtype(*pytrees: Any) -> jnp.dtype:
     inexact_leaves = [leaf for leaf in jax.tree.leaves(pytrees) if _is_inexact_leaf(leaf)]
     if not inexact_leaves:
         return jnp.dtype(jnp.float32)
-    res_dtype = jnp.dtype(jnp.result_type(*inexact_leaves))
+    res_dtype = jnp.dtype(promote_dtypes(*inexact_leaves))
     if jnp.issubdtype(res_dtype, jnp.complexfloating):
         return res_dtype
     return res_dtype if res_dtype.itemsize >= 4 else jnp.dtype(jnp.float32)
@@ -328,7 +329,7 @@ def _finalize_rhs_lane(
         jnp.zeros_like(b_vec),
     )
     invalid = has_nonfinite | (active & (~is_valid))
-    return jnp.where(invalid, jnp.full_like(b_vec, jnp.nan), scaled_sol)
+    return nan_when_false(~invalid, scaled_sol)
 
 
 def _wrap_iterative_tangent_solve(

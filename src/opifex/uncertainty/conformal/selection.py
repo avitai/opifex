@@ -30,6 +30,8 @@ from calibrax.statistics import (
     discrete_bh_count_thresholds,
 )
 from flax import struct
+from substrax.math import as_bool_mask, promote_dtypes, working_float_dtype
+from substrax.solver import nan_when_false
 
 from opifex.uncertainty.conformal.scores import ipcw_conformal_quantile
 
@@ -87,7 +89,7 @@ def _as_1d_float(values: ArrayLike, *, name: str) -> jax.Array:
     arr = jnp.asarray(values)
     if arr.ndim != 1 or arr.shape[0] < 1:
         raise ValueError(f"{name} must be a non-empty 1-D array; got shape {arr.shape}.")
-    dtype = jnp.result_type(arr.dtype, jnp.float32)
+    dtype = working_float_dtype(arr.dtype)
     return arr.astype(dtype)
 
 
@@ -159,7 +161,7 @@ def _resolve_null_specification(
     if (cal_outcomes is None) != (outcome_threshold is None):
         raise ValueError("cal_outcomes and outcome_threshold must be provided together.")
     if cal_null_mask is not None:
-        null_mask = jnp.asarray(cal_null_mask).ravel().astype(bool)
+        null_mask = as_bool_mask(cal_null_mask).ravel()
         if null_mask.size != cal_size:
             raise ValueError(
                 f"Shape mismatch: cal_scores has {cal_size} elements, "
@@ -261,9 +263,9 @@ def conformal_fdr_selection(
 
     cal_raw = jnp.asarray(cal_scores)
     test_raw = jnp.asarray(test_scores)
-    score_dtype = jnp.result_type(cal_raw.dtype, test_raw.dtype, jnp.float32)
+    score_dtype = working_float_dtype(cal_raw.dtype, test_raw.dtype)
     if cal_outcomes is not None:
-        score_dtype = jnp.result_type(score_dtype, jnp.asarray(cal_outcomes).dtype)
+        score_dtype = promote_dtypes(score_dtype, jnp.asarray(cal_outcomes).dtype)
     cal = cal_raw.astype(score_dtype).ravel()
     test = test_raw.astype(score_dtype)
     test_flat = test.ravel()
@@ -314,7 +316,7 @@ def conformal_fdr_selection(
     denom_arr = jnp.asarray(denom, dtype=score_dtype)
     safe_denom = jnp.where(has_nulls, denom_arr, jnp.asarray(1.0, dtype=score_dtype))
     raw_p = one_plus_c.astype(score_dtype) / safe_denom
-    p_flat = jnp.where(valid, raw_p, jnp.asarray(jnp.nan, dtype=score_dtype))
+    p_flat = nan_when_false(valid, raw_p)
     q_flat = benjamini_hochberg_adjust(p_flat)
 
     return ConformalSelectionResult(
@@ -363,7 +365,7 @@ def jomi_post_selection_lower_bound(
     c_pred = _as_1d_float(cal_predictions, name="cal_predictions")
     c_targ = _as_1d_float(cal_targets, name="cal_targets")
     t_pred = _as_1d_float(test_predictions, name="test_predictions")
-    sel_mask = jnp.asarray(cal_selected_mask, dtype=bool)
+    sel_mask = as_bool_mask(cal_selected_mask)
     if sel_mask.ndim != 1 or sel_mask.shape != c_pred.shape or c_targ.shape != c_pred.shape:
         raise ValueError(
             "cal_predictions, cal_targets, and cal_selected_mask must share the same 1-D "
@@ -377,7 +379,7 @@ def jomi_post_selection_lower_bound(
                 f"cal_weights shape {weights_arr.shape} must match cal_predictions {c_pred.shape}."
             )
 
-    dtype = jnp.result_type(c_pred.dtype, c_targ.dtype, t_pred.dtype, jnp.float32)
+    dtype = working_float_dtype(c_pred.dtype, c_targ.dtype, t_pred.dtype)
     residuals = c_pred.astype(dtype) - c_targ.astype(dtype)
     q_val = _masked_conformal_upper_quantile(
         scores=residuals,
@@ -432,7 +434,7 @@ def _four_world_deferred_lcb_single(
 
     thresh_arr = jnp.asarray(ctx.outcome_threshold, dtype=dtype)
     combined = jnp.where(l_0 <= thresh_arr, l_0, jnp.maximum(thresh_arr, l_1))
-    return jnp.where(jnp.isnan(l_0) | jnp.isnan(l_1), jnp.asarray(jnp.nan, dtype=dtype), combined)
+    return nan_when_false(~(jnp.isnan(l_0) | jnp.isnan(l_1)), combined)
 
 
 def jomi_fdr_deferred_lower_bound(
@@ -491,7 +493,7 @@ def jomi_fdr_deferred_lower_bound(
             f"test_scores and test_predictions must match in shape; got {t_s.shape} vs {t_p.shape}."
         )
 
-    dtype = jnp.result_type(c_s.dtype, c_p.dtype, c_y.dtype, t_s.dtype, t_p.dtype, jnp.float32)
+    dtype = working_float_dtype(c_s.dtype, c_p.dtype, c_y.dtype, t_s.dtype, t_p.dtype)
     c_s = c_s.astype(dtype)
     c_p = c_p.astype(dtype)
     c_y = c_y.astype(dtype)
@@ -531,7 +533,7 @@ def jomi_fdr_deferred_lower_bound(
         alpha=alpha,
     )
     lcbs = jax.vmap(lambda ts, tp: _four_world_deferred_lcb_single(ts, tp, ctx))(t_s, t_p)
-    return jnp.where(has_nan, jnp.asarray(jnp.nan, dtype=dtype), lcbs)
+    return nan_when_false(~has_nan, lcbs)
 
 
 __all__ = [

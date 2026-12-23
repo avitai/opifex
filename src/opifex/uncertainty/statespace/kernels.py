@@ -36,6 +36,7 @@ from enum import StrEnum
 
 import jax
 import jax.numpy as jnp
+from substrax.math import promote_dtypes
 from tensorflow_probability.substrates.jax.math import bessel_ive
 
 from opifex.uncertainty.statespace._gramian import diffusion_factor, exponential_and_gramian
@@ -116,7 +117,7 @@ class StateSpaceKernel:
             diffusion=diffusion,
             measurement=measurement,
             stationary_cov=stationary_cov,
-            transition_parameters=jnp.zeros((0,), dtype=jnp.result_type(feedback)),
+            transition_parameters=jnp.zeros((0,), dtype=promote_dtypes(feedback)),
             transition_family=(
                 _TransitionFamily.GENERIC
                 if state_transition is None
@@ -261,7 +262,7 @@ class StateSpaceKernel:
             # Balance companion-form Matérn coordinates by D = diag(1, lam, ..., lam^(n-1))
             # (Parlett & Reinsch 1969; Krämer & Hennig 2024) so the scaled drift D^{-1} F D
             # and dispersion D^{-1} B stay lengthscale-independent during float32 QR doubling.
-            dtype = jnp.result_type(self.feedback, steps)
+            dtype = promote_dtypes(self.feedback, steps)
             lam = jnp.asarray(self.transition_parameters[0], dtype=dtype)
             scales = lam ** jnp.arange(self.state_dim, dtype=dtype)
             inv_scales = 1.0 / scales
@@ -296,7 +297,7 @@ class StateSpaceKernel:
 
 def _is_float64(*arrays: jax.Array) -> bool:
     """Return whether the arrays combine to float64; the dtype is static while tracing."""
-    return jnp.result_type(*arrays) == jnp.float64
+    return promote_dtypes(*arrays) == jnp.float64
 
 
 def _assign_fields(kernel: StateSpaceKernel, **fields: object) -> None:
@@ -320,7 +321,7 @@ def _matern12_transition(dt: jax.Array, rate: jax.Array) -> jax.Array:
 def _matern32_transition(dt: jax.Array, lam: jax.Array) -> jax.Array:
     """Closed-form Matern-3/2 transition ``exp(F dt)`` (Särkkä & Solin 2019)."""
     return jnp.exp(-dt * lam) * (
-        dt * jnp.asarray([[lam, 1.0], [-(lam**2.0), -lam]]) + jnp.eye(2, dtype=jnp.result_type(lam))
+        dt * jnp.asarray([[lam, 1.0], [-(lam**2.0), -lam]]) + jnp.eye(2, dtype=promote_dtypes(lam))
     )
 
 
@@ -336,7 +337,7 @@ def _matern52_transition(dt: jax.Array, lam: jax.Array) -> jax.Array:
                 [lam**3 * (0.5 * dtlam - 1.0), lam**2 * (dtlam - 3), lam * (0.5 * dtlam - 2.0)],
             ]
         )
-        + jnp.eye(3, dtype=jnp.result_type(lam))
+        + jnp.eye(3, dtype=promote_dtypes(lam))
     )
 
 
@@ -376,7 +377,7 @@ def _matern72_transition(dt: jax.Array, lam: jax.Array) -> jax.Array:
                 ],
             ]
         )
-        + jnp.eye(4, dtype=jnp.result_type(lam))
+        + jnp.eye(4, dtype=promote_dtypes(lam))
     )
 
 
@@ -526,13 +527,15 @@ def periodic_kernel(
     harmonic_indices = jnp.arange(order + 1)
     state_size = 2 * (order + 1)
     bessel_factors = bessel_ive(
-        jnp.asarray(harmonic_indices, dtype=jnp.result_type(float)),
-        jnp.asarray(1.0 / lengthscale**2, dtype=jnp.result_type(float)),
+        jnp.asarray(harmonic_indices, dtype=jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))),
+        jnp.asarray(
+            1.0 / lengthscale**2, dtype=jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))
+        ),
     )
     q2 = jnp.concatenate([jnp.asarray([1.0]), 2.0 * jnp.ones(order)]) * variance * bessel_factors
     return StateSpaceKernel._with_closed_form(
         feedback=jnp.kron(
-            jnp.diag(harmonic_indices.astype(jnp.result_type(float))),
+            jnp.diag(harmonic_indices.astype(jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_)))),
             jnp.asarray([[0.0, -omega], [omega, 0.0]]),
         ),
         noise_effect=jnp.eye(state_size),
@@ -563,7 +566,7 @@ def i0e_vector(orders: jax.Array, argument: float) -> jax.Array:
         DeprecationWarning,
         stacklevel=2,
     )
-    dtype = jnp.result_type(float)
+    dtype = jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.float_))
     return bessel_ive(jnp.asarray(orders, dtype=dtype), jnp.asarray(argument, dtype=dtype))
 
 

@@ -19,6 +19,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from substrax.math import as_bool_mask
 
 from opifex.uncertainty.assimilation.state import AssimilationState  # noqa: TC001
 from opifex.uncertainty.statespace import (
@@ -102,7 +103,7 @@ def observation_matrix_from_mask(mask: jax.Array, state_dim: int) -> jax.Array:
         ``H`` of shape ``(num_observed, state_dim)`` whose rows are the
         canonical basis vectors of the observed dimensions.
     """
-    return jnp.eye(state_dim)[jnp.asarray(mask, dtype=bool)]
+    return jnp.eye(state_dim)[as_bool_mask(mask)]
 
 
 def sequential_update(

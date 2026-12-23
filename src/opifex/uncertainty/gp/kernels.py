@@ -39,6 +39,7 @@ from collections.abc import Callable  # noqa: TC003 — kept eager for consisten
 import jax
 import jax.numpy as jnp
 import optax
+from substrax.math import promote_dtypes, working_float_dtype
 
 from opifex.uncertainty.gp._validation import nonpositive_message, PositiveScalar
 from opifex.uncertainty.gp.exact import rbf_kernel
@@ -946,8 +947,8 @@ def _carma_acvf(
     sigma = beta[0]
     normalised_beta = beta / sigma
 
-    real_dtype = jnp.result_type(alpha.dtype, beta.dtype, jnp.float32)
-    complex_dtype = jnp.result_type(real_dtype, 1j)
+    real_dtype = working_float_dtype(alpha.dtype, beta.dtype)
+    complex_dtype = promote_dtypes(real_dtype, 1j)
     ar_roots_complex = ar_roots.astype(complex_dtype)
     num_left = jnp.zeros(p, dtype=complex_dtype)
     num_right = jnp.zeros(p, dtype=complex_dtype)
@@ -1021,7 +1022,7 @@ def carma_kernel(
             "CARMA(p, q) requires q + 1 ≤ p (Kelly+ 2014 Eq. 1); "
             f"got len(beta) = {beta.shape[0]} > len(alpha) = {alpha.shape[0]}."
         )
-    coeff_dtype = jnp.result_type(alpha.dtype, beta.dtype, jnp.float32)
+    coeff_dtype = working_float_dtype(alpha.dtype, beta.dtype)
     augmented_alpha = jnp.append(alpha.astype(coeff_dtype), jnp.asarray(1.0, dtype=coeff_dtype))
     ar_roots = _carma_roots(augmented_alpha)
     acf = _carma_acvf(ar_roots=ar_roots, alpha=alpha, beta=beta)
@@ -1040,7 +1041,7 @@ def carma_kernel(
         # Per-component contribution: acf[j] * exp(ar_roots[j] * tau).
         # Promote complex precision from the working real dtype (complex64 for float32,
         # complex128 for float64) so float64 lags are not truncated to float32.
-        work_complex = jnp.result_type(tau.dtype, ar_roots.dtype, acf.dtype, 1j)
+        work_complex = promote_dtypes(tau.dtype, ar_roots.dtype, acf.dtype, 1j)
         ar_roots_complex = ar_roots.astype(work_complex)
         acf_complex = acf.astype(work_complex)
         exponents = ar_roots_complex[None, None, :] * tau[..., None].astype(work_complex)
