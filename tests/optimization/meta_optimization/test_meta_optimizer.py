@@ -46,6 +46,19 @@ class TestMetaOptimizerInit:
         )
         assert float(jnp.asarray(opt.learning_rate_schedule(100))) == pytest.approx(1e-6, rel=1e-5)
 
+        # Sub-1e-6 initial learning rate must not be clamped upward by an obsolete floor.
+        small_cfg = MetaOptimizerConfig(
+            meta_algorithm="adaptive_lr",
+            base_optimizer="adam",
+            meta_learning_rate=1e-8,
+            performance_tracking=False,
+        )
+        small_opt = MetaOptimizer(small_cfg, rngs=nnx.Rngs(1))
+        assert float(jnp.asarray(small_opt.learning_rate_schedule(0))) == pytest.approx(
+            1e-8, rel=1e-6
+        )
+        assert float(jnp.asarray(small_opt.learning_rate_schedule(100))) <= 1e-8
+
     def test_creates_with_l2o(self, l2o_config):
         """Initializes L2O engine when algorithm is 'l2o'."""
         opt = MetaOptimizer(l2o_config, rngs=nnx.Rngs(0))

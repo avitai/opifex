@@ -71,9 +71,10 @@ class MetaOptimizer:
         else:
             self.l2o_engine = None
 
-        # Optax cosine annealing schedule matching period=100, final_lr=1e-6
+        # Optax cosine annealing schedule matching period=100, final_lr=min(1e-6, lr)
+        # so sub-1e-6 learning rates never ramp upward.
         lr = config.meta_learning_rate
-        alpha_ratio = (_BASE_COSINE_MIN_LR / lr) if lr > 0.0 else 0.0
+        alpha_ratio = min(_BASE_COSINE_MIN_LR / lr, 1.0) if lr > 0.0 else 0.0
         self.learning_rate_schedule: optax.Schedule = optax.cosine_decay_schedule(
             init_value=lr,
             decay_steps=_BASE_COSINE_DECAY_STEPS,

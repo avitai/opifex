@@ -26,25 +26,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schedules).
 - `opifex.optimization.meta_optimization.meta_optimizer`: renamed
   `MetaOptimizer.learning_rate_scheduler` to `learning_rate_schedule` (backed by
-  `optax.cosine_decay_schedule`).
+  `optax.cosine_decay_schedule` with `alpha = min(1e-6 / lr, 1.0)`, removing the obsolete
+  `min_lr=1e-8` floor so sub-`1e-6` learning rates never ramp upward).
 - `opifex.core.spectral`: relocated `RealSphericalHarmonicTransform`,
   `SHTCollectiveStrategy`, and `quadrature_nodes_and_weights` into `opifex.core.spectral`
   (removing the legacy exports from `opifex.neural.operators`, `opifex.neural.operators.fno`,
-  and `opifex.neural.operators.fno.spherical`), exported `validate_mesh_axes`, and unified
-  FFT and Tucker decomposition helpers across neural operators.
+  and `opifex.neural.operators.fno.spherical`), exported `wavenumber_axes` and
+  `wavenumber_squared` alongside `wavenumber_grid` (plus module-level
+  `opifex.core.spectral.sht.validate_mesh_axes`), and unified FFT and Tucker decomposition
+  helpers across neural operators.
 - `opifex.neural.atomistic`: replaced `LoRALinear` (and `effective_kernel`) with `ScaledLoRA`
   wrapping `flax.nnx.LoRA` over a shared base `nnx.Linear` with `alpha / rank` scaling and
-  `FineTuneConfig` defaults. This changes the adapter parameter tree (`lora.lora_a` /
-  `lora.lora_b` instead of `lora_a` / `lora_b`, invalidating saved LoRA checkpoints) and
+  `FineTuneConfig` defaults. This changes the adapter parameter tree (`base_module/kernel`
+  instead of `base/kernel`, `lora.lora_a` / `lora.lora_b` instead of `lora_a` / `lora_b`,
+  and `nnx.LoRAParam` instead of `nnx.Param`, invalidating saved LoRA checkpoints) and
   switches `lora_a` initialization from `1e-3 * N(0, 1)` to Flax's `he_uniform`; removed
   `ParamEMA` in favor of `optax.incremental_update` in `opifex.neural.atomistic.training`.
 - `opifex.neural.quantum.neural_xc`: removed custom `MultiHeadAttention` in favor of
   `flax.nnx.MultiHeadAttention` with `precision_preserving_dot_product_attention`.
 - `opifex.neural.operators.fno.tensorly_integration`: removed `benchmark_tensorly_integration`
-  and `MemoryOptimalContractions.contract_tucker_spectral`, and changed
-  `TensorLyEnhancedDecomposition` parameter layout to explicit real/imaginary leaves
-  (`core_real`, `core_imag`, `factors_real`, `factors_imag`), which invalidates saved
-  checkpoints of that module.
+  and `MemoryOptimalContractions`, and changed `TensorLyEnhancedDecomposition` parameter
+  layout to explicit real/imaginary leaves (`core_real`, `core_imag`, `factors_real`,
+  `factors_imag`), which invalidates saved checkpoints of that module.
 - `opifex.uncertainty.linalg.funm`: changed `funm_arnoldi` from taking a scalar `matfun` to a
   pluggable dense matrix function `dense_funm` (defaulting to GPU-safe `dense_funm_pade_exp`).
 
@@ -59,13 +62,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tracking for S1/S3 stopping checks.
 - `opifex.solvers.imex_ark` and `opifex.solvers.stiff_ode`: added tableau-driven additive
   Runge-Kutta IMEX solvers (`ARS343`, `KenCarp3`, `KenCarp4`, `SIL3`, `ImexArkTableau`,
-  `LinearSolverKind`, `SplitInitialValueProblem`, `solve_imex_ode`) with selectable `"dense"`
-  or matrix-free `"gmres"` stage solves (including `gmres_restart`, `gmres_max_cycles`,
-  `gmres_rtol`, and `gmres_preconditioner`), real-split chord-Newton for non-holomorphic
-  complex implicit fields, Hairer–Wanner `y`-space stage convergence checks reporting
-  `Status.MAX_ITERS` across IMEX-ARK and `Kvaerno3`, and exported shared scan helpers
-  (`StiffScanSchedule`, `check_chord_newton_step`, `execute_stiff_scan`, `grid_time_at_index`,
-  `validate_stiff_schedule`).
+  `ImexLinearSolverKind`, `SplitInitialValueProblem`, `solve_imex_ode`, re-exported from
+  `opifex.solvers`) with selectable `"dense"` or matrix-free `"gmres"` stage solves
+  (including `gmres_restart`, `gmres_max_cycles`, `gmres_rtol`, and `gmres_preconditioner`),
+  real-split `z`-space chord-Newton for non-holomorphic complex implicit fields, and shared
+  module-level helpers in `opifex.solvers.stiff_ode` (`StiffScanSchedule`,
+  `default_chord_newton_tolerances`, `solve_chord_newton_stage`, `execute_stiff_scan`,
+  `grid_time_at_index`, `validate_stiff_schedule`) enforcing Hairer–Wanner IV.8
+  contraction-rate convergence and reporting distinct `substrax.solver.Status` codes
+  (`NONFINITE`, `LINEAR_SOLVE_FAILED`, `CONVERGENCE_FAILURE`, `MAX_ITERS`) across IMEX-ARK
+  and `Kvaerno3` (both main and event-driven paths).
 - `opifex.fields.remapping`: added Taylor (2024) Sterbenz-shifted conservative remapping
   (`SeparableRemapper`, `ELLPACKRemapper`, `RemapCorrection`, `conservative_remap`) defaulting
   to true-area conserving `"uniform"` post-correction plus `"anomaly"`, `"multiplicative"`,
@@ -83,7 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `jax.lax.custom_linear_solve(symmetric=True)`); and CSLP right-preconditioned GMRES
   (`helmholtz_cslp_solve`).
 - `opifex.uncertainty.linalg.funm`: added first-order Daleckii-Krein divided-difference
-  `custom_jvp` with local per-pair `eps^(1/3)` midpoint switching on `dense_funm_sym_eigh`,
+  `custom_jvp` on `dense_funm_sym_eigh` using closed-form kernels for `jnp.log`, `jnp.sqrt`,
+  and `jnp.exp` plus a cancellation-balanced midpoint switch for general scalar functions,
   CUDA-compatible `dense_funm_pade_exp`, CPU-only `dense_funm_schur`, and two-pass ICGS
   Arnoldi orthogonalization.
 
@@ -118,9 +125,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `opifex.uncertainty.gp.kernels`: delegated primal evaluation and removed the zero-lag
   `jnp.maximum` subgradient kink in Matérn-3/2 and Matérn-5/2 `custom_jvp` rules so 2nd- and
   4th-order zero-lag autodiff matches closed-form derivatives.
-- `opifex.uncertainty.conformal.scores`: rescaled `effective_sample_size` by `max(|w|)` so
-  tiny, subnormal, and large weights (`1e-40` to `1e30` in `float32`) do not underflow or
-  overflow, while handling empty weights and preserving `NaN` propagation.
+- `opifex.uncertainty.conformal.scores`: rescaled `effective_sample_size` by
+  `stop_gradient(max(|w|))` so tiny normal and large weights (`1e-35` to `3e38` in `float32`)
+  do not underflow or overflow while staying exact on uniform weights, handling empty weights,
+  and preserving `NaN` propagation.
+- `opifex.core.quantum.dft`: switched Löwdin orthogonalization and Fock diagonalization to
+  `opifex.linalg.safe_eigh` so first-order gradients stay finite across degenerate molecular
+  orbitals.
 - `opifex.uncertainty`, `opifex.neural.operators`, and `opifex.core`: disabled fast-variance
   norms across operators (`amortized`, `gino`, `latent`, `mgno`, `transolver`, `psiformer`),
   removed unscoped `float64` casts (`qh9_padded_source`, `lno`, `neural_xc`, `psiformer`),

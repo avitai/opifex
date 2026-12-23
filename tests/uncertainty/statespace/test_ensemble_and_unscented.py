@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from calibrax.metrics._spd import matrix_inv_sqrtm
 from jax.test_util import check_grads
 from substrax.testing.accuracy import assert_forward_error
 
@@ -23,6 +24,7 @@ from opifex.uncertainty.statespace import (
     ukf_predict,
     ukf_update,
 )
+from opifex.uncertainty.statespace.ensemble import _sakov_oke_phi, _spd_inv_sqrt
 
 
 def _sample_moments(ensemble: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -538,11 +540,6 @@ class TestUnscentedKalmanFilter:
 
     def test_spd_inv_sqrt_and_sakov_oke_degenerate_jvp_matches_analytic(self) -> None:
         """Division-free Daleckii-Krein JVPs match exact analytic derivatives at degenerate spectra."""
-        from opifex.uncertainty.statespace.ensemble import (
-            _sakov_oke_phi,
-            _spd_inv_sqrt,
-        )
-
         with jax.enable_x64(True):
             rng = np.random.default_rng(202)
             raw = rng.standard_normal((4, 4))
@@ -576,9 +573,7 @@ class TestUnscentedKalmanFilter:
         reason="Pending avitai/substrax#161 public higher-order SPD matrix roots",
     )
     def test_spd_roots_and_sakov_oke_high_order_degenerate_ad(self) -> None:
-        """Order-2 and order-3 derivatives of ``_spd_inv_sqrt`` stay finite and exact at ``2I``."""
-        from opifex.uncertainty.statespace.ensemble import _spd_inv_sqrt
-
+        """Order-2 and order-3 derivatives of ``_spd_inv_sqrt`` and ``_sakov_oke_phi`` match exact refs."""
         with jax.enable_x64(True):
             rng = np.random.default_rng(203)
             raw = rng.standard_normal((4, 4))
@@ -588,6 +583,26 @@ class TestUnscentedKalmanFilter:
             def _scalar_inv_sqrt(t: jax.Array) -> jax.Array:
                 return jnp.sum(_spd_inv_sqrt(base + t * direction))
 
-            d2 = jax.grad(jax.grad(_scalar_inv_sqrt))(jnp.float64(0.0))
-            d3 = jax.grad(jax.grad(jax.grad(_scalar_inv_sqrt)))(jnp.float64(0.0))
-            assert bool(jnp.isfinite(d2)) and bool(jnp.isfinite(d3))
+            def _ref_inv_sqrt(t: jax.Array) -> jax.Array:
+                return jnp.sum(matrix_inv_sqrtm(base + t * direction))
+
+            d2_ref = float(jax.grad(jax.grad(_ref_inv_sqrt))(jnp.float64(0.0)))
+            d3_ref = float(jax.grad(jax.grad(jax.grad(_ref_inv_sqrt)))(jnp.float64(0.0)))
+            d2 = float(jax.grad(jax.grad(_scalar_inv_sqrt))(jnp.float64(0.0)))
+            d3 = float(jax.grad(jax.grad(jax.grad(_scalar_inv_sqrt)))(jnp.float64(0.0)))
+            np.testing.assert_allclose(d2, d2_ref, rtol=1e-11, atol=1e-11)
+            np.testing.assert_allclose(d3, d3_ref, rtol=1e-10, atol=1e-10)
+
+            # At 0 * I, phi(s) = 1 / (r * (1 + r)) = 1/2 - 3/8 s + 5/16 s^2 - 35/128 s^3 + ...,
+            # so phi''(0)[H, H] = (5/8) H^2 and phi'''(0)[H, H, H] = -(105/64) H^3.
+            def _scalar_phi(t: jax.Array) -> jax.Array:
+                return jnp.sum(_sakov_oke_phi(t * direction))
+
+            h2 = direction @ direction
+            h3 = h2 @ direction
+            phi_d2_ref = float((5.0 / 8.0) * jnp.sum(h2))
+            phi_d3_ref = float((-105.0 / 64.0) * jnp.sum(h3))
+            phi_d2 = float(jax.grad(jax.grad(_scalar_phi))(jnp.float64(0.0)))
+            phi_d3 = float(jax.grad(jax.grad(jax.grad(_scalar_phi)))(jnp.float64(0.0)))
+            np.testing.assert_allclose(phi_d2, phi_d2_ref, rtol=1e-11, atol=1e-11)
+            np.testing.assert_allclose(phi_d3, phi_d3_ref, rtol=1e-10, atol=1e-10)

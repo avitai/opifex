@@ -28,6 +28,7 @@ from fractions import Fraction
 
 import jax
 import jax.numpy as jnp
+import optax
 from calibrax.statistics import decimal_fraction
 from flax import struct
 from jax.typing import DTypeLike
@@ -204,7 +205,7 @@ def _saturation_fn_log(
         return jnp.zeros((), dtype=dtype)
     ki = jnp.asarray(integral_scale, dtype=dtype)
     if saturation_const > 0.0:
-        t_plus_1 = (step + jnp.ones((), dtype=step.dtype)).astype(dtype)
+        t_plus_1 = step.astype(dtype) + jnp.ones((), dtype=dtype)
         c_sat = jnp.asarray(saturation_const, dtype=dtype)
         arg = err_total * jnp.log(t_plus_1) / (c_sat * t_plus_1)
         return ki * _saturating_tan(arg)
@@ -217,9 +218,11 @@ class ConformalPIDState:
 
     Tracks exact integer miscoverage counts ``err_count`` so cumulative error
     :math:`S_t = n_{\text{err}}(t) - t \alpha` avoids iterative float accumulation
-    drift over long horizons. Under 32-bit JAX (``jax_enable_x64=False``), ``step``
-    uses ``int32`` (supporting up to :math:`2^{31} - 1` updates); under ``x64``,
-    ``step`` uses ``int64``.
+    drift over long horizons (leaving only single-shot ``dtype(alpha)`` rounding up to
+    :math:`O(t u)` and backend FMA contraction differences across ``vmap``). Under
+    32-bit JAX (``jax_enable_x64=False``), counters use ``int32`` and saturate safely
+    at :math:`2^{31} - 1` via :func:`optax.safe_increment` without wrapping; under
+    ``x64``, counters use ``int64``.
 
     Attributes:
         quantile: Current conformal threshold iterate :math:`q_t`.
@@ -266,9 +269,9 @@ def conformal_pid_init(
     Args:
         init_quantile: Initial conformal threshold :math:`q_0`.
         target_alpha: Target miscoverage level in ``(0, 1)``.
-        learning_rate: Base proportional step size :math:`\eta \ge 0` (conventional
-            default ``0.05``; combine with ``lr_scale`` on updates for proportional
-            score-range scaling per Angelopoulos et al. 2023).
+        learning_rate: Base proportional step size :math:`\eta \ge 0` (defaults to
+            ``0.05`` matching Angelopoulos et al. 2023 ``config1.yaml`` when combined
+            with trailing-window score-range ``lr_scale`` for ``proportional_lr=True``).
         integral_scale: Integral feedback gain :math:`K_I \ge 0`.
         saturation_const: Tangent saturation constant :math:`C_{\text{sat}} \ge 0`
             (``0.0`` uses linear integral feedback; ``> 0`` uses Angelopoulos et al. 2023
@@ -320,15 +323,20 @@ def conformal_pid_update(
     Evaluates coverage directly as ``covered = (state.last_threshold >= score)``
     (matching Angelopoulos, Candès & Tibshirani 2023), so ``+inf`` scores register as
     well-defined misses, ``-inf`` scores as covered, and saturated ``±inf`` thresholds
-    remain well-behaved without poisoning subsequent steps.
+    remain well-behaved without poisoning subsequent steps. Following Optax's
+    ``apply_if_finite`` convention, a non-finite ``lr_scale`` or ``scorecast`` skips
+    the update and returns ``(state, state.last_threshold)`` unchanged rather than
+    permanently poisoning the state.
 
     Args:
         state: Current :class:`ConformalPIDState`.
         score: Observed nonconformity score :math:`s_t`.
         scorecast: Optional forecast adjustment :math:`r_{t+1}` (D-term, default ``0.0``).
-        lr_scale: Positive multiplicative scale for the step size (defaults to ``1.0``
-            for fixed-step updates; pass the rolling score range ``max(scores) - min(scores)``
-            to reproduce the proportional learning-rate schedule of Angelopoulos et al. 2023).
+        lr_scale: Positive finite multiplicative scale for the step size (defaults to
+            ``1.0`` for fixed-step updates; pass the trailing-window score range
+            ``max(s_{t-W+1:t}) - min(s_{t-W+1:t})`` over the caller's rolling window
+            ``W`` to reproduce the ``proportional_lr=True`` schedule of Angelopoulos et
+            al. 2023). Non-finite values skip the update.
 
     Returns:
         Tuple ``(next_state, next_threshold)`` where ``next_threshold`` is the
@@ -342,26 +350,38 @@ def conformal_pid_update(
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
 
+    inputs_finite = jnp.isfinite(scale_arr) & jnp.isfinite(scorecast_arr)
+    safe_scale = jnp.where(inputs_finite, scale_arr, zero)
+    safe_scorecast = jnp.where(inputs_finite, scorecast_arr, zero)
+
     # Direct comparison matches Angelopoulos et al. (2023): covered iff q_t >= s_t.
     covered = state.last_threshold >= score_arr
-    err_int = jnp.where(covered, jnp.zeros((), dtype=count_dtype), jnp.ones((), dtype=count_dtype))
     err_t = jnp.where(covered, zero, one)
 
-    err_count_next = state.err_count + err_int
-    step_next = state.step + jnp.ones((), dtype=count_dtype)
+    max_count = jnp.asarray(jnp.iinfo(count_dtype).max, dtype=count_dtype)
+    can_advance = state.step < max_count
+    step_inc = optax.safe_increment(state.step)
+    err_inc = jnp.where(
+        covered | (~can_advance), state.err_count, optax.safe_increment(state.err_count)
+    )
+    step_next = jnp.where(inputs_finite, step_inc, state.step)
+    err_count_next = jnp.where(inputs_finite, err_inc, state.err_count)
+
     alpha_f = jnp.asarray(state.target_alpha, dtype=dtype)
     err_total = err_count_next.astype(dtype) - step_next.astype(dtype) * alpha_f
 
-    lr_base = jnp.asarray(state.learning_rate, dtype=dtype) * scale_arr
+    lr_base = jnp.asarray(state.learning_rate, dtype=dtype) * safe_scale
     if state.decay_power > 0.0:
         lr_eff = lr_base / jnp.power(
-            step_next.astype(dtype), jnp.asarray(state.decay_power, dtype=dtype)
+            jnp.maximum(step_next.astype(dtype), one),
+            jnp.asarray(state.decay_power, dtype=dtype),
         )
     else:
         lr_eff = lr_base
 
     # Quantile tracker (P-term): q_{t+1} = q_t + lr_eff * (err_t - alpha).
-    q_next = state.quantile + lr_eff * (err_t - alpha_f)
+    q_cand = state.quantile + lr_eff * (err_t - alpha_f)
+    q_next = jnp.where(inputs_finite, q_cand, state.quantile)
 
     # Integral term (I-term): published log-time tangent saturation or linear integrator.
     i_term = _saturation_fn_log(
@@ -372,7 +392,8 @@ def conformal_pid_update(
         dtype=dtype,
     )
 
-    next_threshold = q_next + i_term + scorecast_arr
+    thresh_cand = q_next + i_term + safe_scorecast
+    next_threshold = jnp.where(inputs_finite, thresh_cand, state.last_threshold)
     next_state = dc.replace(
         state,
         quantile=q_next,
