@@ -8,6 +8,8 @@ import math
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
+from substrax.testing.accuracy import assert_forward_error, unit_roundoff
 
 from opifex.uncertainty.conformal.scores import effective_sample_size
 from opifex.uncertainty.conformal.time_series import (
@@ -108,19 +110,37 @@ def test_conformal_pid_matches_published_float64_oracle_and_long_horizon_precisi
         final64, thresh64 = jax.jit(lambda s, xs: jax.lax.scan(step, s, xs))(
             init64, jnp.asarray(scores_np, dtype=jnp.float64)
         )
-        u64 = float(jnp.finfo(jnp.float64).eps)
-        np.testing.assert_allclose(np.asarray(thresh64), ref, rtol=1e3 * u64, atol=1e3 * u64)
-        # With KI=200, Csat=1 on Exp(1), true 0.9 quantile is ~2.30; steady-state median ~2.4.
-        assert 1.8 <= float(np.median(np.asarray(thresh64[200:]))) <= 3.2
+        assert_forward_error(
+            thresh64,
+            ref,
+            condition=1.0,
+            what="ConformalPID float64 oracle trajectory",
+        )
+        # Angelopoulos et al. (2023) Theorem 1: tangent-saturation coverage bound
+        # |err_count / T - alpha| < (pi / 2) * C_sat * ((T + 1) / T) / log(T + 1),
+        # and P-term telescoping q_T = q_0 + lr * (err_count - T * alpha) within
+        # Higham's recursive-summation bound (sum_t |q_t| * u64).
+        t_horizon = len(scores_np)
+        err_sum_exact = int(final64.err_count) - t_horizon * 0.1
+        sat_coverage_bound = (
+            (0.5 * math.pi) * 1.0 * ((t_horizon + 1) / t_horizon) / math.log(t_horizon + 1)
+        )
+        assert abs(int(final64.err_count) / t_horizon - 0.1) < sat_coverage_bound
+        q_exact = 1.0 + 0.05 * err_sum_exact
+        # Worst-case rounding over T sequential additions of magnitude <= max(|q_0|, |q_T|) + 0.05*T*0.9.
+        q_sum_bound = (t_horizon * max(1.0, abs(q_exact)) + 0.05 * t_horizon * 0.9) * unit_roundoff(
+            jnp.float64
+        )
+        assert abs(float(final64.quantile) - q_exact) <= q_sum_bound
 
         # conformal_pid_predict returns the exact issued last_threshold.
         preds = jnp.array([1.0, 2.0, 3.0], dtype=jnp.float64)
         interval = conformal_pid_predict(state=final64, predictions=preds)
-        np.testing.assert_allclose(
-            np.asarray(interval.upper - preds),
-            float(final64.last_threshold),
-            rtol=0.0,
-            atol=16.0 * u64,
+        assert_forward_error(
+            interval.upper - preds,
+            np.full((3,), float(final64.last_threshold), dtype=np.float64),
+            condition=1.0,
+            what="conformal_pid_predict half-width",
         )
 
     # Integer error counter eliminates float32 cumulative drift over long horizons
@@ -147,8 +167,8 @@ def test_conformal_pid_matches_published_float64_oracle_and_long_horizon_precisi
         naive_sum = np.float32(naive_sum + np.float32((1.0 if idx % 10 == 0 else 0.0) - a32))
     assert abs(float(naive_sum)) > 1e-4
     assert int(final32.err_count) == n_long // 10
-    # Derived single-shot rounding bound: |float32(0.1) - 0.1| * n_long <= 0.5 * u32 * 0.1 * n_long.
-    u32 = float(jnp.finfo(jnp.float32).eps)
+    # Derived single-shot rounding bound: |float32(0.1) - 0.1| * n_long + 4 * u32.
+    u32 = unit_roundoff(jnp.float32)
     derived_bound = n_long * abs(float(np.float32(alpha_val)) - alpha_val) + 4.0 * u32
     err_int_count = abs(float(thresh32[-1]) - 1.0)
     assert err_int_count < abs(float(naive_sum))
@@ -177,19 +197,54 @@ def test_conformal_pid_handles_infinite_scores_nan_saturation_and_promotes_bfloa
         assert bool(jnp.isfinite(s_ninf.quantile))
         assert bool(jnp.isfinite(t_ninf))
 
-        # Proportional lr_scale scales the P-term step size.
+        # Proportional lr_scale scales the P-term step size; lr_scale == 0 is valid.
         s_scaled, _ = conformal_pid_update(
             state=init_bf16, score=jnp.float32(2.0), lr_scale=jnp.float32(4.0)
         )
-        np.testing.assert_allclose(float(s_scaled.quantile), 1.0 + 0.05 * 4.0 * 0.9, rtol=1e-6)
+        assert_forward_error(
+            s_scaled.quantile,
+            np.float64(1.0 + 0.05 * 4.0 * 0.9),
+            condition=1.0,
+            what="proportional lr_scale quantile update",
+        )
 
-    # Non-finite lr_scale skips the update (apply_if_finite semantics) instead of poisoning state.
-    s_skip, t_skip = conformal_pid_update(
-        state=init_bf16, score=jnp.float32(2.0), lr_scale=jnp.float32(jnp.nan)
-    )
-    assert float(s_skip.quantile) == float(init_bf16.quantile)
-    assert float(t_skip) == float(init_bf16.last_threshold)
-    assert int(s_skip.step) == int(init_bf16.step)
+        s_zero, _ = conformal_pid_update(
+            state=init_bf16, score=jnp.float32(2.0), lr_scale=jnp.float32(0.0)
+        )
+        assert int(s_zero.step) == 1
+        assert int(s_zero.err_count) == 1
+        assert float(s_zero.quantile) == float(init_bf16.quantile)
+
+    # Non-finite or negative lr_scale skips the update (apply_if_finite semantics).
+    for bad_scale in (jnp.float32(jnp.nan), jnp.float32(jnp.inf), jnp.float32(-1.0)):
+        s_skip, t_skip = conformal_pid_update(
+            state=init_bf16, score=jnp.float32(2.0), lr_scale=bad_scale
+        )
+        assert float(s_skip.quantile) == float(init_bf16.quantile)
+        assert float(t_skip) == float(init_bf16.last_threshold)
+        assert int(s_skip.step) == int(init_bf16.step)
+        assert int(s_skip.err_count) == int(init_bf16.err_count)
+
+    # Negative lr_scale also skips under jit, vmap, and lax.scan.
+    scales = jnp.array([-2.0, 0.0, 1.0], dtype=jnp.float32)
+    vmapped_state, vmapped_thresh = jax.jit(
+        jax.vmap(
+            lambda sc: conformal_pid_update(state=init_bf16, score=jnp.float32(2.0), lr_scale=sc)
+        )
+    )(scales)
+    assert int(vmapped_state.step[0]) == 0
+    assert float(vmapped_thresh[0]) == float(init_bf16.last_threshold)
+    assert int(vmapped_state.step[1]) == 1
+    assert int(vmapped_state.step[2]) == 1
+
+    scanned_state, _ = jax.jit(
+        lambda st, scs: jax.lax.scan(
+            lambda cur, sc: conformal_pid_update(state=cur, score=jnp.float32(2.0), lr_scale=sc),
+            st,
+            scs,
+        )
+    )(init_bf16, scales)
+    assert int(scanned_state.step) == 2
 
     # Step counter saturates safely at int32 max without wrapping to -2^31 or producing NaN.
     i32_max = jnp.int32(np.iinfo(np.int32).max)
@@ -238,8 +293,12 @@ def test_dtaci_matches_reference_oracle_and_recovers_on_zero_beta_stretch() -> N
         final64, (agg64, experts64) = jax.jit(lambda s, xs: jax.lax.scan(step, s, xs))(
             init64, jnp.asarray(betas_np, dtype=jnp.float64)
         )
-        np.testing.assert_allclose(np.asarray(agg64), ref_agg, rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(np.asarray(experts64), ref_experts, rtol=1e-12, atol=1e-12)
+        # Log-space softmax vs linear-space oracle: condition bounded by T * eta * max(loss) + 1.
+        dtaci_cond = 1.0 + len(betas_np) * 2.72
+        assert_forward_error(agg64, ref_agg, condition=dtaci_cond, what="DtACI aggregated alpha")
+        assert_forward_error(
+            experts64, ref_experts, condition=dtaci_cond, what="DtACI expert alphas"
+        )
         # During the beta=0 stretch, unclipped alpha drops <= 0 so coverage recovers immediately.
         assert float(np.min(np.asarray(agg64[60:100]))) <= 0.0
         assert float(np.min(np.asarray(experts64[60:100]))) < 0.0
@@ -258,16 +317,48 @@ def test_dtaci_matches_reference_oracle_and_recovers_on_zero_beta_stretch() -> N
 
 def test_effective_sample_size_handles_tiny_large_empty_and_negative_weights() -> None:
     """Rescaled Kish ESS stays exact on tiny normal, large, empty, and uniform-sign weights."""
-    u32 = float(jnp.finfo(jnp.float32).eps)
-    on_cpu = jax.default_backend() == "cpu"
     with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
         for w_val in (1e-20, 1e-35, 1e30, 3e38):
-            ess = float(effective_sample_size(jnp.full((10,), w_val, dtype=jnp.float32)))
-            if on_cpu:
-                assert ess == 10.0
-            else:
-                assert abs(ess - 10.0) <= 2.0 * u32 * 10.0
+            ess = effective_sample_size(jnp.full((10,), w_val, dtype=jnp.float32))
+            assert_forward_error(
+                ess, np.float64(10.0), condition=1.0, what=f"ESS uniform scale {w_val}"
+            )
         assert float(effective_sample_size(jnp.zeros((10,), dtype=jnp.float32))) == 0.0
         assert float(effective_sample_size(jnp.zeros((0,), dtype=jnp.float32))) == 0.0
         assert float(effective_sample_size(jnp.array([-1.0, -1.0], dtype=jnp.float32))) == 2.0
+        # Reverse-mode gradients stay finite on finite positive and all-zero weights.
+        for arr in (
+            jnp.array([1.0, 2.0, 3.0], dtype=jnp.float32),
+            jnp.zeros((3,), dtype=jnp.float32),
+        ):
+            g = jax.jit(jax.grad(effective_sample_size))(arr)
+            assert bool(jnp.all(jnp.isfinite(g)))
     assert bool(jnp.isnan(effective_sample_size(jnp.array([1.0, jnp.nan], dtype=jnp.float32))))
+
+
+@pytest.mark.parametrize("dtype_name", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "weights_list", [[1.0, jnp.inf], [1.0, jnp.inf, 1.0], [jnp.inf, jnp.inf, 1.0]]
+)
+def test_effective_sample_size_of_posinf_weight_is_nan(
+    dtype_name: str, weights_list: list[float]
+) -> None:
+    """Infinite weights return NaN across dtypes and eager/jit/vmap/scan execution."""
+    with jax.enable_x64(dtype_name == "float64"):
+        dtype = jnp.float64 if dtype_name == "float64" else jnp.float32
+        w = jnp.asarray(weights_list, dtype=dtype)
+        assert bool(jnp.isnan(effective_sample_size(w)))
+        assert bool(jnp.isnan(jax.jit(effective_sample_size)(w)))
+        batch = jnp.stack([w, jnp.ones_like(w)], axis=0)
+        vmapped = jax.jit(jax.vmap(effective_sample_size))(batch)
+        assert bool(jnp.isnan(vmapped[0]))
+        assert_forward_error(
+            vmapped[1], np.float64(len(weights_list)), condition=1.0, what="ESS vmap finite lane"
+        )
+        _, scanned = jax.jit(
+            lambda xs: jax.lax.scan(lambda c, x: (c, effective_sample_size(x)), jnp.int32(0), xs)
+        )(batch)
+        assert bool(jnp.isnan(scanned[0]))
+        assert_forward_error(
+            scanned[1], np.float64(len(weights_list)), condition=1.0, what="ESS scan finite lane"
+        )
