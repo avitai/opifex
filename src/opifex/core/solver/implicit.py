@@ -85,6 +85,7 @@ from substrax.solver import (
 )
 
 from opifex.core.solver.lsmr import solve_unit_lsmr_stopping, validate_reorthogonalize
+from opifex.linalg import orthogonalize_icgs2
 
 
 TangentSolverFn = Callable[[Callable[[Any], Any], Any], Any]
@@ -649,7 +650,7 @@ def _gmres_givens(
     return cosine, sine, radius
 
 
-def _gmres_two_pass_mgs(
+def _gmres_two_pass_icgs(
     v_mat: jax.Array,
     w_vec: jax.Array,
     k: jax.Array,
@@ -658,17 +659,13 @@ def _gmres_two_pass_mgs(
     dtype: jnp.dtype,
     real_dtype: jnp.dtype,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Orthogonalize ``w_vec`` against ``v_mat[:k + 1]`` by two-pass modified Gram-Schmidt."""
-    basis_mask = (jnp.arange(eff_restart + 1) <= k)[:, None]
-    v_act = jnp.where(basis_mask, v_mat, jnp.zeros_like(v_mat))
-    h1 = jnp.einsum("jc,c->j", jnp.conj(v_act), w_vec, precision=jax.lax.Precision.HIGHEST)
-    w_mid = w_vec - jnp.einsum("j,jc->c", h1, v_act, precision=jax.lax.Precision.HIGHEST)
-    h2 = jnp.einsum("jc,c->j", jnp.conj(v_act), w_mid, precision=jax.lax.Precision.HIGHEST)
-    w_orth = w_mid - jnp.einsum("j,jc->c", h2, v_act, precision=jax.lax.Precision.HIGHEST)
+    """Orthogonalize ``w_vec`` against ``v_mat[:k + 1]`` by two-pass ICGS."""
+    basis_mask = jnp.arange(eff_restart + 1) <= k
+    coeffs, w_orth = orthogonalize_icgs2(v_mat, w_vec, basis_mask)
     h_sub = jnp.linalg.norm(w_orth).astype(real_dtype)
     safe_sub = jnp.where(h_sub > 0.0, h_sub, one_r)
     v_next = jnp.where(h_sub > 0.0, w_orth / safe_sub.astype(dtype), jnp.zeros_like(w_orth))
-    return h1 + h2, h_sub, v_next
+    return coeffs, h_sub, v_next
 
 
 @dataclass(frozen=True, slots=True)
@@ -692,7 +689,7 @@ def _gmres_arnoldi_cycle(
     cycle_tol: tuple[int, float, float],
     precond_mv: Callable[[jax.Array], jax.Array] | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Run one right-preconditioned two-pass MGS Arnoldi + Givens-QR defect-correction cycle."""
+    """Run one right-preconditioned two-pass ICGS Arnoldi + Givens-QR defect-correction cycle."""
     eff_restart, eff_rtol, eff_conlim = cycle_tol
     hf_sq_prev, a_norm_prev = norms_prev
     size = unit_b.shape[0]
@@ -726,7 +723,7 @@ def _gmres_arnoldi_cycle(
         z_k = apply_precond(v_mat[k])
         w_raw = safe_mv(z_k)
         w_in = jnp.where(active_k, w_raw, jnp.zeros_like(unit_b))
-        h_col, h_sub, v_next = _gmres_two_pass_mgs(
+        h_col, h_sub, v_next = _gmres_two_pass_icgs(
             v_mat, w_in, k, eff_restart, one_r, dtype, real_dtype
         )
 

@@ -51,6 +51,8 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import orthogonalize_icgs2
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -186,13 +188,8 @@ def arnoldi_hessenberg(
         current_unit = basis_state[step]
         image = matvec(current_unit)
         index_mask = jnp.arange(num_matvecs) <= step
-        zero = jnp.zeros((), dtype=init_vec.dtype)
-        # Two-pass iterated classical Gram-Schmidt (ICGS) with Hermitian inner product.
-        coeffs_1 = jnp.where(index_mask, jnp.conj(basis_state) @ image, zero)
-        residual_1 = image - basis_state.T @ coeffs_1
-        coeffs_2 = jnp.where(index_mask, jnp.conj(basis_state) @ residual_1, zero)
-        residual = residual_1 - basis_state.T @ coeffs_2
-        masked_coeffs = coeffs_1 + coeffs_2
+        # Two-pass iterated classical Gram-Schmidt (ICGS) at Precision.HIGHEST.
+        masked_coeffs, residual = orthogonalize_icgs2(basis_state, image, index_mask)
         next_unit, beta = _safe_normalise(residual)
         hessenberg_state = hessenberg_state.at[:, step].set(masked_coeffs)
         hessenberg_state = jax.lax.cond(

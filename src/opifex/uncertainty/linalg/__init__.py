@@ -23,6 +23,8 @@ from __future__ import annotations
 from opifex.uncertainty.linalg._uq_capabilities import LINALG_CAPABILITIES
 from opifex.uncertainty.linalg.eig import eig_partial, eigh_partial, svd_partial
 from opifex.uncertainty.linalg.funm import (
+    dense_funm_pade_exp,
+    dense_funm_schur,
     dense_funm_sym_eigh,
     funm_arnoldi,
     funm_chebyshev,
@@ -49,6 +51,8 @@ __all__ = [
     "LINALG_CAPABILITIES",
     "arnoldi_hessenberg",
     "cholesky_greedy",
+    "dense_funm_pade_exp",
+    "dense_funm_schur",
     "dense_funm_sym_eigh",
     "eig_partial",
     "eigh_partial",
