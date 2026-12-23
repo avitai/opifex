@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 def _prepare_inputs(

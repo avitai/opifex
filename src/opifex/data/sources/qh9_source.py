@@ -65,11 +65,11 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass
-from pathlib import Path  # noqa: TC003
+from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import Float64, Int32, Int64  # noqa: TC002
+from jaxtyping import Float64, Int32, Int64
 
 from opifex.core.quantum.ao_layout import ao_permutation, native_ao_count, PYSCF_DEF2SVP
 from opifex.core.quantum.molecular_system import ANGSTROM_TO_BOHR, MolecularSystem

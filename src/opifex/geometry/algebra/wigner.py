@@ -33,7 +33,7 @@ from fractions import Fraction
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.geometry.algebra._wigner_j import WIGNER_J
 from opifex.geometry.algebra.groups import SO3Group

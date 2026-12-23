@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 if TYPE_CHECKING:

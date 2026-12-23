@@ -6,7 +6,7 @@ accuracy (~1 mHa), so float64 is enabled for the whole package.
 
 from __future__ import annotations
 
-from collections.abc import Iterator  # noqa: TC003
+from collections.abc import Iterator
 
 import jax
 import pytest

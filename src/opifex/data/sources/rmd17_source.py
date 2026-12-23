@@ -44,7 +44,7 @@ from pathlib import Path
 import numpy as np
 from datarax.pipeline import Pipeline
 from datarax.sources import MemorySource, MemorySourceConfig
-from numpy.typing import DTypeLike  # noqa: TC002
+from numpy.typing import DTypeLike
 from substrax.rng import rngs_from_seed
 
 

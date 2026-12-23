@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002 - keep flax eager (project rule), used in annotations
+from flax import nnx
 
 from opifex.optimization.l2o import features
 from opifex.optimization.l2o.learned import AdafacMLPLearnedOptimizer

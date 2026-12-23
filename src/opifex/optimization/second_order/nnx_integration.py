@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 import optax
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.optimization.second_order.config import (
     HybridOptimizerConfig,

@@ -15,19 +15,19 @@ The general-purpose training loop lives in :class:`opifex.core.training.Trainer`
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 from typing import Any
 
 import jax
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002 — pyproject dep kept eager (project convention)
+from flax import nnx
 from substrax.rng import stream_key
 
 from opifex.uncertainty.active.acquisition import (
     acquire as _active_acquire,
     AcquisitionStrategy,
 )
-from opifex.uncertainty.aggregators.basic import UncertaintyQuantifier  # noqa: TC001
+from opifex.uncertainty.aggregators.basic import UncertaintyQuantifier
 from opifex.uncertainty.types import PredictiveDistribution
 
 

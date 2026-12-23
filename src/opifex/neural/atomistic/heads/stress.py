@@ -29,9 +29,9 @@ from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
 
 
 if TYPE_CHECKING:

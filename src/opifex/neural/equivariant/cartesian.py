@@ -56,7 +56,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.neural.equivariant.irreps import Irreps, IrrepsArray
 from opifex.neural.equivariant.spherical_harmonics import spherical_harmonics

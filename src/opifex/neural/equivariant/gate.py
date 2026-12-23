@@ -16,13 +16,13 @@ output drops the gate scalars.
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.neural.equivariant._assembly import from_chunks
 from opifex.neural.equivariant._invariants import norm

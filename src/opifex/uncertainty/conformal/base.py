@@ -11,10 +11,10 @@ them.
 
 from __future__ import annotations
 
-import jax  # noqa: TC002 — kept eager for consistency with the rest of opifex.uncertainty
+import jax
 from flax import struct
 
-from opifex.uncertainty.types import MetadataItems  # noqa: TC001
+from opifex.uncertainty.types import MetadataItems
 
 
 @struct.dataclass(slots=True, kw_only=True)

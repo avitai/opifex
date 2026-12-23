@@ -29,8 +29,8 @@ from opifex.uncertainty.markov.markov_pl import (
     MarkovPLGPState,
     predict_markov_pl_gp,
 )
-from opifex.uncertainty.statespace import StateSpaceKernel  # noqa: TC001
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.statespace import StateSpaceKernel
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _MARKOV_PL_PAPER = (

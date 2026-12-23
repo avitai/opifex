@@ -61,9 +61,9 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 from jax.scipy.special import erfc
-from jaxtyping import Array, Complex, Float  # noqa: TC002
+from jaxtyping import Array, Complex, Float
 
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.quantum.registry import register_property_head
 from opifex.neural.atomistic.heads.charge import conserve_total_charge
 

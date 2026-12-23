@@ -28,11 +28,11 @@ appear because only the strict upper triangle is summed.
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from typing import Literal
 
 import jax.numpy as jnp
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.neural.quantum.vmc.laplacian import (
     forward_laplacian,

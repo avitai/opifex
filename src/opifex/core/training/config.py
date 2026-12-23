@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from opifex.core.training.physics_configs import (  # noqa: TC001
+from opifex.core.training.physics_configs import (
     BoundaryConfig,
     ConservationConfig,
     ConstraintConfig,
@@ -28,7 +28,7 @@ from opifex.core.training.physics_configs import (  # noqa: TC001
     PerformanceConfig,
     SCFConfig,
 )
-from opifex.distributed.config import DistributedConfig  # noqa: TC001
+from opifex.distributed.config import DistributedConfig
 
 
 @dataclass(slots=True, kw_only=True)

@@ -52,7 +52,7 @@ import jax
 import jax.numpy as jnp
 
 from opifex.uncertainty.objectives import (
-    ObjectiveConfig,  # noqa: TC001 — kept eager for consistency
+    ObjectiveConfig,
 )
 
 

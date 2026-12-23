@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses as dc
 
-import jax  # noqa: TC002 — kept eager for consistency with the rest of opifex.uncertainty
+import jax
 
 from opifex.uncertainty.reports import UQReliabilityReport
 

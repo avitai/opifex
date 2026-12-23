@@ -15,12 +15,14 @@ distinct from structural/model discrepancy margins:
 from __future__ import annotations
 
 import math
-from typing import Literal, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 from jax.core import Tracer
+from jax.typing import ArrayLike
 from substrax.math import working_float_dtype
 from substrax.solver import nan_when_false
 
@@ -31,12 +33,6 @@ from opifex.uncertainty.scientific.sampling import (
     sobol_sequence,
 )
 from opifex.uncertainty.types import MetadataItems, PredictionInterval
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from jax.typing import ArrayLike
 
 
 BoxSamplingKind = Literal["sobol", "sobol_corners", "halton", "halton_corners", "lhs", "uniform"]

@@ -49,8 +49,8 @@ from opifex.core.quantum._flat_harness import (
     electron_repulsion_tensor,
     one_electron_matrices,
 )
-from opifex.core.quantum.basis import AtomicOrbitalBasis  # noqa: TC001
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.basis import AtomicOrbitalBasis
+from opifex.core.quantum.molecular_system import MolecularSystem
 
 
 @runtime_checkable

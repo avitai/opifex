@@ -27,8 +27,8 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from datarax.core import batch_ops
-from datarax.core.element_batch import Batch  # noqa: TC002 — eager per opifex convention
-from flax import nnx  # noqa: TC002 — eager per opifex convention
+from datarax.core.element_batch import Batch
+from flax import nnx
 from substrax.rng import stream_key
 
 from opifex.uncertainty.types import metadata_to_dict, MetadataItems

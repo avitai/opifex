@@ -59,7 +59,7 @@ from __future__ import annotations
 import logging
 import resource
 import sqlite3
-from collections.abc import Iterator  # noqa: TC003
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -70,8 +70,8 @@ import numpy as np
 from datarax.core.config import StructuralConfig
 from datarax.core.data_source import DataSourceModule, RecordIdentity
 from flax import nnx
-from jaxtyping import Array  # noqa: TC002
-from numpy.typing import NDArray  # noqa: TC002
+from jaxtyping import Array
+from numpy.typing import NDArray
 
 from opifex.core.quantum.ao_layout import ao_permutation, FULL_ORBITALS, ORBITAL_MASK, PYSCF_DEF2SVP
 from opifex.data.sources.qh9_blocks import _atom_ao_offsets, _complete_directed_edges

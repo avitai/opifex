@@ -51,7 +51,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx, struct
 
-from opifex.neural.operators.fno.base import FourierNeuralOperator  # noqa: TC001
+from opifex.neural.operators.fno.base import FourierNeuralOperator
 from opifex.uncertainty.layers.bayesian import (
     BayesianLinear,
     BayesianSpectralConvolution,

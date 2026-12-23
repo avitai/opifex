@@ -17,12 +17,12 @@ it would add a ``grad log|psi|`` drift term to the proposal mean here.
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 def _harmonic_mean_width(

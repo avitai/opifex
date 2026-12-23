@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import jax  # noqa: TC002
+import jax
 from artifex.generative_models.core.layers.kan import (
     create_kan_layer,
 )

@@ -73,7 +73,7 @@ from jax import Array
 from substrax.solver import is_successful
 
 from opifex.core.quantum.basis import AtomicOrbitalBasis
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.neural.quantum.dft._energy import (
     _density_from_fock as _density_from_fock_impl,
@@ -93,7 +93,7 @@ from opifex.neural.quantum.dft.grid import (
     build_molecular_grid_traceable,
     MolecularGridTemplate,
 )
-from opifex.neural.quantum.neural_xc import NeuralXCFunctional  # noqa: TC001
+from opifex.neural.quantum.neural_xc import NeuralXCFunctional
 
 
 class SolverMode(StrEnum):

@@ -50,11 +50,11 @@ import logging
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.geometry.algebra.wigner import _matrix_to_euler, _wigner_d_from_euler
 from opifex.geometry.graph import scatter_sum
-from opifex.neural.atomistic.backbones._message_passing import EdgeGeometry  # noqa: TC001
+from opifex.neural.atomistic.backbones._message_passing import EdgeGeometry
 from opifex.neural.atomistic.backbones.nequip import (
     _gate_input_irreps,
     _RadialNetwork,

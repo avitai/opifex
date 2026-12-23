@@ -11,7 +11,7 @@ References
 from __future__ import annotations
 
 import math
-from collections.abc import Callable  # noqa: TC003 — imported at runtime by design
+from collections.abc import Callable
 from typing import TYPE_CHECKING, TypedDict
 
 import jax

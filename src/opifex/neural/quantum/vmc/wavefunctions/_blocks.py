@@ -21,7 +21,7 @@ from __future__ import annotations
 import functools
 
 import jax.numpy as jnp
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 def slogdet(x: Float[Array, "*batch n n"]) -> tuple[Array, Array]:

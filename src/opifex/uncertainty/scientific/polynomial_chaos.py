@@ -61,7 +61,7 @@ Bibliography (cited in implementation docstrings):
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — eager per opifex convention
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import product
 from typing import Any

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Float, Int  # noqa: TC002
+from jaxtyping import Float, Int
 
 
 class GraphTopology:

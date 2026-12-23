@@ -53,8 +53,8 @@ from opifex.uncertainty.markov.markov_laplace import (
     MarkovLaplaceGPState,
     predict_markov_laplace_gp,
 )
-from opifex.uncertainty.statespace import StateSpaceKernel  # noqa: TC001 — runtime use
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.statespace import StateSpaceKernel
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _MARKOV_LAPLACE_PAPER = "Wilkinson+ 2023 JMLR / Sarkka 2013 §9 (Iterated-EKS Laplace on Markov GPs)"

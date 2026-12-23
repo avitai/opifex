@@ -14,24 +14,19 @@ in-distribution held-out tasks (cf. the VeLO-scaling critique, arXiv:2310.18191)
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 import optax
+from jaxtyping import PyTree
 from substrax.solver import nan_when_false
 
 from opifex.optimization.l2o.baselines import loss_curve
+from opifex.optimization.l2o.core import TaskFamily
+from opifex.optimization.l2o.learned import LearnedOptimizer
 from opifex.optimization.l2o.optimizers import OptaxOptimizer
 
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from jaxtyping import PyTree
-
-    from opifex.optimization.l2o.core import TaskFamily
-    from opifex.optimization.l2o.learned import LearnedOptimizer
 
 # Default learning-rate sweep for the tuned first-order baseline.
 DEFAULT_LR_SWEEP: jax.Array = jnp.asarray([3e-3, 1e-2, 3e-2, 1e-1, 3e-1])
@@ -90,7 +85,7 @@ def distribution_tuned_lr(
     return learning_rates[jnp.argmin(losses)]
 
 
-def benchmark_on_held_out_tasks(  # noqa: PLR0913 - distinct benchmark knobs
+def benchmark_on_held_out_tasks(  # noqa: PLR0913
     learned_optimizer: LearnedOptimizer,
     theta: PyTree,
     task_family: TaskFamily,

@@ -46,8 +46,8 @@ from opifex.uncertainty.markov.markov_pep import (
     MarkovPEPGPState,
     predict_markov_pep_gp,
 )
-from opifex.uncertainty.statespace import StateSpaceKernel  # noqa: TC001
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.statespace import StateSpaceKernel
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _MARKOV_PEP_PAPER = "Minka 2001/2004 + Wilkinson, Solin, Adam 2020+ (PEP on Markov GPs)"

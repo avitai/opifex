@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import jax  # noqa: TC002 — kept eager per project convention
+import jax
 import orbax.checkpoint as ocp
 
 from opifex.optimization.l2o.baselines import loss_curve

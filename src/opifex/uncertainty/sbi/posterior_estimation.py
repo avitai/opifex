@@ -33,7 +33,7 @@ from typing import ClassVar
 import jax
 import jax.numpy as jnp
 import optax
-from artifex.generative_models.models.flow.conditional import (  # noqa: TC002 — pyproject dep, kept eager
+from artifex.generative_models.models.flow.conditional import (
     ConditionalRealNVP,
 )
 from flax import nnx, struct
@@ -51,7 +51,7 @@ from opifex.uncertainty.sbi._base import (
     _train_loop,
     _TRAIN_STREAM,
 )
-from opifex.uncertainty.sbi.simulators import Simulator  # noqa: TC001 — eager per opifex convention
+from opifex.uncertainty.sbi.simulators import Simulator
 from opifex.uncertainty.types import (
     PredictiveDistribution,
     require_fitted_state,

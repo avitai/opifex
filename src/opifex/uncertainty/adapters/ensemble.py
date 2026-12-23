@@ -51,7 +51,7 @@ from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
 from opifex.uncertainty._predictive import ensemble_predictive
-from opifex.uncertainty.types import MetadataItems, PredictiveDistribution  # noqa: TC001
+from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
 
 
 if TYPE_CHECKING:

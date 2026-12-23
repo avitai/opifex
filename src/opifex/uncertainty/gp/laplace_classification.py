@@ -37,7 +37,7 @@ References:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -51,7 +51,7 @@ from opifex.uncertainty.gp.laplace import (
     LaplaceGPState,
     predict_laplace_latent_moments,
 )
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _LAPLACE_GP_SOURCE_PACKAGE = "opifex.uncertainty.gp"

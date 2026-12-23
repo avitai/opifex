@@ -25,7 +25,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx, struct
 
-from opifex.uncertainty.conformal.exchangeability import ExchangeabilityReport  # noqa: TC001
+from opifex.uncertainty.conformal.exchangeability import ExchangeabilityReport
 from opifex.uncertainty.conformal.scores import conformal_quantile
 from opifex.uncertainty.scientific.fields import FieldMetadata
 from opifex.uncertainty.types import (

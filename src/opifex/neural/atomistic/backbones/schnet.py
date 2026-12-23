@@ -39,9 +39,9 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.quantum.registry import register_backbone
 from opifex.geometry.graph import scatter_sum
 from opifex.neural.atomistic.backbones._message_passing import edge_geometry, EdgeGeometry

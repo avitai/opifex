@@ -52,12 +52,12 @@ must supervise.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence  # noqa: TC003
+from collections.abc import Sequence
 
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import Bool, Float64, Int, Int32, Int64  # noqa: TC002
-from numpy.typing import NDArray  # noqa: TC002
+from jaxtyping import Bool, Float64, Int, Int32, Int64
+from numpy.typing import NDArray
 
 from opifex.core.quantum.ao_layout import block_validity_mask, FULL_ORBITALS, ORBITAL_MASK
 

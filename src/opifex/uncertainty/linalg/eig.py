@@ -24,7 +24,7 @@ References:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -35,10 +35,6 @@ from opifex.uncertainty.linalg.krylov import (
     golub_kahan_bidiag,
     lanczos_tridiag,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def eigh_partial(

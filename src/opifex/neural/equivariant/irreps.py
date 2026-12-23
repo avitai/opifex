@@ -24,10 +24,10 @@ Conventions:
 
 from __future__ import annotations
 
-from collections.abc import Iterator  # noqa: TC003
+from collections.abc import Iterator
 
 import jax
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 _PARITY_TO_CHAR = {1: "e", -1: "o"}

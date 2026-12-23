@@ -8,7 +8,7 @@ from substrax.math import safe_atan2, safe_norm
 
 from opifex.geometry.csg.operations import difference
 from opifex.geometry.csg.primitives import Circle
-from opifex.geometry.csg.types import Point3D, Points3D, Shape2D  # noqa: TC001
+from opifex.geometry.csg.types import Point3D, Points3D, Shape2D
 
 
 def dihedral_angle(

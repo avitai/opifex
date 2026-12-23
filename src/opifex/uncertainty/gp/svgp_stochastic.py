@@ -94,7 +94,7 @@ from opifex.uncertainty._gauss_hermite import gauss_hermite_rule
 from opifex.uncertainty._predictive import gaussian_process_predictive
 from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp.exact import kernel_diagonal, rbf_kernel
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _STOCHASTIC_SVGP_SOURCE_PACKAGE = "opifex.uncertainty.gp"

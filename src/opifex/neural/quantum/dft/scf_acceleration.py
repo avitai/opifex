@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from jax import Array  # noqa: TC002
+from jax import Array
 
 from opifex.core.quantum._spherical import apply_matrix, build_block_transform
 from opifex.neural.quantum.dft.scf import (

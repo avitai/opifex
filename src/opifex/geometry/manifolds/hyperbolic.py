@@ -11,10 +11,10 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 from calibrax.metrics.functional import poincare_distance
-from jaxtyping import Float  # noqa: TC002
+from jaxtyping import Float
 from substrax.math import safe_norm
 
-from opifex.geometry.manifolds.base import (  # noqa: TC001
+from opifex.geometry.manifolds.base import (
     ConnectionForm,
     ManifoldPoint,
     MetricTensor,

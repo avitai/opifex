@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from opifex.geometry.csg.types import Shape2D  # noqa: TC001
+from opifex.geometry.csg.types import Shape2D
 
 
 def compute_shape_area(shape: Shape2D, *, key: jax.Array, resolution: int = 1000) -> float:

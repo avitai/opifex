@@ -8,21 +8,18 @@ and initialize models in a mesh context using modern JAX SPMD patterns
 from __future__ import annotations
 
 import logging
-from typing import Any, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any
 
 import jax
 from flax import nnx
-from jax.sharding import Mesh  # noqa: TC002
+from jax.sharding import Mesh
 from substrax.mesh import data_parallel_rules, MeshRules, partition_spec_for_names
 from substrax.spmd import (
     create_data_parallel_sharding,
     place_batch_on_shards as substrax_place_batch_on_shards,
     spmd_train_step,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 logger = logging.getLogger(__name__)

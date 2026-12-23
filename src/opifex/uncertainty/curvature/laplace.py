@@ -34,7 +34,7 @@ References:
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 

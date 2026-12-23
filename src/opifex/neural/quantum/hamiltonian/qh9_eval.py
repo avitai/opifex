@@ -45,21 +45,21 @@ which is the convention-correctness gate exercised by the tests.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence  # noqa: TC003
+from collections.abc import Sequence
 from functools import lru_cache
-from pathlib import Path  # noqa: TC003
+from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np
 import orbax.checkpoint as ocp
 from flax import nnx
-from jaxtyping import Array, Float, Float64, Int, Int32  # noqa: TC002
-from numpy.typing import NDArray  # noqa: TC002
+from jaxtyping import Array, Float, Float64, Int, Int32
+from numpy.typing import NDArray
 
 from opifex.core.quantum.ao_layout import ao_permutation, BACK2PYSCF
 from opifex.linalg import safe_eigh
 from opifex.neural.quantum.hamiltonian.block_predictor import (
-    BlockHamiltonianPredictor,  # noqa: TC001
+    BlockHamiltonianPredictor,
 )
 
 

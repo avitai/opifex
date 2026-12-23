@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import random
 import sqlite3
-from pathlib import Path  # noqa: TC003
+from pathlib import Path
 
 import numpy as np
 

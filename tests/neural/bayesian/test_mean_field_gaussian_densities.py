@@ -7,7 +7,7 @@ Each bound is the mixed condition number of the closed form times the unit round
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — imported at runtime by design
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import jax

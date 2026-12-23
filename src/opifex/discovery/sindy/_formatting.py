@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import jax.numpy as jnp  # noqa: TC002
+import jax.numpy as jnp
 
 
 if TYPE_CHECKING:

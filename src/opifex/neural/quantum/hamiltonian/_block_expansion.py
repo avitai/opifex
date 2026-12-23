@@ -58,7 +58,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.core.quantum.ao_layout import FULL_ORBITALS
 from opifex.geometry.algebra.wigner import clebsch_gordan

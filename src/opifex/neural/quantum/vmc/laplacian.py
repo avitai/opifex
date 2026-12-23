@@ -39,11 +39,11 @@ JAX and therefore ``jit`` / ``vmap`` clean.
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 def jvp_grad_laplacian(

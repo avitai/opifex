@@ -21,7 +21,7 @@ import jax
 import jax.numpy as jnp
 from substrax.math import as_bool_mask
 
-from opifex.uncertainty.assimilation.state import AssimilationState  # noqa: TC001
+from opifex.uncertainty.assimilation.state import AssimilationState
 from opifex.uncertainty.statespace import (
     kalman_predict as _kalman_predict,
     kalman_update as _kalman_update,

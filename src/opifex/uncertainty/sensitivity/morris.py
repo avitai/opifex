@@ -19,18 +19,13 @@ References:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 from flax import struct
+from jax.typing import DTypeLike
 from substrax.math import safe_sqrt, working_float_dtype
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from jax.typing import DTypeLike
 
 
 @struct.dataclass(slots=True, kw_only=True)

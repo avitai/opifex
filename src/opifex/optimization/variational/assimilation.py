@@ -33,7 +33,8 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from typing import Any, Literal, overload, TYPE_CHECKING, TypeVar
+from collections.abc import Callable
+from typing import Any, Literal, overload, TypeVar
 
 import jax
 import jax.numpy as jnp
@@ -43,6 +44,7 @@ from flax import nnx, struct
 from jax import core as jax_core
 from jax.ad_checkpoint import checkpoint_name
 from jax.flatten_util import ravel_pytree
+from jax.typing import ArrayLike
 from substrax.control_flow import scan as control_flow_scan
 from substrax.math import as_bool_mask
 from substrax.solver import guard_unconverged_tangents, is_successful, nan_when_false
@@ -67,12 +69,6 @@ from opifex.optimization.variational.covariance import (
     BackgroundCovariance,
     DiagonalCovariance,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from jax.typing import ArrayLike
 
 
 VarSolver = Literal["lbfgs", "adam"]

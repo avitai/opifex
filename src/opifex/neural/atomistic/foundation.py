@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 logger = logging.getLogger(__name__)

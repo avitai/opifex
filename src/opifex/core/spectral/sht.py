@@ -35,18 +35,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal, TYPE_CHECKING
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
-from jaxtyping import Array, Complex, Float  # noqa: TC002 — kept eager per opifex convention
+from jax.typing import DTypeLike
+from jaxtyping import Array, Complex, Float
 from scipy.special import roots_legendre
 
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 SHTCollectiveStrategy = Literal["auto", "reduce_scatter", "all_to_all"]
 _VALID_STRATEGIES = ("auto", "reduce_scatter", "all_to_all")

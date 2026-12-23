@@ -16,8 +16,8 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, Protocol, runtime_checkable
 
-from opifex.core.capabilities import UQCapability  # noqa: TC001
-from opifex.uncertainty.types import MetadataItems, PredictiveDistribution  # noqa: TC001
+from opifex.core.capabilities import UQCapability
+from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
 
 
 def compose_method_metadata(

@@ -15,7 +15,7 @@ import jax.numpy as jnp
 from calibrax.metrics import MetricTracker
 from calibrax.metrics.functional.regression import mae, max_error, mse
 from flax import nnx
-from jaxtyping import Array, ArrayLike, Float  # noqa: TC002
+from jaxtyping import Array, ArrayLike, Float
 
 from opifex.core.physics.losses import PhysicsResidualReporter
 

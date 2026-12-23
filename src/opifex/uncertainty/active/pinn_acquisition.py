@@ -18,7 +18,7 @@ JAX-native implementation:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 from typing import Any
 
 import jax

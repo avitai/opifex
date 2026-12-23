@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.neural.quantum.vmc.wavefunctions._blocks import (
     construct_input_features,

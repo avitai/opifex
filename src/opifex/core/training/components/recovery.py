@@ -10,7 +10,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002
+from flax import nnx
 
 from opifex.core.training.components.lifecycle import TrainingComponent
 

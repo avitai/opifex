@@ -18,10 +18,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import jax  # noqa: TC002
-import jax.numpy as jnp  # noqa: TC002
+import jax
+import jax.numpy as jnp
 
-from opifex.discovery.sindy.config import SINDyConfig  # noqa: TC001
+from opifex.discovery.sindy.config import SINDyConfig
 from opifex.discovery.sindy.sindy import SINDy
 
 

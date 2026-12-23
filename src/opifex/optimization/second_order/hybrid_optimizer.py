@@ -29,7 +29,7 @@ from typing import NamedTuple, TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 import optax
-from jaxtyping import Array, Float, PyTree  # noqa: TC002
+from jaxtyping import Array, Float, PyTree
 
 from opifex.optimization.second_order.config import (
     HybridOptimizerConfig,

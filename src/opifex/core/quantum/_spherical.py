@@ -69,7 +69,7 @@ import logging
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
-from jaxtyping import Float  # noqa: TC002
+from jaxtyping import Float
 
 
 logger = logging.getLogger(__name__)

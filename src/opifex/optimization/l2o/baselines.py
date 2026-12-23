@@ -12,15 +12,15 @@ baseline, never an arbitrary one.
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 import optax
-from jaxtyping import PyTree  # noqa: TC002
+from jaxtyping import PyTree
 from substrax.solver import is_successful, nan_when_false
 
-from opifex.optimization.l2o.core import Task  # noqa: TC001
+from opifex.optimization.l2o.core import Task
 from opifex.optimization.l2o.optimizers import OptaxOptimizer, Optimizer
 from opifex.optimization.second_order.wrappers import BFGSSolver
 

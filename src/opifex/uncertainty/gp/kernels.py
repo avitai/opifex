@@ -34,7 +34,7 @@ References:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp

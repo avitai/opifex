@@ -70,7 +70,7 @@ from dataclasses import dataclass
 
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float, Int  # noqa: TC002
+from jaxtyping import Array, Float, Int
 
 from opifex.core.quantum.ao_layout import atom_orbital_counts, block_validity_mask
 from opifex.neural.atomistic.backbones._message_passing import edge_geometry

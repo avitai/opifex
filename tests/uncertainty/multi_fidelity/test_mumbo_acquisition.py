@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from itertools import pairwise
 from typing import cast
 
@@ -27,7 +27,7 @@ import pytest
 from scipy import integrate, optimize
 from scipy.stats import norm
 
-from opifex.uncertainty.multi_fidelity import LinearMultiFidelityGPState  # noqa: TC001
+from opifex.uncertainty.multi_fidelity import LinearMultiFidelityGPState
 
 
 _EPS32 = float(np.finfo(np.float32).eps)

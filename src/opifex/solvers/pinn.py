@@ -21,11 +21,11 @@ import jax
 import jax.numpy as jnp
 import optax
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.core.physics import AutoDiffEngine
 from opifex.core.physics.losses import PhysicsLossComposer, PhysicsLossConfig
-from opifex.geometry.base import Geometry  # noqa: TC001
+from opifex.geometry.base import Geometry
 
 
 if TYPE_CHECKING:

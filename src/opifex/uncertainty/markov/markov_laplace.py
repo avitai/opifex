@@ -54,7 +54,7 @@ import jax.numpy as jnp
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
 from opifex.uncertainty.adapters.base import compose_method_metadata
-from opifex.uncertainty.gp.laplace import LikelihoodComponentsFn  # noqa: TC001 — runtime use
+from opifex.uncertainty.gp.laplace import LikelihoodComponentsFn
 from opifex.uncertainty.markov._likelihood_support import (
     gaussian_expected_log_density,
     interpolate_smoothed_state,
@@ -65,7 +65,7 @@ from opifex.uncertainty.statespace import (
     kalman_smoother,
     StateSpaceKernel,
 )
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _MARKOV_LAPLACE_SOURCE_PACKAGE = "opifex.uncertainty.markov"

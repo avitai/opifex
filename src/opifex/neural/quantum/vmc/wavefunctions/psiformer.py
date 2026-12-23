@@ -58,7 +58,7 @@ import logging
 
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.neural.operators.physics.attention import (
     precision_preserving_dot_product_attention,

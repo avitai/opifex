@@ -25,7 +25,7 @@ over the final batch with its Monte Carlo standard error
 from __future__ import annotations
 
 import math
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -33,7 +33,7 @@ import jax
 import jax.numpy as jnp
 import optax
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.neural.quantum.vmc.hamiltonian import KineticMethod, local_energy
 from opifex.neural.quantum.vmc.optimizers import (
@@ -41,8 +41,8 @@ from opifex.neural.quantum.vmc.optimizers import (
     spring_update,
     SpringState,
 )
-from opifex.neural.quantum.vmc.protocols import Sampler  # noqa: TC001
-from opifex.neural.quantum.vmc.wavefunctions import FermiNet  # noqa: TC001
+from opifex.neural.quantum.vmc.protocols import Sampler
+from opifex.neural.quantum.vmc.wavefunctions import FermiNet
 
 
 OptimizerName = Literal["adam", "minsr", "spring"]

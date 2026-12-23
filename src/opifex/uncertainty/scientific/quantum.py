@@ -34,7 +34,7 @@ import jax
 import jax.numpy as jnp
 
 from opifex.uncertainty._predictive import ensemble_predictive
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 # Chemical accuracy: 1 kcal/mol expressed in Hartree (atomic units).
