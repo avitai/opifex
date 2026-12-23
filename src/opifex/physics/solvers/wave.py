@@ -13,19 +13,13 @@ References:
       2741-2748.
 """
 
-from __future__ import annotations
-
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
 
 from opifex.core.spectral.spectral_utils import wavenumber_grid
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
 
 
 def _rfft_wavenumber_magnitude(
@@ -215,11 +209,19 @@ def kspace_wave_solve(  # noqa: PLR0913
         ValueError: If concrete ``dt <= 0``, ``num_steps < 1``, concrete ``alpha_0 < 0``,
             or ``power_y`` is outside ``(1, 2]``.
     """
-    if isinstance(dt, (int, float)) and dt <= 0.0:
+    try:
+        bad_dt = bool(jnp.asarray(dt) <= 0.0)
+    except jax.errors.TracerBoolConversionError:
+        bad_dt = False
+    if bad_dt:
         raise ValueError(f"dt must be strictly positive; got {dt}.")
     if num_steps < 1:
         raise ValueError(f"num_steps must be at least 1; got {num_steps}.")
-    if isinstance(alpha_0, (int, float)) and alpha_0 < 0.0:
+    try:
+        bad_alpha = bool(jnp.asarray(alpha_0) < 0.0)
+    except jax.errors.TracerBoolConversionError:
+        bad_alpha = False
+    if bad_alpha:
         raise ValueError(f"alpha_0 must be non-negative; got {alpha_0}.")
     if not (1.0 < power_y <= 2.0):
         raise ValueError(f"power_y must lie in (1, 2]; got {power_y}.")

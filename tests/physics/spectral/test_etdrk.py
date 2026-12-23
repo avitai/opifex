@@ -84,3 +84,21 @@ class TestETDRK4LinearExactness:
         assert bool(jnp.all(jnp.isfinite(g_lin))) and bool(jnp.isfinite(g_dt))
         np.testing.assert_allclose(np.asarray(g_lin_jit), np.asarray(g_lin), rtol=1e-6, atol=1e-6)
         np.testing.assert_allclose(float(g_dt_jit), float(g_dt), rtol=1e-6, atol=1e-6)
+
+        # Verify float32 gradients against float64 central finite differences.
+        with jax.enable_x64(True):
+            lin64 = linear.astype(jnp.float64)
+            dt64 = dt.astype(jnp.float64)
+            eps = 1e-6
+            fd_dt = float((loss_fn(lin64, dt64 + eps) - loss_fn(lin64, dt64 - eps)) / (2.0 * eps))
+            fd_lin = np.array(
+                [
+                    float(
+                        (loss_fn(lin64.at[i].add(eps), dt64) - loss_fn(lin64.at[i].add(-eps), dt64))
+                        / (2.0 * eps)
+                    )
+                    for i in range(len(linear))
+                ]
+            )
+            np.testing.assert_allclose(float(g_dt), fd_dt, rtol=1e-5, atol=1e-5)
+            np.testing.assert_allclose(np.asarray(g_lin), fd_lin, rtol=1e-5, atol=1e-5)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 
 import jax
 import jax.numpy as jnp
@@ -250,3 +251,69 @@ class TestHelmholtzSolvers:
         source = jnp.asarray(jnp.exp(-((x - 6.4) ** 2) / jnp.float32(0.5)), dtype=jnp.complex64)
         psi = helmholtz_cbs_solve(source, k_sq, (dx,))
         assert bool(jnp.all(jnp.isnan(psi)))
+
+    @pytest.mark.parametrize("contrast", [0.2, 0.5, 0.8])
+    @pytest.mark.parametrize("dtype", [jnp.complex64, jnp.complex128])
+    def test_cbs_and_cslp_defaults_succeed_on_damped_complex64_and_complex128(
+        self,
+        contrast: float,
+        dtype: jnp.dtype,
+    ) -> None:
+        """Default CBS and CSLP tolerances solve damped complex64/complex128 within S1 bound."""
+        ctx = jax.enable_x64(True) if dtype == jnp.complex128 else nullcontext()
+        with ctx:
+            r_dtype = jnp.finfo(dtype).dtype
+            u_round = float(jnp.finfo(r_dtype).eps)
+            n_x = 128
+            dx = 1.0 / n_x
+            x = jnp.linspace(0.0, 1.0, n_x, endpoint=False, dtype=r_dtype)
+            k0 = jnp.asarray(2.0 * np.pi, dtype=r_dtype)
+            bump = jnp.exp(
+                -(((x - jnp.asarray(0.5, dtype=r_dtype)) / jnp.asarray(0.1, dtype=r_dtype)) ** 2)
+            )
+            k2_re = (k0 * k0) * (jnp.ones_like(x) + jnp.asarray(contrast, dtype=r_dtype) * bump)
+            k2_im = jnp.asarray(0.5, dtype=r_dtype) * (k0 * k0) * jnp.ones_like(x)
+            k_sq = jax.lax.complex(k2_re, k2_im)
+            source = jax.lax.complex(
+                jnp.exp(
+                    -(
+                        ((x - jnp.asarray(0.25, dtype=r_dtype)) / jnp.asarray(0.05, dtype=r_dtype))
+                        ** 2
+                    )
+                ),
+                jnp.zeros_like(x),
+            )
+            p_sq = (
+                jnp.asarray(2.0 * np.pi, dtype=r_dtype)
+                * jnp.fft.fftfreq(n_x, d=jnp.asarray(dx, dtype=r_dtype)).astype(r_dtype)
+            ) ** 2
+            h_norm = float(jnp.max(p_sq) + jnp.max(jnp.abs(k_sq)))
+            s_norm = float(jnp.linalg.norm(source))
+
+            psi_cbs = helmholtz_cbs_solve(source, k_sq, (dx,))
+            psi_cslp = helmholtz_cslp_solve(source, k_sq, (dx,))
+            assert bool(jnp.all(jnp.isfinite(psi_cbs)))
+            assert bool(jnp.all(jnp.isfinite(psi_cslp)))
+
+            res_cbs = float(jnp.linalg.norm(helmholtz_apply(psi_cbs, k_sq, (dx,)) - source))
+            res_cslp = float(jnp.linalg.norm(helmholtz_apply(psi_cslp, k_sq, (dx,)) - source))
+            s1_cbs = max(16.0 * u_round, 1e-6) * s_norm + 4.0 * u_round * h_norm * float(
+                jnp.linalg.norm(psi_cbs)
+            )
+            s1_cslp = max(16.0 * u_round, 1e-12) * s_norm + 4.0 * u_round * h_norm * float(
+                jnp.linalg.norm(psi_cslp)
+            )
+            assert res_cbs <= 1.05 * s1_cbs
+            assert res_cslp <= 1.05 * s1_cslp
+
+    def test_wave_rejects_concrete_nonpositive_jnp_dt_and_negative_alpha(self) -> None:
+        """Concrete JAX scalar ``dt <= 0`` or ``alpha_0 < 0`` raises ValueError."""
+        p0 = jnp.zeros((16,), dtype=jnp.float32)
+        v0 = jnp.zeros((16,), dtype=jnp.float32)
+        c_val = jnp.float32(1.0)
+        with pytest.raises(ValueError, match="dt must be strictly positive"):
+            kspace_wave_solve(p0, v0, c_val, (0.1,), jnp.float32(-0.01), num_steps=2)
+        with pytest.raises(ValueError, match="alpha_0 must be non-negative"):
+            kspace_wave_solve(
+                p0, v0, c_val, (0.1,), jnp.float32(0.01), num_steps=2, alpha_0=jnp.float32(-0.1)
+            )

@@ -678,6 +678,7 @@ class _GmresConfig:
     rtol: float | None
     atol: float | None
     conlim: float | None
+    operator_norm_floor: float | jax.Array | None = None
 
 
 def _gmres_arnoldi_cycle(
@@ -717,7 +718,7 @@ def _gmres_arnoldi_cycle(
     )
 
     def arnoldi_step(k: jax.Array, state: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
-        """Advance one two-pass MGS Arnoldi and Givens-QR step unless converged or broken down."""
+        """Advance one two-pass ICGS Arnoldi and Givens-QR step unless converged or broken down."""
         v_mat, r_mat, cs_vec, sn_vec, g_vec, solved, breakdown, hfsq, a_norm = state
         active_k = (~solved) & (~breakdown)
         z_k = apply_precond(v_mat[k])
@@ -849,12 +850,17 @@ def _make_unit_gmres_solver(
                 bd_cyc,
             )
 
+        init_a_norm = (
+            zero_r
+            if cfg.operator_norm_floor is None
+            else jnp.maximum(zero_r, jnp.asarray(cfg.operator_norm_floor, dtype=real_dtype))
+        )
         init_carry = (
             jnp.zeros_like(unit_b),
             jnp.ones((), dtype=real_dtype),
             zero_r,
             zero_r,
-            zero_r,
+            init_a_norm,
             jnp.asarray(jnp.finfo(real_dtype).max, dtype=real_dtype),
             jnp.int32(0),
             jnp.int32(0),
@@ -876,6 +882,43 @@ def _make_unit_gmres_solver(
     return _solve_unit_gmres
 
 
+def _validate_gmres_config(
+    *,
+    restart: int,
+    max_cycles: int | None,
+    stagnation_iters: int,
+    rtol: float | None,
+    atol: float | None,
+    conlim: float | None,
+    operator_norm_floor: float | jax.Array | None,
+) -> _GmresConfig:
+    """Validate GMRES hyperparameters and return an immutable :class:`_GmresConfig`."""
+    if restart < 1 or stagnation_iters < 1:
+        raise ValueError("restart and stagnation_iters must be at least 1.")
+    if max_cycles is not None and max_cycles < 1:
+        raise ValueError("max_cycles must be at least 1.")
+    if (rtol is not None and rtol <= 0.0) or (conlim is not None and conlim <= 0.0):
+        raise ValueError("rtol and conlim must be positive.")
+    if atol is not None and atol < 0.0:
+        raise ValueError("atol must be non-negative.")
+    if operator_norm_floor is not None:
+        try:
+            neg_floor = bool(jnp.asarray(operator_norm_floor) < 0.0)
+        except jax.errors.TracerBoolConversionError:
+            neg_floor = False
+        if neg_floor:
+            raise ValueError("operator_norm_floor must be non-negative.")
+    return _GmresConfig(
+        restart=restart,
+        max_cycles=max_cycles,
+        stagnation_iters=stagnation_iters,
+        rtol=rtol,
+        atol=atol,
+        conlim=conlim,
+        operator_norm_floor=operator_norm_floor,
+    )
+
+
 def gmres_tangent_solve(  # noqa: PLR0913
     lin_op: Callable[[Any], Any],
     rhs: Any,
@@ -887,12 +930,13 @@ def gmres_tangent_solve(  # noqa: PLR0913
     atol: float | None = None,
     conlim: float | None = None,
     right_preconditioner: Callable[[Any], Any] | None = None,
+    operator_norm_floor: float | jax.Array | None = None,
 ) -> Any:
     r"""Matrix-free restarted GMRES tangent solve with S1 + S3 and breakdown verification.
 
-    Runs two-pass modified Gram-Schmidt Givens-QR restarted Arnoldi cycles (Saad & Schultz
-    1986) up to SciPy's default ``max(20, ceil(10 * dim / restart))`` cycle budget with
-    stagnation and Hessenberg rank-deficiency / breakdown detection
+    Runs two-pass iterated classical Gram-Schmidt (ICGS) Givens-QR restarted Arnoldi cycles
+    (Saad & Schultz 1986) up to SciPy's default ``max(20, ceil(10 * dim / restart))`` cycle
+    budget with stagnation and Hessenberg rank-deficiency / breakdown detection
     (:math:`|R_{k,k}| \le \|H\|_F / \text{conlim}`). Accepts the iterate iff no unhappy
     breakdown occurred and both the compatible-system backward-error criterion S1
     (:math:`\|A\hat{x} - b\|_2 \le \text{rtol}\,\|b\|_2 + \text{atol}\,\|A\|\,
@@ -929,29 +973,23 @@ def gmres_tangent_solve(  # noqa: PLR0913
             :math:`r_k = b - A x_k`; reverse-mode transposition solves :math:`A^\top M^\top`
             using unconjugated :func:`jax.linear_transpose` (matching
             :func:`jax.lax.custom_linear_solve` on both real and complex operators).
+        operator_norm_floor: Optional lower bound on :math:`\|A\|_2` for S1/S3 when a
+            smoothing right preconditioner damps high-frequency modes of :math:`A`.
 
     Returns:
-        Solution pytree ``v`` matching ``rhs`` (``NaN`` if refused).
-
-    Raises:
-        ValueError: When ``restart < 1``, ``stagnation_iters < 1``, ``max_cycles < 1``,
-            ``rtol <= 0``, ``atol < 0``, or ``conlim <= 0``.
+        Solution pytree ``v`` matching ``rhs`` (``NaN`` if refused). Validation errors
+        (``restart < 1``, ``stagnation_iters < 1``, ``max_cycles < 1``, ``rtol <= 0``,
+        ``atol < 0``, ``conlim <= 0``, or concrete ``operator_norm_floor < 0``) raise
+        ``ValueError``.
     """
-    if restart < 1 or stagnation_iters < 1:
-        raise ValueError("restart and stagnation_iters must be at least 1.")
-    if max_cycles is not None and max_cycles < 1:
-        raise ValueError("max_cycles must be at least 1.")
-    if (rtol is not None and rtol <= 0.0) or (conlim is not None and conlim <= 0.0):
-        raise ValueError("rtol and conlim must be positive.")
-    if atol is not None and atol < 0.0:
-        raise ValueError("atol must be non-negative.")
-    cfg = _GmresConfig(
+    cfg = _validate_gmres_config(
         restart=restart,
         max_cycles=max_cycles,
         stagnation_iters=stagnation_iters,
         rtol=rtol,
         atol=atol,
         conlim=conlim,
+        operator_norm_floor=operator_norm_floor,
     )
 
     if right_preconditioner is None:
