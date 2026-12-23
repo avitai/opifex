@@ -55,45 +55,82 @@ class TestKSpaceWaveSolver:
             lap_exact = -(k0 * k0) * (kappa_exact * kappa_exact) * p0
             np.testing.assert_allclose(np.asarray(lap_got), np.asarray(lap_exact), atol=1e-11)
 
-            # Check wave energy and phase closely match exact traveling wave.
+            # Exact homogeneous k-space initialization gives ~1e-14 dispersion error even at CFL=0.7.
             exact_p = jnp.cos(k0 * x - omega * t_end)
-            assert float(jnp.linalg.norm(p_fin - exact_p) / jnp.linalg.norm(exact_p)) < 0.02
+            assert float(jnp.linalg.norm(p_fin - exact_p) / jnp.linalg.norm(exact_p)) < 1e-12
 
-    def test_power_law_absorption_scales_with_frequency_and_is_differentiable(self) -> None:
-        """Treeby & Cox (2010) fractional Laplacian attenuates high frequencies faster as omega^y."""
-        n_x = 64
-        dx = 0.1
-        c0 = 1.5
-        dt = 0.2 * dx / c0
-        n_steps = 80
-        length = n_x * dx
-        x = jnp.arange(n_x, dtype=jnp.float32) * jnp.float32(dx)
-        sound_speed = jnp.full((n_x,), c0, dtype=jnp.float32)
-
-        def _energy_decay(mode_m: int) -> float:
-            k0 = 2.0 * math.pi * mode_m / length
-            p0 = jnp.cos(jnp.float32(k0) * x)
-            v0 = jnp.float32(c0 * k0) * jnp.sin(jnp.float32(k0) * x)
-            p_fin, _ = kspace_wave_solve(
-                p0, v0, sound_speed, (dx,), dt, n_steps, alpha_0=0.02, power_y=1.5
+            # Also verify CFL=0.9 traveling wave accuracy and traceable dt / alpha_0 differentiation.
+            dt_high = jnp.float64(0.9 * dx / c0)
+            p_fin_high, _ = jax.jit(
+                lambda u0, du0, step_dt: kspace_wave_solve(
+                    u0, du0, jnp.full_like(u0, c0), (dx,), step_dt, n_steps
+                )
+            )(p0, v0, dt_high)
+            exact_p_high = jnp.cos(k0 * x - omega * (n_steps * float(dt_high)))
+            assert (
+                float(jnp.linalg.norm(p_fin_high - exact_p_high) / jnp.linalg.norm(exact_p_high))
+                < 1e-12
             )
-            return float(jnp.linalg.norm(p_fin) / jnp.linalg.norm(p0))
 
-        ratio_low = _energy_decay(2)
-        ratio_high = _energy_decay(5)
-        assert ratio_high < ratio_low < 0.99
+    def test_power_law_absorption_matches_decay_rate_and_is_differentiable(self) -> None:
+        """Treeby & Cox (2010) fractional Laplacian decays at rate c * alpha_0 * omega^y."""
+        with jax.enable_x64(True):
+            n_x = 64
+            dx = 0.1
+            c0 = 1.5
+            dt = 0.05 * dx / c0
+            n_steps = 200
+            alpha_0 = 0.002
+            length = n_x * dx
+            x = jnp.arange(n_x, dtype=jnp.float64) * dx
+            sound_speed = jnp.full((n_x,), c0, dtype=jnp.float64)
+            t_end = n_steps * dt
+
+            for power_y in (1.5, 2.0):
+                for mode_m in (2, 5):
+                    k0 = 2.0 * math.pi * mode_m / length
+                    omega = c0 * k0
+                    p0 = jnp.cos(k0 * x)
+                    v0 = omega * jnp.sin(k0 * x)
+                    p_fin, p_prev = kspace_wave_solve(
+                        p0, v0, sound_speed, (dx,), dt, n_steps, alpha_0=alpha_0, power_y=power_y
+                    )
+                    e0 = float(jnp.sum(p0**2) + jnp.sum((v0 / omega) ** 2))
+                    v_fin = (p_fin - p_prev) / dt
+                    e1 = float(jnp.sum(p_fin**2) + jnp.sum((v_fin / omega) ** 2))
+                    measured_rate = -0.5 * math.log(e1 / e0) / t_end
+                    expected_rate = c0 * alpha_0 * (omega**power_y)
+                    assert abs(measured_rate - expected_rate) / expected_rate < 0.01
+
+            # Traceable differentiation w.r.t. alpha_0 and dt.
+            power_y = 1.5
+            k0_ref = 2.0 * math.pi * 2.0 / length
+            p0_ref = jnp.cos(k0_ref * x)
+            v0_ref = c0 * k0_ref * jnp.sin(k0_ref * x)
+            g_alpha = jax.jit(
+                jax.grad(
+                    lambda a0: jnp.sum(
+                        kspace_wave_solve(
+                            p0_ref, v0_ref, sound_speed, (dx,), dt, 10, alpha_0=a0, power_y=power_y
+                        )[0]
+                        ** 2
+                    )
+                )
+            )(jnp.float64(alpha_0))
+            assert bool(jnp.isfinite(g_alpha)) and float(g_alpha) < 0.0
 
         # Gradient w.r.t. heterogeneous sound speed works under strict promotion & debug_nans.
-        p0_2d = jnp.exp(-((x[:, None] - 3.2) ** 2 + (x[None, :] - 3.2) ** 2) / jnp.float32(0.5))
+        x32 = jnp.arange(64, dtype=jnp.float32) * jnp.float32(0.1)
+        p0_2d = jnp.exp(-((x32[:, None] - 3.2) ** 2 + (x32[None, :] - 3.2) ** 2) / jnp.float32(0.5))
         v0_2d = jnp.zeros_like(p0_2d)
-        c_2d = jnp.full_like(p0_2d, c0)
+        c_2d = jnp.full_like(p0_2d, 1.5)
 
         with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
             grad_c = jax.jit(
                 jax.grad(
                     lambda c: jnp.sum(
                         kspace_wave_solve(
-                            p0_2d, v0_2d, c, (dx, dx), dt, 6, alpha_0=0.01, power_y=1.5
+                            p0_2d, v0_2d, c, (0.1, 0.1), 0.01, 6, alpha_0=0.01, power_y=1.5
                         )[0]
                         ** 2
                     )
@@ -177,7 +214,7 @@ class TestHelmholtzSolvers:
 
             def _loss_cbs(k_re: jax.Array) -> jax.Array:
                 psi = helmholtz_cbs_solve(
-                    source, jax.lax.complex(k_re, k2_im), (dx, dy), max_iters=300, rtol=1e-11
+                    source, jax.lax.complex(k_re, k2_im), (dx, dy), max_iters=600, rtol=1e-11
                 )
                 return jnp.sum(jnp.real(psi) * probe)
 
@@ -200,3 +237,16 @@ class TestHelmholtzSolvers:
             )
             ad_dir = float(jnp.sum(g_cbs * direction))
             assert abs(ad_dir - fd_dir) / max(abs(fd_dir), 1.0) < 1e-6
+
+    def test_cbs_unconverged_lossless_periodic_problem_signals_nan(self) -> None:
+        """Unconverged CBS solves return NaN instead of silently returning an inaccurate field."""
+        n_x = 256
+        dx = 0.1
+        x = jnp.arange(n_x, dtype=jnp.float32) * jnp.float32(dx)
+        k_sq = jnp.asarray(
+            4.0 * (1.0 + 0.5 * jnp.exp(-((x - 12.8) ** 2) / jnp.float32(4.0))),
+            dtype=jnp.complex64,
+        )
+        source = jnp.asarray(jnp.exp(-((x - 6.4) ** 2) / jnp.float32(0.5)), dtype=jnp.complex64)
+        psi = helmholtz_cbs_solve(source, k_sq, (dx,))
+        assert bool(jnp.all(jnp.isnan(psi)))

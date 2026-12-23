@@ -146,6 +146,26 @@ def test_monotone_nonuniform_newton_path_conserves_mean_and_bounds(
         assert float(jnp.max(mono)) <= float(jnp.max(field)) + 1e-15
 
 
+def test_default_correction_conserves_true_area_and_infeasible_monotone_signals_nan() -> None:
+    """Default remapping conserves true-area mean and infeasible monotone targets return NaN."""
+    with jax.enable_x64(True):
+        remapper, _, _, _ = _make_ellpack_remapper(n_src=64, n_dst=32, k=4, seed=5)
+        remapper64 = ELLPACKRemapper(
+            indices=remapper.indices,
+            weights=remapper.weights.astype(jnp.float64),
+            src_areas=remapper.src_areas.astype(jnp.float64),
+            dst_areas=remapper.dst_areas.astype(jnp.float64),
+        )
+        field = jnp.linspace(0.0, 1.0, 64, dtype=jnp.float64)
+        out_default = conservative_remap(remapper64, field)
+        src_int = float(jnp.sum(field * remapper64.src_areas))
+        dst_int = float(jnp.sum(out_default * remapper64.dst_areas))
+        assert abs(dst_int - src_int) / abs(src_int) < 1e-12
+
+        infeasible = conservative_remap(remapper64, field, correction="monotone", area_scale=3.0)
+        assert bool(jnp.all(jnp.isnan(infeasible)))
+
+
 def test_separable_remapper_2d_masks_and_jax_transforms() -> None:
     """SeparableRemapper supports 2D fields, partial masks, jit, vmap, grad, and strict promotion."""
     rng = np.random.default_rng(42)

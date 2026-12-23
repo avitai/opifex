@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from opifex.physics.spectral.etdrk import integrate_etdrk4
+from opifex.physics.spectral.etdrk import etdrk4_coefficients, integrate_etdrk4
 from opifex.physics.spectral.semilinear import (
     first_derivative_operator,
     laplace_operator,
@@ -68,3 +68,19 @@ class TestETDRK4LinearExactness:
         u_hat0 = jnp.fft.rfft(jnp.asarray(np.ones(num_points)))  # only zero mode
         trajectory = integrate_etdrk4(linear, _zero_nonlinear, u_hat0, 0.1, 5)
         assert bool(jnp.all(jnp.isfinite(trajectory)))
+
+    def test_etdrk4_coefficients_reverse_mode_grad_in_float32(self) -> None:
+        """``jax.grad`` and ``jax.jit(jax.grad)`` work w.r.t. ``dt`` and ``L`` in float32."""
+        linear = jnp.asarray([0.0, -0.5, -2.0, -10.0], dtype=jnp.float32)
+        dt = jnp.asarray(0.25, dtype=jnp.float32)
+
+        def loss_fn(lin: jax.Array, step: jax.Array) -> jax.Array:
+            c = etdrk4_coefficients(lin, step)
+            return jnp.sum(c.exp_full + c.exp_half + c.coef_q + c.coef_f1 + c.coef_f2 + c.coef_f3)
+
+        g_lin, g_dt = jax.grad(loss_fn, argnums=(0, 1))(linear, dt)
+        g_lin_jit, g_dt_jit = jax.jit(jax.grad(loss_fn, argnums=(0, 1)))(linear, dt)
+        assert g_lin.dtype == jnp.float32 and g_dt.dtype == jnp.float32
+        assert bool(jnp.all(jnp.isfinite(g_lin))) and bool(jnp.isfinite(g_dt))
+        np.testing.assert_allclose(np.asarray(g_lin_jit), np.asarray(g_lin), rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(float(g_dt_jit), float(g_dt), rtol=1e-6, atol=1e-6)

@@ -45,7 +45,7 @@ class ETDRK4Coefficients:
 
 def etdrk4_coefficients(
     linear_operator: jax.Array,
-    dt: float,
+    dt: float | jax.Array,
     *,
     num_contour_points: int = 32,
     contour_radius: float = 1.0,
@@ -66,49 +66,55 @@ def etdrk4_coefficients(
     Returns:
         The precomputed :class:`ETDRK4Coefficients`.
     """
-    # Evaluate the Kassam-Trefethen contour integrals in complex128 to eliminate
-    # cancellation near L = 0, then return coefficients in linear_operator's dtype.
     out_dtype = linear_operator.dtype
-    with jax.enable_x64(True):
-        dt_l64 = jnp.asarray(dt, dtype=jnp.float64) * linear_operator.astype(
-            jnp.complex128 if jnp.iscomplexobj(linear_operator) else jnp.float64
-        )
-        exp_full = jnp.exp(dt_l64)
-        exp_half = jnp.exp(dt_l64 / 2.0)
+    real_dtype = jnp.finfo(out_dtype).dtype
+    complex_dtype = jnp.complex128 if real_dtype == jnp.float64 else jnp.complex64
+    dt_arr = jnp.asarray(dt, dtype=real_dtype)
+    dt_l = dt_arr * linear_operator
+    exp_full = jnp.exp(dt_l)
+    exp_half = jnp.exp(dt_l / jnp.asarray(2.0, dtype=real_dtype))
 
-        roots = jnp.exp(
-            2j
-            * jnp.pi
-            * (jnp.arange(1, num_contour_points + 1, dtype=jnp.float64) - 0.5)
-            / num_contour_points
+    angles = (
+        jnp.asarray(2.0 * jnp.pi, dtype=real_dtype)
+        * (
+            jnp.arange(1, num_contour_points + 1, dtype=real_dtype)
+            - jnp.asarray(0.5, dtype=real_dtype)
         )
-        # Contour points around each mode: shape (num_contour_points, *L.shape).
-        contour = dt_l64[None, ...] + contour_radius * roots.reshape(
-            (num_contour_points,) + (1,) * dt_l64.ndim
-        )
+        / jnp.asarray(num_contour_points, dtype=real_dtype)
+    )
+    roots = jax.lax.complex(jnp.cos(angles), jnp.sin(angles)).astype(complex_dtype)
+    # Contour points around each mode: shape (num_contour_points, *L.shape).
+    contour = dt_l.astype(complex_dtype)[None, ...] + jnp.asarray(
+        contour_radius, dtype=real_dtype
+    ) * roots.reshape((num_contour_points,) + (1,) * dt_l.ndim)
 
-        def _mean_real(values: jax.Array) -> jax.Array:
-            return jnp.asarray(dt, dtype=jnp.float64) * jnp.mean(values.real, axis=0)
+    def _mean_real(values: jax.Array) -> jax.Array:
+        return dt_arr * jnp.mean(jnp.real(values), axis=0)
 
-        coef_q = _mean_real((jnp.exp(contour / 2.0) - 1.0) / contour)
-        exp_c = jnp.exp(contour)
-        contour_cubed = contour**3
-        coef_f1 = _mean_real(
-            (-4.0 - contour + exp_c * (4.0 - 3.0 * contour + contour**2)) / contour_cubed
-        )
-        coef_f2 = _mean_real((2.0 + contour + exp_c * (-2.0 + contour)) / contour_cubed)
-        coef_f3 = _mean_real(
-            (-4.0 - 3.0 * contour - contour**2 + exp_c * (4.0 - contour)) / contour_cubed
-        )
+    two = jnp.asarray(2.0, dtype=real_dtype)
+    three = jnp.asarray(3.0, dtype=real_dtype)
+    four = jnp.asarray(4.0, dtype=real_dtype)
+    one = jnp.asarray(1.0, dtype=real_dtype)
 
-    real_out_dtype = jnp.finfo(out_dtype).dtype
+    coef_q = _mean_real((jnp.exp(contour / two) - one) / contour)
+    exp_c = jnp.exp(contour)
+    contour_sq = contour * contour
+    contour_cubed = contour_sq * contour
+    coef_f1 = _mean_real(
+        (-four - contour + exp_c * (four - three * contour + contour_sq)) / contour_cubed
+    )
+    coef_f2 = _mean_real((two + contour + exp_c * (-two + contour)) / contour_cubed)
+    coef_f3 = _mean_real(
+        (-four - three * contour - contour_sq + exp_c * (four - contour)) / contour_cubed
+    )
+
     return ETDRK4Coefficients(
         exp_full.astype(out_dtype),
         exp_half.astype(out_dtype),
-        coef_q.astype(real_out_dtype),
-        coef_f1.astype(real_out_dtype),
-        coef_f2.astype(real_out_dtype),
-        coef_f3.astype(real_out_dtype),
+        coef_q.astype(real_dtype),
+        coef_f1.astype(real_dtype),
+        coef_f2.astype(real_dtype),
+        coef_f3.astype(real_dtype),
     )
 
 
