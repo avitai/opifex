@@ -208,12 +208,13 @@ def test_strict_dtype_promotion_and_debug_nans_across_hardened_modules() -> None
         pk = periodic_kernel(variance=1.0, lengthscale=1.0, period=2.0, order=2)
         assert pk.feedback.dtype == jnp.float32 and pk.transition_parameters.dtype == jnp.float32
 
-    # Non-finite (+/-inf) scores propagate NaN across all ConformalPID state fields.
+    # Direct score comparison on +/-inf keeps ConformalPID state finite under debug_nans.
     pid_init = conformal_pid_init(
         init_quantile=jnp.float32(1.0), target_alpha=0.1, learning_rate=0.05, dtype=jnp.float32
     )
-    for bad_score in (jnp.float32(jnp.inf), jnp.float32(-jnp.inf)):
-        bad_state, bad_thresh = conformal_pid_update(state=pid_init, score=bad_score)
-        assert bool(jnp.isnan(bad_state.quantile))
-        assert bool(jnp.isnan(bad_state.err_sum))
-        assert bool(jnp.isnan(bad_thresh))
+    with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        for ext_score, expected_errs in ((jnp.float32(jnp.inf), 1), (jnp.float32(-jnp.inf), 0)):
+            next_state, next_thresh = conformal_pid_update(state=pid_init, score=ext_score)
+            assert int(next_state.err_count) == expected_errs
+            assert bool(jnp.isfinite(next_state.quantile))
+            assert bool(jnp.isfinite(next_thresh))

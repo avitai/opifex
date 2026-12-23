@@ -10,13 +10,11 @@ References (canonical):
   exchangeability.
 * Angelopoulos, Candès, Tibshirani 2023 — "Conformal PID Control for Time
   Series Prediction" (NeurIPS 2023, arXiv:2307.16895). Quantile tracking +
-  Neumaier/Dekker compensated error integration + scorecaster.
+  tangent-saturating error integrator + scorecaster.
 * Gibbs, Candès 2024 — "Conformal Inference for Online Prediction with
   Arbitrary Distribution Shifts" (DtACI, JMLR 25(162):1-36). Online
   exponential-weights aggregation with fixed-share mixing over candidate
   step sizes.
-* Neumaier 1974 — "Rundungsfehleranalyse einiger Verfahren zur Summation
-  endlicher Summen" (ZAMM 54(1):39-51).
 
 State containers follow Pattern B (``flax.struct.dataclass(slots=True,
 kw_only=True)``); the update kernels are pure pytree-in / pytree-out
@@ -35,7 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 from calibrax.statistics import decimal_fraction
 from flax import struct
-from substrax.solver import nan_when_false
+from substrax.math import working_float_dtype
 
 from opifex.uncertainty.types import (
     MetadataItems,
@@ -185,63 +183,112 @@ def aci_metadata(*, state: AdaptiveConformalState) -> MetadataItems:
 # ---------------------------------------------------------------------------
 
 
-def _neumaier_scalar(
-    total: jax.Array,
-    comp: jax.Array,
-    increment: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Neumaier (1974) compensated scalar addition in working floating dtype."""
-    next_total = total + increment
-    next_comp = comp + jnp.where(
-        jnp.abs(total) >= jnp.abs(increment),
-        (total - next_total) + increment,
-        (increment - next_total) + total,
-    )
-    return next_total, next_comp
+_ALPHA_SPLIT_RADIX = 2048
 
 
-def _dekker_split_alpha(target_alpha: float, dtype: jnp.dtype) -> tuple[float, float]:
-    """Split ``target_alpha = alpha_hi + alpha_lo`` in host float64 for zero float32 drift."""
+def _split_alpha_for_count(target_alpha: float, dtype: jnp.dtype) -> tuple[int, float, float]:
+    """Split ``target_alpha = m0 / 2048 + a1 + a2`` on host for drift-free float32 error sum."""
+    m0 = round(target_alpha * _ALPHA_SPLIT_RADIX)
+    rem = target_alpha - m0 / _ALPHA_SPLIT_RADIX
     np_dtype = np.dtype(dtype)
-    hi = float(np.asarray(target_alpha, dtype=np_dtype))
-    lo = float(np.asarray(target_alpha - hi, dtype=np_dtype))
-    return hi, lo
+    a1 = float(np.asarray(rem, dtype=np_dtype))
+    a2 = float(np.asarray(rem - a1, dtype=np_dtype))
+    return int(m0), a1, a2
+
+
+def _cumulative_miscoverage_error(
+    err_count: jax.Array,
+    step: jax.Array,
+    *,
+    alpha_m0: int,
+    alpha_rem1: float,
+    alpha_rem2: float,
+    dtype: jnp.dtype,
+) -> jax.Array:
+    """Evaluate ``err_count - step * target_alpha`` accurately in ``float32`` over long horizons."""
+    radix = jnp.int32(_ALPHA_SPLIT_RADIX)
+    m0 = jnp.int32(alpha_m0)
+    quot = step // radix
+    rem = step - quot * radix
+    int_diff = err_count - quot * m0
+    frac0 = (rem * m0).astype(dtype) / jnp.asarray(float(_ALPHA_SPLIT_RADIX), dtype=dtype)
+    step_f = step.astype(dtype)
+    return (
+        (int_diff.astype(dtype) - frac0) - step_f * jnp.asarray(alpha_rem1, dtype=dtype)
+    ) - step_f * jnp.asarray(alpha_rem2, dtype=dtype)
+
+
+def _saturating_tan(x: jax.Array) -> jax.Array:
+    """Published ``mytan`` helper: ``tan(x)`` on ``(-pi/2, pi/2)`` and ``±inf`` outside."""
+    dtype = x.dtype
+    half_pi = jnp.asarray(0.5 * math.pi, dtype=dtype)
+    zero = jnp.zeros((), dtype=dtype)
+    in_range = jnp.abs(x) < half_pi
+    safe_x = jnp.where(in_range, x, zero)
+    inf_val = jnp.where(
+        x >= half_pi,
+        jnp.asarray(math.inf, dtype=dtype),
+        jnp.asarray(-math.inf, dtype=dtype),
+    )
+    return jnp.where(in_range, jnp.tan(safe_x), inf_val)
+
+
+def _saturation_fn_log(
+    err_total: jax.Array,
+    step: jax.Array,
+    *,
+    integral_scale: float,
+    saturation_const: float,
+    dtype: jnp.dtype,
+) -> jax.Array:
+    """Published log-time tangent saturation ``K_I * mytan(S * log(t + 1) / (C_sat * (t + 1)))``."""
+    if integral_scale == 0.0:
+        return jnp.zeros((), dtype=dtype)
+    ki = jnp.asarray(integral_scale, dtype=dtype)
+    if saturation_const > 0.0:
+        t_plus_1 = (step + jnp.int32(1)).astype(dtype)
+        c_sat = jnp.asarray(saturation_const, dtype=dtype)
+        arg = err_total * jnp.log(t_plus_1) / (c_sat * t_plus_1)
+        return ki * _saturating_tan(arg)
+    return ki * err_total
 
 
 @struct.dataclass(slots=True, kw_only=True)
 class ConformalPIDState:
     r"""Running state for Conformal PID Control (Angelopoulos, Candès & Tibshirani 2023).
 
-    Uses Neumaier compensated accumulation ``(err_sum, err_comp)`` paired with a
-    compile-time Dekker split ``target_alpha = alpha_hi + alpha_lo`` so long-horizon
-    ``float32`` error integration does not suffer binary-quantization or summation drift.
+    Tracks exact integer miscoverage counts ``err_count`` so cumulative error
+    :math:`S_t = \sum_{i=1}^t (\text{err}_i - \alpha)` stays accurate in ``float32``
+    even over :math:`10^6` steps without floating-point accumulation drift.
 
     Attributes:
         quantile: Current conformal threshold iterate :math:`q_t`.
         last_threshold: Most recently issued combined P + I + D threshold
-            :math:`q_t^{\text{PID}} = q_t + I_t + r_t` used for closed-loop error feedback.
-        err_sum: High-order part of the compensated cumulative miscoverage error.
-        err_comp: Neumaier low-order compensation term for ``err_sum``.
-        step: Integer step counter :math:`t \ge 0` (used for optional power-law decay).
+            :math:`q_t^{\text{PID}} = q_t + I_t + r_t` used for closed-loop error feedback
+            and returned directly by :func:`conformal_pid_predict`.
+        err_count: Exact integer count of miscovered steps :math:`\sum_{i=1}^t \text{err}_i`.
+        step: Integer step counter :math:`t \ge 0`.
         target_alpha: Target miscoverage rate :math:`\alpha \in (0, 1)`.
-        alpha_hi: Nearest working-dtype representation of ``target_alpha``.
-        alpha_lo: Working-dtype rounding residual ``target_alpha - alpha_hi``.
+        alpha_m0: Nearest integer numerator for ``round(target_alpha * 2048)``.
+        alpha_rem1: Leading working-dtype remainder ``target_alpha - alpha_m0 / 2048``.
+        alpha_rem2: Low-order working-dtype remainder of ``target_alpha``.
         learning_rate: Proportional quantile-tracking gain :math:`\eta \ge 0`.
         integral_scale: Saturation scale :math:`K_I \ge 0` for the integral term.
-        saturation_const: Tangent saturation factor :math:`c_{\text{sat}} \ge 0`
-            (``0.0`` selects a linear integrator ``integral_scale * err_int``).
+        saturation_const: Tangent saturation constant :math:`C_{\text{sat}} \ge 0`
+            (``0.0`` selects linear integral feedback ``K_I * S_t``; ``> 0`` selects
+            Angelopoulos et al. 2023 ``K_I * mytan(S_t * log(t + 1) / (C_sat * (t + 1)))``).
         decay_power: Optional learning-rate decay exponent :math:`p \in [0, 1]`
             (:math:`\eta_t = \eta / (t + 1)^p`, subsuming Decay-OGD).
     """
 
     quantile: jax.Array
     last_threshold: jax.Array
-    err_sum: jax.Array
-    err_comp: jax.Array
+    err_count: jax.Array
     step: jax.Array
     target_alpha: float = struct.field(pytree_node=False)
-    alpha_hi: float = struct.field(pytree_node=False)
-    alpha_lo: float = struct.field(pytree_node=False)
+    alpha_m0: int = struct.field(pytree_node=False)
+    alpha_rem1: float = struct.field(pytree_node=False)
+    alpha_rem2: float = struct.field(pytree_node=False)
     learning_rate: float = struct.field(pytree_node=False)
     integral_scale: float = struct.field(pytree_node=False)
     saturation_const: float = struct.field(pytree_node=False)
@@ -259,18 +306,20 @@ def conformal_pid_init(
     init_scorecast: jax.Array | float = 0.0,
     dtype: DTypeLike | None = None,
 ) -> ConformalPIDState:
-    r"""Initialize a :class:`ConformalPIDState` with Dekker-split ``target_alpha``.
+    r"""Initialize a :class:`ConformalPIDState` in at least ``float32`` working precision.
 
     Args:
         init_quantile: Initial conformal threshold :math:`q_0`.
         target_alpha: Target miscoverage level in ``(0, 1)``.
         learning_rate: Proportional step size :math:`\eta \ge 0`.
         integral_scale: Integral feedback gain :math:`K_I \ge 0`.
-        saturation_const: Tangent saturation constant :math:`c_{\text{sat}} \ge 0`
-            (``0.0`` uses linear integral feedback).
+        saturation_const: Tangent saturation constant :math:`C_{\text{sat}} \ge 0`
+            (``0.0`` uses linear integral feedback; ``> 0`` uses Angelopoulos et al. 2023
+            ``saturation_fn_log``).
         decay_power: Power-law learning-rate decay exponent in ``[0, 1]``.
         init_scorecast: Initial forecast term :math:`r_0` included in ``last_threshold``.
-        dtype: Optional floating dtype (inferred from ``init_quantile`` if ``None``).
+        dtype: Optional floating dtype (promoted via ``working_float_dtype`` so
+            ``bfloat16``/``float16`` inputs never stall online updates).
 
     Returns:
         Initialized :class:`ConformalPIDState`.
@@ -285,20 +334,19 @@ def conformal_pid_init(
     if not (0.0 <= decay_power <= 1.0):
         raise ValueError(f"decay_power must be in [0, 1]; got {decay_power}.")
 
-    q0 = jnp.asarray(init_quantile) if dtype is None else jnp.asarray(init_quantile, dtype=dtype)
-    if not jnp.issubdtype(q0.dtype, jnp.floating):
-        q0 = q0.astype(jax.dtypes.canonicalize_dtype(jnp.float_))
-    alpha_hi, alpha_lo = _dekker_split_alpha(target_alpha, q0.dtype)
-    zero = jnp.zeros_like(q0)
+    raw_q0 = jnp.asarray(init_quantile)
+    work_dtype = working_float_dtype(raw_q0.dtype if dtype is None else jnp.dtype(dtype))
+    q0 = raw_q0.astype(work_dtype)
+    alpha_m0, alpha_rem1, alpha_rem2 = _split_alpha_for_count(target_alpha, work_dtype)
     return ConformalPIDState(
         quantile=q0,
-        last_threshold=q0 + jnp.asarray(init_scorecast, dtype=q0.dtype),
-        err_sum=zero,
-        err_comp=zero,
+        last_threshold=q0 + jnp.asarray(init_scorecast, dtype=work_dtype),
+        err_count=jnp.zeros((), dtype=jnp.int32),
         step=jnp.zeros((), dtype=jnp.int32),
         target_alpha=float(target_alpha),
-        alpha_hi=alpha_hi,
-        alpha_lo=alpha_lo,
+        alpha_m0=alpha_m0,
+        alpha_rem1=alpha_rem1,
+        alpha_rem2=alpha_rem2,
         learning_rate=float(learning_rate),
         integral_scale=float(integral_scale),
         saturation_const=float(saturation_const),
@@ -311,14 +359,21 @@ def conformal_pid_update(
     state: ConformalPIDState,
     score: jax.Array,
     scorecast: jax.Array | float = 0.0,
+    lr_scale: jax.Array | float = 1.0,
 ) -> tuple[ConformalPIDState, jax.Array]:
     """Perform one closed-loop Conformal PID update and return ``(next_state, next_threshold)``.
 
+    Evaluates coverage directly as ``covered = (state.last_threshold >= score)``
+    (matching Angelopoulos, Candès & Tibshirani 2023), so ``+inf`` scores register as
+    well-defined misses, ``-inf`` scores as covered, and saturated ``±inf`` thresholds
+    remain well-behaved without poisoning subsequent steps.
+
     Args:
         state: Current :class:`ConformalPIDState`.
-        score: Observed nonconformity score :math:`s_t`. Non-finite scores propagate ``NaN``
-            rather than silently registering as covered.
+        score: Observed nonconformity score :math:`s_t`.
         scorecast: Optional forecast adjustment :math:`r_{t+1}` (D-term, default ``0.0``).
+        lr_scale: Optional positive multiplicative scale for proportional learning rates
+            (e.g. rolling score range ``max(scores) - min(scores)``; default ``1.0``).
 
     Returns:
         Tuple ``(next_state, next_threshold)`` where ``next_threshold`` is the
@@ -327,25 +382,27 @@ def conformal_pid_update(
     dtype = state.quantile.dtype
     score_arr = jnp.asarray(score, dtype=dtype)
     scorecast_arr = jnp.asarray(scorecast, dtype=dtype)
+    scale_arr = jnp.asarray(lr_scale, dtype=dtype)
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
 
-    # Closed-loop miscoverage indicator against the full issued P + I + D threshold;
-    # propagate non-finite scores without constructing an eager NaN literal.
-    raw_err = jnp.where(score_arr > state.last_threshold, one, zero)
-    err_t = nan_when_false(jnp.isfinite(score_arr), raw_err)
-    a_hi = jnp.asarray(state.alpha_hi, dtype=dtype)
-    a_lo = jnp.asarray(state.alpha_lo, dtype=dtype)
+    # Direct comparison matches Angelopoulos et al. (2023): covered iff q_t >= s_t.
+    covered = state.last_threshold >= score_arr
+    err_int = jnp.where(covered, jnp.int32(0), jnp.int32(1))
+    err_t = jnp.where(covered, zero, one)
 
-    # Compensated update for (err_t - target_alpha): add exact err_t, -alpha_hi, and
-    # -alpha_lo separately so float32 subtraction (1.0 - alpha_hi) never loses low bits.
-    err_sum_0, err_comp_0 = _neumaier_scalar(state.err_sum, state.err_comp, err_t)
-    err_sum_1, err_comp_1 = _neumaier_scalar(err_sum_0, err_comp_0, -a_hi)
-    err_sum_next, err_comp_next = _neumaier_scalar(err_sum_1, err_comp_1, -a_lo)
-    err_total = err_sum_next + err_comp_next
-
+    err_count_next = state.err_count + err_int
     step_next = state.step + jnp.int32(1)
-    lr_base = jnp.asarray(state.learning_rate, dtype=dtype)
+    err_total = _cumulative_miscoverage_error(
+        err_count_next,
+        step_next,
+        alpha_m0=state.alpha_m0,
+        alpha_rem1=state.alpha_rem1,
+        alpha_rem2=state.alpha_rem2,
+        dtype=dtype,
+    )
+
+    lr_base = jnp.asarray(state.learning_rate, dtype=dtype) * scale_arr
     if state.decay_power > 0.0:
         lr_eff = lr_base / jnp.power(
             step_next.astype(dtype), jnp.asarray(state.decay_power, dtype=dtype)
@@ -353,26 +410,25 @@ def conformal_pid_update(
     else:
         lr_eff = lr_base
 
-    # Quantile tracker (P-term).
-    q_next = state.quantile + lr_eff * ((err_t - a_hi) - a_lo)
+    # Quantile tracker (P-term): q_{t+1} = q_t + lr_eff * (err_t - alpha).
+    alpha_f = jnp.asarray(state.target_alpha, dtype=dtype)
+    q_next = state.quantile + lr_eff * (err_t - alpha_f)
 
-    # Integral term (I-term): linear or saturating tangent (Angelopoulos et al. 2023 §3.2).
-    ki = jnp.asarray(state.integral_scale, dtype=dtype)
-    if state.saturation_const > 0.0:
-        c_sat = jnp.asarray(state.saturation_const, dtype=dtype)
-        half_pi_safe = jnp.asarray(0.499 * math.pi, dtype=dtype)
-        arg = jnp.clip(c_sat * err_total, -half_pi_safe, half_pi_safe)
-        i_term = ki * jnp.tan(arg)
-    else:
-        i_term = ki * err_total
+    # Integral term (I-term): published log-time tangent saturation or linear integrator.
+    i_term = _saturation_fn_log(
+        err_total,
+        step_next,
+        integral_scale=state.integral_scale,
+        saturation_const=state.saturation_const,
+        dtype=dtype,
+    )
 
     next_threshold = q_next + i_term + scorecast_arr
     next_state = dc.replace(
         state,
         quantile=q_next,
         last_threshold=next_threshold,
-        err_sum=err_sum_next,
-        err_comp=err_comp_next,
+        err_count=err_count_next,
         step=step_next,
     )
     return next_state, next_threshold
@@ -382,29 +438,22 @@ def conformal_pid_predict(
     *,
     state: ConformalPIDState,
     predictions: jax.Array,
-    scorecast: jax.Array | float = 0.0,
 ) -> PredictionInterval:
     """Build a symmetric Conformal PID prediction interval around ``predictions``.
+
+    Uses ``state.last_threshold`` directly so the issued prediction interval always
+    matches the exact threshold recorded for closed-loop error feedback.
 
     Args:
         state: Current :class:`ConformalPIDState`.
         predictions: Point predictions array.
-        scorecast: Optional scorecast forecast term :math:`r_t` (default ``0.0``).
 
     Returns:
-        :class:`~opifex.uncertainty.types.PredictionInterval` with width determined
-        by the current P + I + D threshold.
+        :class:`~opifex.uncertainty.types.PredictionInterval` with half-width
+        ``state.last_threshold``.
     """
     dtype = predictions.dtype
-    err_total = (state.err_sum + state.err_comp).astype(dtype)
-    ki = jnp.asarray(state.integral_scale, dtype=dtype)
-    if state.saturation_const > 0.0:
-        c_sat = jnp.asarray(state.saturation_const, dtype=dtype)
-        half_pi_safe = jnp.asarray(0.499 * math.pi, dtype=dtype)
-        i_term = ki * jnp.tan(jnp.clip(c_sat * err_total, -half_pi_safe, half_pi_safe))
-    else:
-        i_term = ki * err_total
-    threshold = state.quantile.astype(dtype) + i_term + jnp.asarray(scorecast, dtype=dtype)
+    threshold = state.last_threshold.astype(dtype)
     metadata: MetadataItems = (
         ("method", "conformal_pid"),
         ("target_alpha", float(state.target_alpha)),
@@ -425,35 +474,38 @@ def conformal_pid_predict(
 # Dynamically-Tuned Adaptive Conformal Inference (DtACI, Gibbs & Candès 2024)
 # ---------------------------------------------------------------------------
 
+_DTACI_DEFAULT_GAMMAS: tuple[float, ...] = (0.001, 0.002, 0.004, 0.008, 0.016, 0.032, 0.064, 0.128)
+_DTACI_DEFAULT_ETA: float = 2.72
+_DTACI_DEFAULT_SIGMA: float = 1.0 / 1000.0
+
 
 @struct.dataclass(slots=True, kw_only=True)
 class DtACIState:
-    r"""Running state for Dynamically-Tuned ACI (Gibbs & Candès 2024, Algorithm 1).
+    r"""Running state for deterministic weighted-mean DtACI (Gibbs & Candès 2024, §3.2).
 
     Maintains ``K`` candidate ACI experts with distinct step sizes ``gammas`` aggregated
     in log-weight space via pinball-loss exponential weights and fixed-share mixing.
+    Per Gibbs & Candès (2024), expert levels :math:`\alpha_t^{(k)}` evolve **unclipped**
+    so negative levels recover full-coverage sets when no finite prediction set covers
+    (:math:`\beta_t = 0`).
 
     Attributes:
-        expert_alphas: Per-expert miscoverage levels :math:`\alpha_t^{(k)}`, shape ``(K,)``.
-        expert_comps: Neumaier compensation terms for ``expert_alphas``, shape ``(K,)``.
+        expert_alphas: Unclipped per-expert miscoverage levels :math:`\alpha_t^{(k)}`,
+            shape ``(K,)``.
         log_weights: Log-probabilities of the ``K`` experts, shape ``(K,)``.
-        current_alpha: Aggregated miscoverage level :math:`\sum_k p_t^{(k)} \alpha_t^{(k)}`.
+        current_alpha: Probability-weighted aggregated miscoverage level
+            :math:`\sum_k p_t^{(k)} \alpha_t^{(k)}`.
         gammas: Candidate step-size grid :math:`\Gamma = (\gamma_1, \dots, \gamma_K)`.
         target_alpha: Target miscoverage rate :math:`\alpha \in (0, 1)`.
-        alpha_hi: Nearest working-dtype representation of ``target_alpha``.
-        alpha_lo: Working-dtype rounding residual ``target_alpha - alpha_hi``.
         eta: Exponential-weights learning rate :math:`\eta > 0`.
         sigma: Fixed-share mixing probability :math:`\sigma \in [0, 1)`.
     """
 
     expert_alphas: jax.Array
-    expert_comps: jax.Array
     log_weights: jax.Array
     current_alpha: jax.Array
     gammas: tuple[float, ...] = struct.field(pytree_node=False)
     target_alpha: float = struct.field(pytree_node=False)
-    alpha_hi: float = struct.field(pytree_node=False)
-    alpha_lo: float = struct.field(pytree_node=False)
     eta: float = struct.field(pytree_node=False)
     sigma: float = struct.field(pytree_node=False)
 
@@ -461,13 +513,17 @@ class DtACIState:
 def dtaci_init(
     *,
     target_alpha: float,
-    gammas: Sequence[float] = (0.001, 0.005, 0.01, 0.05, 0.1),
-    eta: float = 1.0,
-    sigma: float = 0.01,
+    gammas: Sequence[float] = _DTACI_DEFAULT_GAMMAS,
+    eta: float = _DTACI_DEFAULT_ETA,
+    sigma: float = _DTACI_DEFAULT_SIGMA,
     init_alpha: float | None = None,
     dtype: DTypeLike = jnp.float32,
 ) -> DtACIState:
     """Initialize a :class:`DtACIState` over candidate step-size grid ``gammas``.
+
+    Default hyperparameters match Gibbs & Candès (2024, JMLR 25(162)):
+    ``gammas=(0.001, 0.002, 0.004, 0.008, 0.016, 0.032, 0.064, 0.128)``,
+    ``eta=2.72``, and ``sigma=1/1000``.
 
     Args:
         target_alpha: Target miscoverage level in ``(0, 1)``.
@@ -475,7 +531,8 @@ def dtaci_init(
         eta: Exponential-weights meta-learning rate (must be ``> 0``).
         sigma: Fixed-share mixing parameter in ``[0, 1)``.
         init_alpha: Optional initial expert ``alpha`` (defaults to ``target_alpha``).
-        dtype: Floating-point dtype for array state leaves.
+        dtype: Floating-point dtype for array state leaves (promoted via
+            ``working_float_dtype`` to at least ``float32``).
 
     Returns:
         Initialized :class:`DtACIState`.
@@ -491,21 +548,17 @@ def dtaci_init(
     if eta <= 0.0 or not (0.0 <= sigma < 1.0):
         raise ValueError(f"eta must be > 0 and sigma in [0, 1); got eta={eta}, sigma={sigma}.")
 
-    arr_dtype = jnp.dtype(dtype)
+    arr_dtype = working_float_dtype(jnp.dtype(dtype))
     k = len(gamma_tuple)
     a0 = target_alpha if init_alpha is None else float(init_alpha)
-    alpha_hi, alpha_lo = _dekker_split_alpha(target_alpha, arr_dtype)
     expert_alphas = jnp.full((k,), a0, dtype=arr_dtype)
     log_weights = jnp.full((k,), -math.log(k), dtype=arr_dtype)
     return DtACIState(
         expert_alphas=expert_alphas,
-        expert_comps=jnp.zeros((k,), dtype=arr_dtype),
         log_weights=log_weights,
         current_alpha=jnp.asarray(a0, dtype=arr_dtype),
         gammas=gamma_tuple,
         target_alpha=float(target_alpha),
-        alpha_hi=alpha_hi,
-        alpha_lo=alpha_lo,
         eta=float(eta),
         sigma=float(sigma),
     )
@@ -516,7 +569,7 @@ def dtaci_update(
     state: DtACIState,
     beta_t: jax.Array | float,
 ) -> DtACIState:
-    r"""One DtACI meta-aggregation and expert update step (Gibbs & Candès 2024, Alg. 1).
+    r"""One deterministic weighted-mean DtACI step (Gibbs & Candès 2024, §3.2).
 
     Given the realized conformal threshold level :math:`\beta_t \in [0, 1]` (the smallest
     level :math:`\alpha` at which :math:`y_t` is miscovered, so expert :math:`k` miscovers
@@ -528,7 +581,8 @@ def dtaci_update(
         - \min(0, \beta_t - \alpha_t^{(k)}),
 
     updates expert weights in log space with fixed-share mixing ``sigma``, and advances
-    each expert's :math:`\alpha^{(k)}` using Neumaier-compensated updates.
+    each expert's :math:`\alpha^{(k)}` **without clipping** so :math:`\alpha \le 0`
+    recovers full coverage on stretches with :math:`\beta_t = 0`.
 
     Args:
         state: Current :class:`DtACIState`.
@@ -542,16 +596,13 @@ def dtaci_update(
     dtype = state.expert_alphas.dtype
     beta = jnp.asarray(beta_t, dtype=dtype)
     alpha = jnp.asarray(state.target_alpha, dtype=dtype)
-    a_hi = jnp.asarray(state.alpha_hi, dtype=dtype)
-    a_lo = jnp.asarray(state.alpha_lo, dtype=dtype)
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
     gammas = jnp.asarray(state.gammas, dtype=dtype)
     k = len(state.gammas)
 
-    # Pinball loss per expert (Gibbs & Candès 2024 §2.2) using full compensated alpha.
-    eff_alphas = state.expert_alphas + state.expert_comps
-    diff = beta - eff_alphas
+    # Pinball loss per expert (Gibbs & Candès 2024 §2.2).
+    diff = beta - state.expert_alphas
     losses = alpha * diff - jnp.minimum(zero, diff)
 
     # Log-space exponential weights + fixed-share mixing (Herbster & Warmuth 1998).
@@ -566,23 +617,15 @@ def dtaci_update(
     else:
         next_log_w = post_log_w
 
-    # Per-expert ACI updates with Neumaier + Dekker split (avoiding 1.0 - a_hi rounding).
-    err_k = jnp.where(eff_alphas > beta, one, zero)
-    a0, c0 = _neumaier_scalar(state.expert_alphas, state.expert_comps, -gammas * err_k)
-    a1, c1 = _neumaier_scalar(a0, c0, gammas * a_hi)
-    raw_alphas, raw_comps = _neumaier_scalar(a1, c1, gammas * a_lo)
-    eff_next = raw_alphas + raw_comps
-    below = eff_next <= zero
-    above = eff_next >= one
-    next_alphas = jnp.where(below, zero, jnp.where(above, one, raw_alphas))
-    next_comps = jnp.where(below | above, zero, raw_comps)
+    # Unclipped per-expert ACI updates (Gibbs & Candès 2024): alpha <= 0 yields full set.
+    err_k = jnp.where(state.expert_alphas > beta, one, zero)
+    next_alphas = state.expert_alphas + gammas * (alpha - err_k)
 
     probs = jnp.exp(next_log_w)
-    next_agg_alpha = jnp.sum(probs * (next_alphas + next_comps))
+    next_agg_alpha = jnp.sum(probs * next_alphas)
     return dc.replace(
         state,
         expert_alphas=next_alphas,
-        expert_comps=next_comps,
         log_weights=next_log_w,
-        current_alpha=jnp.clip(next_agg_alpha, zero, one),
+        current_alpha=next_agg_alpha,
     )

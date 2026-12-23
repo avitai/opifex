@@ -170,7 +170,12 @@ def signed_lower_residual_score(
 
 
 def effective_sample_size(weights: jax.Array) -> jax.Array:
-    """Kish's effective sample size ``(sum w_i)^2 / sum w_i^2`` with zero-sum guard.
+    """Kish's effective sample size ``(sum w_i)^2 / sum w_i^2`` with underflow-safe scaling.
+
+    Rescales non-negative weights by ``max(w)`` before squaring so tiny positive weights
+    (e.g. ``1e-20`` in ``float32``) never underflow ``w^2`` to ``0`` and large weights
+    never overflow, while preserving ``0.0`` for exact all-zero weights and propagating
+    ``NaN`` inputs.
 
     Args:
         weights: Non-negative calibration weights.
@@ -182,12 +187,17 @@ def effective_sample_size(weights: jax.Array) -> jax.Array:
     dtype = working_float_dtype(w.dtype)
     w_f = w if w.dtype == dtype else w.astype(dtype)
     zero = jnp.zeros((), dtype=dtype)
-    sum_w = jnp.sum(w_f)
-    sum_sq = jnp.sum(w_f * w_f)
-    # Guard only exact all-zero weights; let NaN weights propagate to NaN rather than 0.0.
-    is_zero_mass = (sum_sq == zero) & (sum_w == zero)
-    safe_denom = jnp.where(is_zero_mass, jnp.ones((), dtype=dtype), sum_sq)
-    return jnp.where(is_zero_mass, zero, (sum_w * sum_w) / safe_denom)
+    one = jnp.ones((), dtype=dtype)
+    has_nan = jnp.any(jnp.isnan(w_f))
+    w_clean = jnp.where(has_nan, zero, w_f)
+    max_w = jnp.max(w_clean)
+    pos = max_w > zero
+    safe_max = jnp.where(pos, max_w, one)
+    scaled = jnp.where(pos, w_clean / safe_max, zero)
+    sum_w = jnp.sum(scaled)
+    sum_sq = jnp.sum(scaled * scaled)
+    ess = jnp.where(pos, (sum_w * sum_w) / jnp.where(pos, sum_sq, one), zero)
+    return jnp.where(has_nan, jnp.sum(w_f), ess)
 
 
 def _require_valid_weights(calibration_weights: jax.Array, w_test_arr: jax.Array) -> None:
