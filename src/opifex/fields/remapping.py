@@ -12,7 +12,8 @@ preserve global bounds :math:`[F_{\min}, F_{\max}]` without iterative matrix bal
   per destination cell) optimized for fused XLA GPU/TPU execution.
 * :func:`conservative_remap` — applies baseline-shifted anomaly remapping (Taylor 2024
   Eq. 13) and optional true-area mean post-correction modes (``"anomaly"``, ``"uniform"``,
-  ``"multiplicative"``, ``"monotone"`` per Eqs. 15-24 & Appendix B).
+  ``"multiplicative"``, and ``"monotone"`` via exact weighted-:math:`L^2` box-and-mean
+  projection).
 
 References:
     * Taylor, K. E. (2024). "Truly conserving with conservative remapping methods."
@@ -20,6 +21,11 @@ References:
       https://doi.org/10.5194/gmd-17-415-2024
     * Jones, P. W. (1999). "First- and second-order conservative remapping schemes for
       grids in spherical coordinates." *Mon. Wea. Rev.* 127(9), 2204-2210.
+    * Bochev, P., Ridzal, D., & Shashkov, M. (2013). "Fast optimization-based conservative
+      remap of scalar fields through aggregate mass transfer." *J. Comput. Phys.* 246, 37-57.
+    * Bradley, A. M., Bosler, P. A., Guba, O., Taylor, M. A., & Barnett, G. A. (2019).
+      "Communication-efficient property preservation in tracer transport." *SIAM J. Sci.
+      Comput.* 41(3), C161-C193.
 """
 
 from __future__ import annotations
@@ -30,6 +36,8 @@ from typing import Literal, overload
 import jax
 import jax.numpy as jnp
 from substrax.solver import nan_when_false
+
+from opifex.core.solver.projections import projection_metric_simplex
 
 
 RemapCorrection = Literal["anomaly", "uniform", "multiplicative", "monotone"]
@@ -74,7 +82,7 @@ class ELLPACKRemapper:
     """Sparse ELLPACK gather-dot conservative remapping operator.
 
     Each destination cell ``j`` gathers ``k`` source indices ``indices[j, :]`` and
-    contracts with ``weights[j, :]`` at ``Precision.HIGHEST``.
+    accumulates ``sum(field[indices[j, :]] * weights[j, :])`` in ``field.dtype``.
 
     Attributes:
         indices: Integer source indices of shape ``(n_dst, k)``.
@@ -111,70 +119,6 @@ def _weighted_mean(values: jax.Array, weights: jax.Array) -> jax.Array:
     return jnp.where(pos, jnp.sum(values * w) / safe_w, zero)
 
 
-def _monotone_gamma_weights(
-    prelim: jax.Array,
-    dst_weight: jax.Array,
-    delta_mean: jax.Array,
-    f_min: jax.Array,
-    f_max: jax.Array,
-    *,
-    newton_iters: int = 20,
-) -> jax.Array:
-    """Solve safeguarded Newton-bisection headroom weights preserving ``[f_min, f_max]`` exactly."""
-    dtype = prelim.dtype
-    one = jnp.ones((), dtype=dtype)
-    zero = jnp.zeros((), dtype=dtype)
-    half = jnp.asarray(0.5, dtype=dtype)
-    eps = jnp.asarray(float(jnp.finfo(dtype).eps), dtype=dtype)
-
-    span = f_max - f_min
-    active_span = span > eps
-    safe_span = jnp.where(active_span, span, one)
-    need_inc = delta_mean > zero
-    abs_dm = jnp.abs(delta_mean)
-
-    # Signed normalized headroom u in [0, 1] toward the binding extremum (f_max or f_min).
-    u = jnp.clip(jnp.where(need_inc, f_max - prelim, prelim - f_min) / safe_span, zero, one)
-    active = dst_weight > zero
-    min_u_all = jnp.min(jnp.where(active, u, one))
-    abs_du = abs_dm / safe_span
-    uniform_ok = (abs_du <= min_u_all) | (~active_span) | (abs_dm <= zero)
-
-    interior = active & (u > eps)
-    u_min = jnp.min(jnp.where(interior, u, one))
-    safe_u = jnp.where(interior, u, one)
-    log_u = jnp.where(interior, jnp.log(safe_u), zero)
-    log_umin = jnp.log(jnp.maximum(u_min, eps))
-    w_sum = jnp.maximum(jnp.sum(jnp.where(active, dst_weight, zero)), eps)
-    log_abs_du = jnp.log(jnp.maximum(abs_du, eps))
-
-    def _wmean(val: jax.Array) -> jax.Array:
-        """Compute active destination-weighted mean."""
-        return jnp.sum(jnp.where(active, val * dst_weight, zero)) / w_sum
-
-    # For mu in [0, 1], alpha(mu) = (u_min^(mu-1) / mean(u^mu)) * abs_du is strictly decreasing
-    # with alpha(0) > 1 >= alpha(1) for every feasible global mean in [f_min, f_max].
-    def _bracketed_newton(
-        _i: jax.Array, state: tuple[jax.Array, jax.Array, jax.Array]
-    ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        """Safeguarded Newton-bisection step for monotone weight exponent mu."""
-        lo, hi, mu = state
-        g = jnp.where(interior, jnp.power(safe_u, mu), zero)
-        g_bar = jnp.maximum(_wmean(g), eps)
-        log_alpha = (mu - one) * log_umin - jnp.log(g_bar) + log_abs_du
-        lo_new = jnp.where(log_alpha > zero, mu, lo)
-        hi_new = jnp.where(log_alpha <= zero, mu, hi)
-        slope = log_umin - _wmean(g * log_u) / g_bar
-        newton_cand = mu - log_alpha / jnp.where(slope < -eps, slope, -one)
-        in_bracket = (newton_cand > lo_new) & (newton_cand < hi_new)
-        mu_next = jnp.where(in_bracket, newton_cand, half * (lo_new + hi_new))
-        return lo_new, hi_new, mu_next
-
-    _, hi_fin, _ = jax.lax.fori_loop(0, newton_iters, _bracketed_newton, (zero, one, half))
-    gamma = jnp.where(interior, jnp.power(safe_u, hi_fin), zero)
-    return jnp.where(uniform_ok, jnp.ones_like(prelim), gamma)
-
-
 def _apply_post_correction(
     field: jax.Array,
     src_weight: jax.Array,
@@ -186,7 +130,7 @@ def _apply_post_correction(
     correction: RemapCorrection,
     scale: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
-    """Apply Taylor (2024) Eqs. 13-20 post-correction, returning ``(remapped, pert_out)``."""
+    """Apply conservative post-correction, returning ``(remapped, pert_out)``."""
     dtype = field.dtype
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
@@ -210,16 +154,35 @@ def _apply_post_correction(
     active_src = src_weight > zero
     f_min = jnp.min(jnp.where(active_src, field, jnp.max(field)))
     f_max = jnp.max(jnp.where(active_src, field, jnp.min(field)))
-    # One-sided exponent-search variant of Taylor (2024) Eq. 20; signal infeasible targets as NaN.
-    tol_feas = jnp.asarray(16.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * jnp.maximum(
-        one, jnp.maximum(jnp.abs(f_min), jnp.abs(f_max))
+    # Feasibility tolerance per E3SM COMPOSE (calc_r_tol = 10 * eps * max(|b|, max_i |w_i y_i|)).
+    w_sum = jnp.sum(dst_weight)
+    b_target = w_sum * target_mean
+    b_min = w_sum * f_min
+    b_max = w_sum * f_max
+    eps = jnp.asarray(float(jnp.finfo(dtype).eps), dtype=dtype)
+    safe_b = jnp.where(jnp.isfinite(b_target), b_target, zero)
+    r_tol = (
+        jnp.asarray(10.0, dtype=dtype)
+        * eps
+        * jnp.maximum(jnp.abs(safe_b), jnp.max(jnp.abs(dst_weight * prelim)))
     )
-    feasible = (target_mean >= f_min - tol_feas) & (target_mean <= f_max + tol_feas)
-    gamma = _monotone_gamma_weights(prelim, dst_weight, -mean_excess, f_min, f_max)
-    gamma_bar = _weighted_mean(gamma, dst_weight)
-    safe_gbar = jnp.where(gamma_bar > zero, gamma_bar, one)
-    shift = jnp.where(gamma_bar > zero, (gamma / safe_gbar) * mean_excess, zero)
-    remapped = nan_when_false(feasible, jnp.clip(prelim - shift, f_min, f_max))
+    feasible = jnp.isfinite(b_target) & (b_target >= b_min - r_tol) & (b_target <= b_max + r_tol)
+    # Exact weighted-L2 box-and-mean projection (Bochev, Ridzal & Shashkov 2013;
+    # Bradley et al. 2019): for prelim in [f_min, f_max], every cell moves in one
+    # direction so the opposite bound is inactive and the problem reduces to
+    # projection_metric_simplex on the active headroom.
+    inc = prelim_mean < target_mean
+    head = jnp.where(inc, f_max - prelim, prelim - f_min)
+    s_raw = w_sum * jnp.where(inc, f_max - target_mean, target_mean - f_min)
+    s = jnp.where(feasible, jnp.maximum(s_raw, zero), zero)
+    q = projection_metric_simplex(
+        head,
+        dst_weight,
+        s,
+        axis=tuple(range(prelim.ndim)),
+    )
+    out = jnp.where(inc, f_max - q, f_min + q)
+    remapped = nan_when_false(feasible, out)
     return remapped, remapped - target_mean
 
 
@@ -274,7 +237,9 @@ def conservative_remap(
             :math:`\gamma_j = 1`, conserves true-area mean), ``"anomaly"`` (Eq. 13 baseline
             shift only; conserves true-area mean only when overlap areas match true areas),
             ``"multiplicative"`` (Eq. 19, for non-negative fields), or ``"monotone"``
-            (one-sided headroom-exponent variant of Eq. 20 preserving ``[f_min, f_max]``;
+            (exact weighted-:math:`L^2` box-and-mean projection via
+            :func:`~opifex.core.solver.projections.projection_metric_simplex` preserving
+            ``[f_min, f_max]`` per Bochev, Ridzal & Shashkov 2013 and Bradley et al. 2019;
             returns ``NaN`` when ``area_scale`` makes ``target_mean`` infeasible).
         src_mask: Optional unmasked source area fractions :math:`f_{si} \in [0, 1]`.
         dst_mask: Optional unmasked destination area fractions :math:`f_{dj} \in [0, 1]`.

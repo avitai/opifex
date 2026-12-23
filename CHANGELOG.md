@@ -77,7 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `opifex.fields.remapping`: added Taylor (2024) Sterbenz-shifted conservative remapping
   (`SeparableRemapper`, `ELLPACKRemapper`, `RemapCorrection`, `conservative_remap`) defaulting
   to true-area conserving `"uniform"` post-correction plus `"anomaly"`, `"multiplicative"`,
-  and a one-sided headroom-exponent `"monotone"` variant signaling infeasible targets as `NaN`.
+  and `"monotone"` (exact weighted-$L^2$ box-and-mean projection via
+  `projection_metric_simplex`, with E3SM COMPOSE feasibility tolerance signaling infeasible
+  targets as `NaN`).
 - `opifex.uncertainty.conformal.time_series`: added closed-loop `ConformalPID` using exact
   integer miscoverage counts, published log-time tangent saturation (`saturation_fn_log` /
   `mytan`), non-negative finite proportional `lr_scale` (skipping negative or non-finite

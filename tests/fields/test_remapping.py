@@ -195,3 +195,105 @@ def test_separable_remapper_2d_masks_and_jax_transforms() -> None:
     assert out.dtype == jnp.float32
     assert bool(jnp.all(jnp.isfinite(out)))
     assert bool(jnp.all(jnp.isfinite(grad_u)))
+
+
+@pytest.mark.parametrize("span", [5e-8, 5e-6, 5e-2, 5.0])
+def test_monotone_remap_conserves_mean_on_small_spans(span: float) -> None:
+    """Exact box-and-mean projection conserves small-span float32 fields within COMPOSE tol."""
+    eps32 = float(jnp.finfo(jnp.float32).eps)
+    idx = jnp.arange(4, dtype=jnp.int32)[:, None]
+    wts = jnp.ones((4, 1), dtype=jnp.float32)
+    src_a = jnp.ones((4,), dtype=jnp.float32)
+    dst_a = jnp.asarray([1.0, 1.0, 3.0, 1.0], dtype=jnp.float32)
+    remapper = ELLPACKRemapper(indices=idx, weights=wts, src_areas=src_a, dst_areas=dst_a)
+    field = jnp.asarray([0.0, 0.0, span, 0.0], dtype=jnp.float32)
+
+    with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        out = conservative_remap(remapper, field, correction="monotone")
+    b = 6.0 * float(field[2]) / 4.0
+    got_b = float(np.sum(np.asarray(out, dtype=np.float64) * np.asarray(dst_a, dtype=np.float64)))
+    max_term = float(
+        np.max(np.abs(np.asarray(dst_a, dtype=np.float64) * np.asarray(out, np.float64)))
+    )
+    assert abs(got_b - b) <= 10.0 * eps32 * max(abs(b), max_term)
+    assert bool(jnp.all((out >= 0.0) & (out <= field[2])))
+
+
+@pytest.mark.parametrize("span", [1e-9, 1e-7])
+def test_monotone_remap_near_upper_bound_and_transforms(span: float) -> None:
+    """Monotone remap stays accurate near f_max and composes with jit/vmap/grad/jvp/scan."""
+    eps32 = float(jnp.finfo(jnp.float32).eps)
+    remapper, _, _, _ = _make_ellpack_remapper(n_src=48, n_dst=32, k=4, seed=19)
+    rng = np.random.default_rng(19)
+    base = 3e-6
+    field = jnp.asarray(base + span * rng.uniform(0.0, 1.0, size=48), dtype=jnp.float32)
+    # Choose area_scale pushing target near the upper bound f_max.
+    f_min = float(jnp.min(field))
+    f_max = float(jnp.max(field))
+    src_mean = float(jnp.sum(field * remapper.src_areas) / jnp.sum(remapper.src_areas))
+    target = src_mean + 0.8 * (f_max - src_mean)
+    area_scale = target / src_mean
+
+    with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        out = jax.jit(
+            lambda u: conservative_remap(remapper, u, correction="monotone", area_scale=area_scale)
+        )(field)
+        got_b = float(
+            np.sum(
+                np.asarray(out, dtype=np.float64) * np.asarray(remapper.dst_areas, dtype=np.float64)
+            )
+        )
+        w_sum = float(np.sum(np.asarray(remapper.dst_areas, dtype=np.float64)))
+        b = w_sum * target
+        max_term = float(
+            np.max(
+                np.abs(
+                    np.asarray(remapper.dst_areas, dtype=np.float64)
+                    * np.asarray(out, dtype=np.float64)
+                )
+            )
+        )
+        assert abs(got_b - b) <= 10.0 * eps32 * max(abs(b), max_term)
+        assert bool(jnp.all((out >= f_min) & (out <= f_max)))
+
+        # Verify vmap, grad, jvp, and lax.scan composability.
+        batch = jnp.stack([field, field], axis=0)
+        vmapped = jax.jit(
+            jax.vmap(
+                lambda u: conservative_remap(
+                    remapper, u, correction="monotone", area_scale=area_scale
+                )
+            )
+        )(batch)
+        assert vmapped.shape == (2, 32)
+        assert bool(jnp.all(jnp.isfinite(vmapped)))
+
+        g = jax.jit(
+            jax.grad(
+                lambda u: jnp.sum(
+                    conservative_remap(remapper, u, correction="monotone", area_scale=area_scale)
+                    ** 2
+                )
+            )
+        )(field)
+        assert bool(jnp.all(jnp.isfinite(g)))
+
+        _, tang = jax.jvp(
+            lambda u: conservative_remap(remapper, u, correction="monotone", area_scale=area_scale),
+            (field,),
+            (jnp.ones_like(field),),
+        )
+        assert bool(jnp.all(jnp.isfinite(tang)))
+
+        _, scanned = jax.jit(
+            lambda xs: jax.lax.scan(
+                lambda c, u: (
+                    c,
+                    conservative_remap(remapper, u, correction="monotone", area_scale=area_scale),
+                ),
+                jnp.int32(0),
+                xs,
+            )
+        )(batch)
+        assert scanned.shape == (2, 32)
+        assert bool(jnp.all(jnp.isfinite(scanned)))
