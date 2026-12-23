@@ -96,12 +96,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   S1 backward-error stopping, signaling `NaN` on non-convergence, and using
   `jax.lax.custom_linear_solve(symmetric=True)`); and CSLP right-preconditioned GMRES
   (`helmholtz_cslp_solve`).
-- `opifex.uncertainty.linalg.funm`: added first-order Daleckii-Krein divided-difference
-  `custom_jvp` on `dense_funm_sym_eigh` using closed-form kernels for `jnp.log`, `jnp.sqrt`,
-  and `jnp.exp` (overflow-free `exp(hi) * (-expm1(-delta)) / delta`) plus a scale-invariant
-  relative `eps^(1/3)` midpoint switch for general scalar functions, CUDA-compatible
-  `dense_funm_pade_exp`, CPU-only `dense_funm_schur`, direct column-0 Krylov lifting, and
-  two-pass ICGS Arnoldi orthogonalization.
+- `opifex.uncertainty.linalg.funm` and `opifex.core.quadrature`: added first-order
+  Daleckii-Krein divided-difference `custom_jvp` on `dense_funm_sym_eigh` using closed-form
+  kernels for `jnp.log`, `jnp.sqrt`, and `jnp.exp` (overflow-free
+  `exp(hi) * (-expm1(-delta)) / delta`) plus a cancellation-free Gauss-Legendre integral
+  kernel on `f'` (sharing a cached `float64` `numpy.polynomial.legendre.leggauss` table in
+  `opifex.core.quadrature` with `opifex.neural.pinns.vpinn.gauss_legendre_quadrature`, using
+  8 nodes in `float32` and 16 nodes in `float64` whenever subtraction conditioning exceeds 8)
+  for general scalar functions (#153), CUDA-compatible `dense_funm_pade_exp`, CPU-only
+  `dense_funm_schur`, direct column-0 Krylov lifting, and two-pass ICGS Arnoldi
+  orthogonalization.
 
 ### Changed
 

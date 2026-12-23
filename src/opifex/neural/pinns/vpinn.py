@@ -19,39 +19,9 @@ import jax.numpy as jnp
 from flax import nnx
 from jaxtyping import Array
 
-from opifex.linalg import safe_eigh
+from opifex.core.quadrature import gauss_legendre_quadrature
 from opifex.neural.dtypes import canonicalize_dtype
 from opifex.neural.pinns.dense_stack import DenseStack
-
-
-def gauss_legendre_quadrature(n: int) -> tuple[Array, Array]:
-    """Compute Gauss-Legendre quadrature points and weights on [-1, 1].
-
-    Uses the eigenvalue method for computing nodes and weights of
-    the n-point Gauss-Legendre quadrature rule.
-
-    Args:
-        n: Number of quadrature points.
-
-    Returns:
-        Tuple of (points, weights), each of shape (n,).
-    """
-    # Companion matrix (Golub-Welsch algorithm)
-    i = jnp.arange(1, n, dtype=jnp.float32)
-    beta = i / jnp.sqrt(4.0 * i**2 - 1.0)
-
-    # Build symmetric tridiagonal matrix
-    companion = jnp.diag(beta, -1) + jnp.diag(beta, 1)
-
-    # Eigenvalues = nodes, eigenvectors -> weights
-    eigenvalues, eigenvectors = safe_eigh(companion)
-
-    points = eigenvalues
-    weights = 2.0 * eigenvectors[0, :] ** 2
-
-    # Sort by point location
-    sort_idx = jnp.argsort(points)
-    return points[sort_idx], weights[sort_idx]
 
 
 def _legendre_polynomial(x: Array, n: int) -> Array:
