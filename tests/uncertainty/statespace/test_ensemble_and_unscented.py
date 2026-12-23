@@ -570,3 +570,24 @@ class TestUnscentedKalmanFilter:
             np.testing.assert_allclose(
                 np.asarray(phi_t), -0.375 * np.asarray(direction), rtol=1e-13, atol=1e-13
             )
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Pending avitai/substrax#161 public higher-order SPD matrix roots",
+    )
+    def test_spd_roots_and_sakov_oke_high_order_degenerate_ad(self) -> None:
+        """Order-2 and order-3 derivatives of ``_spd_inv_sqrt`` stay finite and exact at ``2I``."""
+        from opifex.uncertainty.statespace.ensemble import _spd_inv_sqrt
+
+        with jax.enable_x64(True):
+            rng = np.random.default_rng(203)
+            raw = rng.standard_normal((4, 4))
+            direction = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
+            base = 2.0 * jnp.eye(4, dtype=jnp.float64)
+
+            def _scalar_inv_sqrt(t: jax.Array) -> jax.Array:
+                return jnp.sum(_spd_inv_sqrt(base + t * direction))
+
+            d2 = jax.grad(jax.grad(_scalar_inv_sqrt))(jnp.float64(0.0))
+            d3 = jax.grad(jax.grad(jax.grad(_scalar_inv_sqrt)))(jnp.float64(0.0))
+            assert bool(jnp.isfinite(d2)) and bool(jnp.isfinite(d3))

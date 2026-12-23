@@ -12,6 +12,8 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
+import numpy as np
+import pytest
 
 from opifex.uncertainty.linalg import (
     dense_funm_pade_exp,
@@ -193,3 +195,86 @@ def test_funm_chebyshev_is_jit_compatible() -> None:
     result = jitted(jnp.asarray([1.0, 1.0, 1.0]))
     assert result.shape == (3,)
     assert jnp.all(jnp.isfinite(result))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_dense_funm_sym_eigh_local_loewner_accuracy_across_scales(dtype: jnp.dtype) -> None:
+    """Local per-pair switching keeps Loewner coefficients accurate at small and large clusters."""
+    with jax.enable_x64(True):
+        eps = float(jnp.finfo(dtype).eps)
+        bound = 4.0 * (eps ** (2.0 / 3.0))
+
+        def _exact_log(a: float, b: float) -> float:
+            if a == b:
+                return 1.0 / a
+            lo, hi = (a, b) if a < b else (b, a)
+            return float(np.log1p((hi - lo) / lo) / (hi - lo))
+
+        def _exact_sqrt(a: float, b: float) -> float:
+            return float(1.0 / (np.sqrt(a) + np.sqrt(b)))
+
+        def _exact_exp(a: float, b: float) -> float:
+            if a == b:
+                return float(np.exp(a))
+            lo, hi = (a, b) if a < b else (b, a)
+            return float(np.exp(lo) * np.expm1(hi - lo) / (hi - lo))
+
+        probe_e01 = jnp.zeros((4, 4), dtype=dtype).at[0, 1].set(1.0).at[1, 0].set(1.0)
+        for fn, ref_fn in (
+            (jnp.log, _exact_log),
+            (jnp.sqrt, _exact_sqrt),
+            (jnp.exp, _exact_exp),
+        ):
+            for gap in (0.0, 3e-5, 1e-3):
+                for vals in ([0.01, 0.01 + gap, 1.0, 10.0], [10.0, 10.0 + gap, 0.01, 1.0]):
+                    mat = jnp.diag(jnp.asarray(vals, dtype=dtype))
+                    _, df = jax.jvp(
+                        lambda m, f=fn: dense_funm_sym_eigh(matrix=m, matfun=f),
+                        (mat,),
+                        (probe_e01,),
+                    )
+                    ev64 = np.asarray(jnp.diag(mat), dtype=np.float64)
+                    ref = ref_fn(float(ev64[0]), float(ev64[1]))
+                    rel = abs(float(df[0, 1]) - ref) / max(abs(ref), 1e-30)
+                    assert rel <= bound
+
+
+def test_funm_arnoldi_reverse_mode_grad_before_and_at_breakdown() -> None:
+    """``funm_arnoldi`` reverse-mode AD matches finite differences for ``num_matvecs < dim``."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(19)
+        mat = jnp.asarray(rng.standard_normal((6, 6)) * 0.2, dtype=jnp.float64)
+        init_vec = jnp.asarray(rng.standard_normal((6,)), dtype=jnp.float64)
+        probe = jnp.asarray(rng.standard_normal((6,)), dtype=jnp.float64)
+
+        for num_matvecs in (4, 5):
+
+            def _loss(v: jax.Array, k: int = num_matvecs) -> jax.Array:
+                out = funm_arnoldi(matvec=lambda x: mat @ x, init_vec=v, num_matvecs=k)
+                return jnp.sum(out * probe)
+
+            grad_ad = jax.grad(_loss)(init_vec)
+            assert bool(jnp.all(jnp.isfinite(grad_ad)))
+            direction = jnp.asarray(rng.standard_normal((6,)), dtype=jnp.float64)
+            eps_fd = 1e-6
+            fd = float(
+                (_loss(init_vec + eps_fd * direction) - _loss(init_vec - eps_fd * direction))
+                / (2.0 * eps_fd)
+            )
+            ad = float(jnp.sum(grad_ad * direction))
+            assert abs(ad - fd) / max(abs(fd), 1.0) < 1e-7
+
+        # Documented breakdown contract: on an exact invariant subspace (exact zero residual),
+        # forward stays exact while reverse-mode VJP hits the 0/0 norm derivative (NaN).
+        diag_mat = jnp.diag(jnp.array([1.0, 2.0, 3.0], dtype=jnp.float64))
+        eig_vec = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
+        out_bd = funm_arnoldi(matvec=lambda x: diag_mat @ x, init_vec=eig_vec, num_matvecs=3)
+        np.testing.assert_allclose(
+            np.asarray(out_bd), np.asarray(jnp.exp(1.0) * eig_vec), rtol=1e-12, atol=1e-12
+        )
+        grad_bd = jax.grad(
+            lambda v: jnp.sum(
+                funm_arnoldi(matvec=lambda x: diag_mat @ x, init_vec=v, num_matvecs=3)
+            )
+        )(eig_vec)
+        assert bool(jnp.any(jnp.isnan(grad_bd)))

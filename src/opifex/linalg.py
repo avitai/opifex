@@ -2,15 +2,18 @@ r"""Degeneracy-safe linear algebra decompositions and orthogonalization primitiv
 
 Provides pure-JAX, transformation-compatible primitives:
 
-* :func:`safe_eigh` — symmetric/Hermitian eigendecomposition with a custom JVP
-  that zeroes singular :math:`1 / (\lambda_j - \lambda_i)` eigenvector couplings
-  within :math:`16 \varepsilon \max(1, \|\lambda\|_\infty)` (Giles 2008) so
-  first-order gradients and higher-order HVPs stay finite at repeated eigenvalues.
-  (Spectral matrix functions :math:`V f(\Lambda) V^\top` require Daleckii-Krein or
-  Lyapunov JVPs rather than eigenvector differentiation.)
+* :func:`safe_eigh` — symmetric/Hermitian eigendecomposition with a first-order
+  custom JVP that zeroes singular :math:`1 / (\lambda_j - \lambda_i)` eigenvector
+  couplings within :math:`16 \varepsilon \max(1, \|\lambda\|_\infty)` (Giles 2008)
+  so first-order gradients stay finite at repeated eigenvalues. Second-order
+  differentiation at repeated eigenvalues fails loudly (``NaN``, matching
+  :func:`jax.numpy.linalg.eigh`) because individual eigenvectors are not smoothly
+  defined on degenerate blocks; smooth spectral matrix functions
+  :math:`V f(\Lambda) V^\top` require Daleckii-Krein or Lyapunov JVPs (e.g.
+  :func:`opifex.uncertainty.linalg.dense_funm_sym_eigh`).
 * :func:`safe_svd` — real singular value decomposition (square and rectangular,
-  reduced and full) with a custom JVP that guards both repeated singular values
-  and zero singular values (Giles 2008; Townsend 2016).
+  reduced and full) with a first-order custom JVP that guards both repeated
+  singular values and zero singular values (Giles 2008; Townsend 2016).
 * :func:`orthogonalize_icgs2` — two-pass iterated classical Gram-Schmidt (ICGS)
   against an active orthonormal basis at ``Precision.HIGHEST``, shared by Krylov
   and iterative linear solvers.
@@ -67,19 +70,20 @@ def orthogonalize_icgs2(
         ``active_mask``) and ``residual`` has shape ``(n,)``.
     """
     zero_c = jnp.zeros(basis.shape[:1], dtype=vec.dtype)
-    basis_conj = jnp.conj(basis)
+    safe_basis = jnp.where(active_mask[:, None], basis, jnp.zeros_like(basis))
+    basis_conj = jnp.conj(safe_basis)
     proj1 = jnp.where(
         active_mask,
         jnp.einsum("jc,c->j", basis_conj, vec, precision=_HIGHEST),
         zero_c,
     )
-    mid = vec - jnp.einsum("j,jc->c", proj1, basis, precision=_HIGHEST)
+    mid = vec - jnp.einsum("j,jc->c", proj1, safe_basis, precision=_HIGHEST)
     proj2 = jnp.where(
         active_mask,
         jnp.einsum("jc,c->j", basis_conj, mid, precision=_HIGHEST),
         zero_c,
     )
-    residual = mid - jnp.einsum("j,jc->c", proj2, basis, precision=_HIGHEST)
+    residual = mid - jnp.einsum("j,jc->c", proj2, safe_basis, precision=_HIGHEST)
     return proj1 + proj2, residual
 
 
@@ -106,8 +110,10 @@ def _safe_eigh_jvp(
     (dmatrix,) = tangents
     sym = 0.5 * (matrix + _adjoint(matrix))
     dsym = 0.5 * (dmatrix + _adjoint(dmatrix))
-    # Call safe_eigh recursively so higher-order differentiation stays guarded too.
-    eigvals, eigvecs = safe_eigh(sym)
+    # First-order contract: delegate primal solve to jnp.linalg.eigh so higher-order
+    # differentiation at degenerate spectra fails loudly rather than silently dropping
+    # degenerate-block eigenvector rotations.
+    eigvals, eigvecs = jnp.linalg.eigh(sym)
 
     real_dtype = eigvals.dtype
     mat_dtype = eigvecs.dtype
@@ -202,8 +208,9 @@ def _safe_svd_jvp(
     """Custom JVP guarding repeated and zero singular values (Giles 2008; Townsend 2016)."""
     (mat,) = primals
     (dmat,) = tangents
-    # Call safe_svd recursively so higher-order differentiation stays guarded too.
-    u, s, vh = safe_svd(mat, full_matrices=full_matrices)
+    # First-order contract: delegate primal solve to jnp.linalg.svd so higher-order
+    # differentiation at degenerate spectra fails loudly rather than silently wrong.
+    u, s, vh = jnp.linalg.svd(mat, full_matrices=full_matrices)
 
     k = min(mat.shape[-2], mat.shape[-1])
     dtype = s.dtype
