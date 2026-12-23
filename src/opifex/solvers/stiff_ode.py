@@ -52,7 +52,7 @@ import jax.scipy.linalg as jsp_linalg
 import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
-from substrax.solver import Status
+from substrax.solver import combine_statuses, Status
 
 from opifex.core.solver.implicit import cast_inexact_pytree, infer_inexact_dtype
 from opifex.core.solver.integrate import FINAL_STATE, integrate, Snapshots
@@ -153,16 +153,11 @@ _KV_LOWER: Final[tuple[tuple[float, ...], ...]] = (
     (_KV_A31, _KV_A32),
     (_KV_A41, _KV_A42, _KV_A43),
 )
-# Linear stage-derivative predictors seeding dimensionless f-space simplified-Newton:
-# stage 2 copies k_1; stage 3 linearly extrapolates (c_1 = 0, c_2 = 2 * gamma) to c_3 = 1
-# via theta = 1 / (2 * gamma); stage 4 combines earlier stage derivatives
-# (a_41 + a_42 + a_43 + gamma = 1):
-_KV_THETA: Final[float] = 1.0 / (2.0 * _KV_GAMMA)
-_KV_PREDICTOR: Final[tuple[tuple[float, ...], ...]] = (
-    (1.0,),
-    (1.0 - _KV_THETA, _KV_THETA),
-    (_KV_A31, _KV_A32, _KV_GAMMA),
-)
+# Bounded z-space stage predictors (z_i = Y_i - y_k) for Kvaerno3 implicit stages:
+# stage 1 starts at z = 0 (Y = y_k); stage 2 extrapolates linearly from (0, 0) and
+# (c_1 = 2 * gamma, z_1) to c_2 = 1; stage 3 reuses z_2 (c_3 = c_2 = 1). Keeping
+# predictors in z-space avoids O(h * lambda) blow-up on extremely stiff steps.
+_KV_Z2_EXTRAP: Final[float] = 1.0 / (2.0 * _KV_GAMMA)
 _KV_IMPLICIT_NODES: Final[tuple[float, float, float]] = (2.0 * _KV_GAMMA, 1.0, 1.0)
 _KV_WEIGHTS: Final[tuple[float, float, float, float]] = (
     _KV_A41,
@@ -296,33 +291,204 @@ def _rosenbrock_single_step(
     return y_next
 
 
-def check_chord_newton_step(
+def default_chord_newton_tolerances(
+    real_dtype: jnp.dtype,
+    newton_rtol: float | None,
+    newton_atol: float | None,
+) -> tuple[jax.Array, jax.Array]:
+    """Return dtype-scaled ``(eff_rtol, eff_atol)`` for chord-Newton stage solves."""
+    u_round = float(jnp.finfo(real_dtype).eps)
+    eff_rtol = jnp.asarray(
+        max(1e-6, 32.0 * u_round) if newton_rtol is None else newton_rtol,
+        dtype=real_dtype,
+    )
+    eff_atol = jnp.asarray(
+        max(1e-8, 32.0 * u_round) if newton_atol is None else newton_atol,
+        dtype=real_dtype,
+    )
+    return eff_rtol, eff_atol
+
+
+def _chord_newton_status(
+    conv_f: jax.Array,
+    div_f: jax.Array,
+    lfail_f: jax.Array,
+    nf_f: jax.Array,
+) -> jax.Array:
+    """Map chord-Newton stage termination flags onto a :class:`~substrax.solver.Status` code."""
+    return jnp.where(
+        nf_f,
+        jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
+        jnp.where(
+            lfail_f,
+            jnp.asarray(Status.LINEAR_SOLVE_FAILED, dtype=jnp.int32),
+            jnp.where(
+                div_f,
+                jnp.asarray(Status.CONVERGENCE_FAILURE, dtype=jnp.int32),
+                jnp.where(
+                    conv_f,
+                    jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
+                    jnp.asarray(Status.MAX_ITERS, dtype=jnp.int32),
+                ),
+            ),
+        ),
+    )
+
+
+def solve_chord_newton_stage(  # noqa: PLR0913
+    rhs_fn: Callable[[jax.Array], jax.Array],
+    linear_solve_fn: Callable[[jax.Array], jax.Array],
     y_k: jax.Array,
-    y_stage: jax.Array,
+    z_base: jax.Array,
+    z_init: jax.Array,
     dt_diag: jax.Array,
-    d_prev: jax.Array,
-    df_post: jax.Array,
     *,
+    newton_iterations: int,
     rtol: jax.Array,
     atol: jax.Array,
-) -> jax.Array:
-    """Verify chord-Newton convergence in ``y``-space (Hairer & Wanner IV.8 Eq. 8.19).
+    kappa: float = 1e-2,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    r"""Solve an implicit Runge-Kutta stage in :math:`z`-space via chord-Newton.
 
-    Evaluates the scaled RMS norm of the post-update linearized state correction
-    ``dt_diag * df_post`` against ``atol + rtol * max(|y_k|, |y_stage|)`` and checks
-    both the rounding floor and contraction rate ``theta = d_post / d_prev``.
+    Solves :math:`z = z_{\text{base}} + h \gamma f(y_k + z)` using a fixed-count
+    :func:`jax.lax.scan` with :func:`jax.lax.cond` early stopping so converged stages
+    skip redundant linear solves while remaining forward- and reverse-mode
+    differentiable and ``vmap``-compatible. Termination follows Hairer & Wanner (1996,
+    §IV.8, Eq. 8.19): contraction rate :math:`\theta_k = \|\Delta z_k\|_W /
+    \|\Delta z_{k-1}\|_W` is estimated in the fixed step-base norm
+    :math:`W = (\text{atol} + \text{rtol}\,|y_k|)^{-1}` directly from loop deltas with
+    zero extra post-loop linear solves, accepting when
+    :math:`\frac{\theta_k}{1 - \theta_k} d_k \le \kappa` or when the increment reaches
+    the floating-point rounding limit, flagging :attr:`Status.CONVERGENCE_FAILURE` when
+    :math:`\theta_k > 2`, :attr:`Status.NONFINITE` (propagating ``NaN``) when ``rhs_fn``
+    is non-finite, :attr:`Status.LINEAR_SOLVE_FAILED` (retaining the last finite iterate)
+    when ``linear_solve_fn`` fails on a finite residual, and :attr:`Status.MAX_ITERS` when
+    the iteration budget is exhausted. Residuals already below the Newton-derived linear
+    tolerance return a zero update without invoking ``linear_solve_fn``.
+
+    Args:
+        rhs_fn: Implicit stage vector field ``y -> f_I(t_stage, y)``.
+        linear_solve_fn: Linear solver mapping ``residual -> delta_z`` for
+            ``(I - dt_diag * J) delta_z = residual``.
+        y_k: Base state vector at the start of the step.
+        z_base: Known lower-stage increment sum ``z_base`` for this stage.
+        z_init: Initial guess for the stage increment ``z = Y - y_k``.
+        dt_diag: Scalar step-size diagonal product ``h * a_ii``.
+        newton_iterations: Static maximum chord-Newton iterations.
+        rtol: Relative state tolerance array in working real dtype.
+        atol: Absolute state tolerance array in working real dtype.
+        kappa: Hairer–Wanner contraction-rate stopping factor (default ``1e-2``).
+
+    Returns:
+        Tuple ``(z_stage, y_stage, stage_status)`` where ``y_stage = y_k + z_stage`` and
+        ``stage_status`` is a traced ``int32`` :class:`~substrax.solver.Status` code.
     """
     real_dtype = jnp.finfo(y_k.dtype).dtype
     u_round = jnp.asarray(float(jnp.finfo(real_dtype).eps), dtype=real_dtype)
-    scale = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_stage))
-    d_post = jnp.sqrt(jnp.mean(jnp.abs((dt_diag * df_post) / scale) ** 2)).astype(real_dtype)
-    one = jnp.ones((), dtype=real_dtype)
-    half = jnp.asarray(0.5, dtype=real_dtype)
-    theta = d_post / jnp.maximum(d_prev, u_round)
-    contracting = theta < jnp.asarray(0.99, dtype=real_dtype)
-    safe_denom = jnp.where(contracting, one - theta, one)
-    eta = jnp.where(contracting, theta / safe_denom, jnp.asarray(jnp.inf, dtype=real_dtype))
-    return jnp.isfinite(d_post) & ((d_post <= half) | ((d_post <= one) & (eta * d_post <= one)))
+    tiny_val = jnp.asarray(float(jnp.finfo(real_dtype).tiny), dtype=real_dtype)
+    one_r = jnp.ones((), dtype=real_dtype)
+    zero_r = jnp.zeros((), dtype=real_dtype)
+    two_r = jnp.asarray(2.0, dtype=real_dtype)
+    kappa_r = jnp.asarray(kappa, dtype=real_dtype)
+    lin_skip_tol = jnp.asarray(0.05 * kappa, dtype=real_dtype)
+    scale_step = atol + rtol * jnp.abs(y_k)
+
+    init_carry = (
+        z_init,
+        jnp.asarray(jnp.inf, dtype=real_dtype),
+        jnp.asarray(False),
+        jnp.asarray(False),
+        jnp.asarray(False),
+        jnp.asarray(False),
+    )
+
+    def _scan_step(
+        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        iter_idx: jax.Array,
+    ) -> tuple[
+        tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        None,
+    ]:
+        _z_c, _d_p, conv, div, lfail, nf = carry
+        active = (~conv) & (~div) & (~lfail) & (~nf)
+        is_first = iter_idx == jnp.int32(0)
+
+        def _do_iter(
+            state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+            z_curr, d_rate_prev, _conv, _div, _lfail, _nf = state
+            y_curr = y_k + z_curr
+            f_curr = rhs_fn(y_curr)
+            dt_f = dt_diag * f_curr
+            residual = (z_base + dt_f) - z_curr
+            rhs_finite = jnp.all(jnp.isfinite(residual))
+            safe_res = jnp.where(rhs_finite, residual, jnp.zeros_like(residual))
+            scale_curr = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_curr))
+            r_rms = jnp.sqrt(jnp.mean(jnp.abs(safe_res / scale_curr) ** 2)).astype(real_dtype)
+            r_norm = jnp.linalg.norm(safe_res).astype(real_dtype)
+            terms_norm = (
+                jnp.linalg.norm(z_base) + jnp.linalg.norm(dt_f) + jnp.linalg.norm(z_curr)
+            ).astype(real_dtype)
+            skip_lin = (
+                (~rhs_finite)
+                | (r_norm == zero_r)
+                | (
+                    (~is_first)
+                    & (
+                        (r_rms <= lin_skip_tol)
+                        | (r_norm <= jnp.asarray(32.0, dtype=real_dtype) * u_round * terms_norm)
+                    )
+                )
+            )
+            delta_z = jax.lax.cond(
+                skip_lin,
+                jnp.zeros_like,
+                linear_solve_fn,
+                safe_res,
+            )
+            lin_ok = rhs_finite & jnp.all(jnp.isfinite(delta_z))
+            safe_dz = jnp.where(lin_ok, delta_z, jnp.zeros_like(delta_z))
+            z_cand = z_curr + safe_dz
+            z_next = jnp.where(rhs_finite, z_cand, z_curr + residual)
+            y_next = y_k + z_cand
+            scale_next = atol + rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_next))
+            d_curr = jnp.sqrt(jnp.mean(jnp.abs(safe_dz / scale_next) ** 2)).astype(real_dtype)
+            d_rate_curr = jnp.sqrt(jnp.mean(jnp.abs(safe_dz / scale_step) ** 2)).astype(real_dtype)
+            y_mag = jnp.maximum(jnp.maximum(jnp.abs(y_k), jnp.abs(y_next)), tiny_val)
+            at_fp_limit = jnp.all(
+                jnp.abs(safe_dz) <= jnp.asarray(16.0, dtype=real_dtype) * u_round * y_mag
+            ) & (d_curr <= one_r)
+
+            safe_dp = jnp.where(d_rate_prev > zero_r, d_rate_prev, one_r)
+            theta = jnp.where(
+                d_rate_prev > zero_r,
+                d_rate_curr / safe_dp,
+                jnp.asarray(jnp.inf, dtype=real_dtype),
+            )
+            contracting = theta < one_r
+            safe_denom = jnp.where(contracting, one_r - theta, one_r)
+            eta = jnp.where(contracting, theta / safe_denom, jnp.asarray(jnp.inf, dtype=real_dtype))
+
+            conv_first = (r_norm == zero_r) | (at_fp_limit & (r_rms <= kappa_r))
+            conv_later = at_fp_limit | (contracting & (eta * d_curr <= kappa_r))
+            conv_now = lin_ok & jnp.where(is_first, conv_first, conv_later)
+            div_now = lin_ok & (~is_first) & (~conv_now) & (theta > two_r)
+            return (
+                z_next,
+                jnp.where(lin_ok, d_rate_curr, d_rate_prev),
+                conv_now,
+                div_now,
+                rhs_finite & (~lin_ok),
+                ~rhs_finite,
+            )
+
+        return jax.lax.cond(active, _do_iter, lambda s: s, carry), None
+
+    final_carry, _ = jax.lax.scan(
+        _scan_step, init_carry, jnp.arange(newton_iterations, dtype=jnp.int32)
+    )
+    z_fin, _dp, conv_f, div_f, lfail_f, nf_f = final_carry
+    return z_fin, y_k + z_fin, _chord_newton_status(conv_f, div_f, lfail_f, nf_f)
 
 
 def _kvaerno3_single_step(
@@ -335,57 +501,58 @@ def _kvaerno3_single_step(
     newton_rtol: float | None = None,
     newton_atol: float | None = None,
 ) -> tuple[jax.Array, jax.Array]:
-    """Advance one Kværnø (2004) ESDIRK3(2)4L[2]SA step and return ``(y_next, converged)``."""
+    """Advance one Kværnø (2004) ESDIRK3(2)4L[2]SA step and return ``(y_next, status)``."""
     dt = t_next - t_curr
     dim = y_k.shape[0]
-    real_dtype = jnp.finfo(y_k.dtype).dtype
-    u_round = float(jnp.finfo(real_dtype).eps)
-    eff_rtol = jnp.asarray(
-        max(1e-6, 32.0 * u_round) if newton_rtol is None else newton_rtol, dtype=real_dtype
-    )
-    eff_atol = jnp.asarray(
-        max(1e-8, 32.0 * u_round) if newton_atol is None else newton_atol, dtype=real_dtype
-    )
+    dtype = y_k.dtype
+    real_dtype = jnp.finfo(dtype).dtype
+    eff_rtol, eff_atol = default_chord_newton_tolerances(real_dtype, newton_rtol, newton_atol)
 
     f1, lin_y = jax.linearize(lambda u: rhs_vec(t_curr, u), y_k)
-    eye = jnp.eye(dim, dtype=y_k.dtype)
+    eye = jnp.eye(dim, dtype=dtype)
     jac = jax.vmap(lin_y, out_axes=-1)(eye)
-    lu_piv = jsp_linalg.lu_factor(eye - (dt * _KV_GAMMA) * jac)
-    dt_gamma = dt * _KV_GAMMA
+    gamma_d = jnp.asarray(_KV_GAMMA, dtype=dtype)
+    dt_gamma = dt * gamma_d
+    lu_piv = jsp_linalg.lu_factor(eye - dt_gamma * jac)
 
-    all_converged = jnp.asarray(True)
-    stage_fs: list[jax.Array] = [f1]
+    def _lu_solve(rhs: jax.Array) -> jax.Array:
+        return jsp_linalg.lu_solve(lu_piv, rhs)
+
+    step_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
+    stage_ws: list[jax.Array] = [dt * f1]
+    stage_zs: list[jax.Array] = []
     for imp_idx in range(3):
-        y_partial = y_k
-        f_stage = jnp.zeros_like(y_k)
+        z_base = jnp.zeros_like(y_k)
         for prev_idx in range(imp_idx + 1):
-            y_partial = y_partial + (dt * _KV_LOWER[imp_idx][prev_idx]) * stage_fs[prev_idx]
-            f_stage = f_stage + _KV_PREDICTOR[imp_idx][prev_idx] * stage_fs[prev_idx]
-        node = _KV_IMPLICIT_NODES[imp_idx]
-        t_stage = t_next if node == 1.0 else t_curr + node * dt
-        d_prev = jnp.asarray(jnp.inf, dtype=real_dtype)
-        for _ in range(newton_iterations):
-            y_curr = y_partial + dt_gamma * f_stage
-            residual = rhs_vec(t_stage, y_curr) - f_stage
-            delta_f = jsp_linalg.lu_solve(lu_piv, residual)
-            scale = eff_atol + eff_rtol * jnp.maximum(jnp.abs(y_k), jnp.abs(y_curr))
-            d_prev = jnp.sqrt(jnp.mean(jnp.abs((dt_gamma * delta_f) / scale) ** 2)).astype(
-                real_dtype
+            z_base = (
+                z_base + jnp.asarray(_KV_LOWER[imp_idx][prev_idx], dtype=dtype) * stage_ws[prev_idx]
             )
-            f_stage = f_stage + delta_f
-        y_final = y_partial + dt_gamma * f_stage
-        res_post = rhs_vec(t_stage, y_final) - f_stage
-        df_post = jsp_linalg.lu_solve(lu_piv, res_post)
-        stage_ok = check_chord_newton_step(
-            y_k, y_final, dt_gamma, d_prev, df_post, rtol=eff_rtol, atol=eff_atol
+        if imp_idx == 0:
+            z_init = jnp.zeros_like(y_k)
+        elif imp_idx == 1:
+            z_init = jnp.asarray(_KV_Z2_EXTRAP, dtype=dtype) * stage_zs[0]
+        else:
+            z_init = stage_zs[1]
+        node = _KV_IMPLICIT_NODES[imp_idx]
+        t_stage = t_next if node == 1.0 else t_curr + jnp.asarray(node, dtype=t_curr.dtype) * dt
+        z_stage, _y_stage, stage_status = solve_chord_newton_stage(
+            lambda u, ts=t_stage: rhs_vec(ts, u),
+            _lu_solve,
+            y_k,
+            z_base,
+            z_init,
+            dt_gamma,
+            newton_iterations=newton_iterations,
+            rtol=eff_rtol,
+            atol=eff_atol,
         )
-        all_converged = all_converged & stage_ok
-        stage_fs.append(f_stage)
+        step_status = combine_statuses(step_status, stage_status)
+        stage_zs.append(z_stage)
+        stage_ws.append((z_stage - z_base) / gamma_d)
 
-    y_next = y_k
-    for stage_idx, weight in enumerate(_KV_WEIGHTS):
-        y_next = y_next + (dt * weight) * stage_fs[stage_idx]
-    return y_next, all_converged
+    # Kvaerno3 is stiffly accurate (b == last row of A), so y_{k+1} = y_k + z_3 avoids
+    # re-summing O(h * lambda) explicit stage derivatives.
+    return y_k + stage_zs[-1], step_status
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,14 +575,14 @@ def execute_stiff_scan(
     dtype: jnp.dtype,
     schedule: StiffScanSchedule,
 ) -> Solution:
-    """Shared scan driver bridging flat vector steps ``(t_curr, t_next, y) -> (y_next, ok)``."""
+    """Shared scan driver bridging flat vector steps ``(t_curr, t_next, y) -> (y_next, status)``."""
     time_dtype = jnp.finfo(dtype).dtype
     y0_vec, unravel = ravel_pytree(cast_inexact_pytree(y0, dtype))
     t0 = jnp.asarray(t0_val, dtype=time_dtype)
     t1 = jnp.asarray(t1_val, dtype=time_dtype)
 
     def advance(state: dict[str, jax.Array], index: jax.Array) -> dict[str, jax.Array]:
-        """Advance ``(y, t, converged)`` across global grid step ``index``."""
+        """Advance ``(y, t, status)`` across global grid step ``index``."""
         t_curr = grid_time_at_index(
             index,
             t0,
@@ -432,28 +599,28 @@ def execute_stiff_scan(
             grid=schedule.grid,
             geometric_ratio=schedule.geometric_ratio,
         )
-        y_next, step_converged = step_vec_fn(t_curr, t_next, state["y"])
-        return {"y": y_next, "t": t_next, "converged": state["converged"] & step_converged}
+        y_next, step_status = step_vec_fn(t_curr, t_next, state["y"])
+        return {
+            "y": y_next,
+            "t": t_next,
+            "status": combine_statuses(state["status"], step_status),
+        }
 
     saved = integrate(
         advance,
-        {"y": y0_vec, "t": t0, "converged": jnp.asarray(True)},
+        {"y": y0_vec, "t": t0, "status": jnp.asarray(Status.SUCCESS, dtype=jnp.int32)},
         num_steps=schedule.num_steps,
         save=schedule.save,
         checkpoint=schedule.checkpoint,
     )
     saved_y_tree = jax.vmap(unravel)(saved["y"])
     finite_ok = jnp.all(jnp.isfinite(saved["y"])) & jnp.all(jnp.isfinite(saved["t"]))
-    all_converged = jnp.all(saved["converged"])
-    status = jnp.where(
-        ~finite_ok,
+    finite_status = jnp.where(
+        finite_ok,
+        jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
         jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
-        jnp.where(
-            all_converged,
-            jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
-            jnp.asarray(Status.MAX_ITERS, dtype=jnp.int32),
-        ),
     )
+    status = combine_statuses(finite_status, saved["status"][-1])
     return Solution(
         fields={"y": saved_y_tree, "t": saved["t"]},
         metrics={"final_norm": optax.safe_norm(saved["y"][-1], 0.0)},
@@ -490,7 +657,7 @@ def _execute_stiff_integration(
         t_next: jax.Array,
         y_k: jax.Array,
     ) -> tuple[jax.Array, jax.Array]:
-        return step_fn(rhs_vec, t_curr, t_next, y_k), jnp.asarray(True)
+        return step_fn(rhs_vec, t_curr, t_next, y_k), jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
 
     return execute_stiff_scan(
         problem.y0,
@@ -717,7 +884,7 @@ def _resolve_event_method(
 ) -> tuple[
     Callable[
         [Callable[[jax.Array, jax.Array], jax.Array], jax.Array, jax.Array, jax.Array],
-        jax.Array,
+        tuple[jax.Array, jax.Array],
     ],
     int,
     GridKind,
@@ -725,10 +892,14 @@ def _resolve_event_method(
     bool,
 ]:
     """Validate stiff method and return ``(step_fn, num_steps, grid, ratio, checkpoint)``."""
+    ok_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
     if isinstance(method, Rodas4):
         validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
         return (
-            lambda rhs, t_c, t_n, y_k: _rosenbrock_single_step(rhs, t_c, t_n, y_k, _RODAS4_TABLEAU),
+            lambda rhs, t_c, t_n, y_k: (
+                _rosenbrock_single_step(rhs, t_c, t_n, y_k, _RODAS4_TABLEAU),
+                ok_status,
+            ),
             method.num_steps,
             method.grid,
             method.geometric_ratio,
@@ -737,8 +908,9 @@ def _resolve_event_method(
     if isinstance(method, Ros34PW2):
         validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
         return (
-            lambda rhs, t_c, t_n, y_k: _rosenbrock_single_step(
-                rhs, t_c, t_n, y_k, _ROS34PW2_TABLEAU
+            lambda rhs, t_c, t_n, y_k: (
+                _rosenbrock_single_step(rhs, t_c, t_n, y_k, _ROS34PW2_TABLEAU),
+                ok_status,
             ),
             method.num_steps,
             method.grid,
@@ -749,10 +921,18 @@ def _resolve_event_method(
         if method.newton_iterations < 1:
             msg = f"newton_iterations must be at least 1, got {method.newton_iterations}"
             raise ValueError(msg)
+        if method.newton_rtol is not None and method.newton_rtol <= 0.0:
+            raise ValueError(f"newton_rtol must be positive, got {method.newton_rtol}")
+        if method.newton_atol is not None and method.newton_atol < 0.0:
+            raise ValueError(f"newton_atol must be non-negative, got {method.newton_atol}")
         validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
         n_iters = method.newton_iterations
+        n_rtol = method.newton_rtol
+        n_atol = method.newton_atol
         return (
-            lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(rhs, t_c, t_n, y_k, n_iters)[0],
+            lambda rhs, t_c, t_n, y_k: _kvaerno3_single_step(
+                rhs, t_c, t_n, y_k, n_iters, newton_rtol=n_rtol, newton_atol=n_atol
+            ),
             method.num_steps,
             method.grid,
             method.geometric_ratio,
@@ -832,8 +1012,9 @@ def _event_schedule_status(
     save_ts: jax.Array,
     evt_ts: jax.Array,
     saved_y_vec: jax.Array,
+    step_status: jax.Array,
 ) -> jax.Array:
-    """Compute traced solver status for monotonicity, ``>= t0``, and finiteness."""
+    """Compute traced solver status for monotonicity, ``>= t0``, finiteness, and stage solves."""
     save_monotone = (
         jnp.all(save_ts[1:] >= save_ts[:-1]) if save_ts.shape[0] > 1 else jnp.array(True)
     )
@@ -843,15 +1024,17 @@ def _event_schedule_status(
     )
     times_valid = save_monotone & evt_monotone & times_after_t0
     finite_ok = jnp.all(jnp.isfinite(saved_y_vec)) & jnp.all(jnp.isfinite(save_ts))
-    return jnp.where(
-        ~times_valid,
+    order_status = jnp.where(
+        times_valid,
+        jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
         jnp.asarray(Status.INITIAL_FAILURE, dtype=jnp.int32),
-        jnp.where(
-            finite_ok,
-            jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
-            jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
-        ),
     )
+    finite_status = jnp.where(
+        finite_ok,
+        jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
+        jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
+    )
+    return combine_statuses(order_status, combine_statuses(finite_status, step_status))
 
 
 def solve_event_stiff_ode(
@@ -927,22 +1110,28 @@ def solve_event_stiff_ode(
     zero_steps = jnp.asarray(0, dtype=jnp.int32)
     seg_steps = jnp.asarray(steps_per_segment, dtype=jnp.int32)
 
+    ok_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
+
     def _segment_step(
-        carry: tuple[jax.Array, jax.Array],
+        carry: tuple[jax.Array, jax.Array, jax.Array],
         knot: tuple[jax.Array, jax.Array],
-    ) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
         """Advance across one knot interval, skipping zero-span knots via ``lax.cond``."""
-        y_curr, t_curr = carry
+        y_curr, t_curr, run_status = carry
         t_target, delta = knot
         has_span = (t_target - t_curr) > zero_t
         safe_t_target = jnp.where(has_span, t_target, t_curr + dummy_dt)
 
         def _integrate_span(
             operands: tuple[jax.Array, jax.Array, jax.Array],
-        ) -> jax.Array:
+        ) -> tuple[jax.Array, jax.Array]:
             y_init, t_start, t_end = operands
 
-            def _one_substep(y_k: jax.Array, idx: jax.Array) -> tuple[jax.Array, None]:
+            def _one_substep(
+                sub_carry: tuple[jax.Array, jax.Array],
+                idx: jax.Array,
+            ) -> tuple[tuple[jax.Array, jax.Array], None]:
+                y_k, sub_status = sub_carry
                 t_c = grid_time_at_index(
                     idx,
                     t_start,
@@ -959,27 +1148,34 @@ def solve_event_stiff_ode(
                     grid=grid,
                     geometric_ratio=geometric_ratio,
                 )
-                return step_fn(rhs_vec, t_c, t_n, y_k), None
+                y_next, st = step_fn(rhs_vec, t_c, t_n, y_k)
+                return (y_next, combine_statuses(sub_status, st)), None
 
             substep_kernel = jax.checkpoint(_one_substep) if checkpoint else _one_substep
-            y_integrated, _ = jax.lax.scan(substep_kernel, y_init, substep_indices)
-            return y_integrated
+            (y_integrated, seg_status), _ = jax.lax.scan(
+                substep_kernel, (y_init, ok_status), substep_indices
+            )
+            return y_integrated, seg_status
 
-        y_advanced = jax.lax.cond(
+        y_advanced, seg_status = jax.lax.cond(
             has_span,
             _integrate_span,
-            lambda operands: operands[0],
+            lambda operands: (operands[0], ok_status),
             (y_curr, t_curr, safe_t_target),
         )
         y_after = y_advanced + delta
         active_steps = jnp.where(has_span, seg_steps, zero_steps)
-        return (y_after, jnp.where(has_span, t_target, t_curr)), (y_after, active_steps)
+        next_status = combine_statuses(run_status, seg_status)
+        return (y_after, jnp.where(has_span, t_target, t_curr), next_status), (
+            y_after,
+            active_steps,
+        )
 
-    _, (knot_states, active_steps) = jax.lax.scan(
-        _segment_step, (y0_vec, t0_arr), (sorted_times, sorted_deltas)
+    (_, _, run_status), (knot_states, active_steps) = jax.lax.scan(
+        _segment_step, (y0_vec, t0_arr, ok_status), (sorted_times, sorted_deltas)
     )
     saved_y_vec = knot_states[save_positions]
-    status = _event_schedule_status(t0_arr, save_ts_arr, evt_ts, saved_y_vec)
+    status = _event_schedule_status(t0_arr, save_ts_arr, evt_ts, saved_y_vec, run_status)
     num_segments = int(sorted_times.shape[0])
     return Solution(
         fields={"y": jax.vmap(unravel)(saved_y_vec), "t": save_ts_arr},
@@ -1000,9 +1196,10 @@ __all__ = [
     "Rodas4",
     "Ros34PW2",
     "StiffScanSchedule",
-    "check_chord_newton_step",
+    "default_chord_newton_tolerances",
     "execute_stiff_scan",
     "grid_time_at_index",
+    "solve_chord_newton_stage",
     "solve_event_stiff_ode",
     "solve_stiff_ode",
     "validate_stiff_schedule",

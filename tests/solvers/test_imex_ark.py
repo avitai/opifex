@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from substrax.solver import is_successful, Status
 
+from opifex.solvers import ImexLinearSolverKind, LinearSolverKind
 from opifex.solvers.imex_ark import (
     _ARS343_TABLEAU,
     _KENCARP3_TABLEAU,
@@ -353,7 +354,8 @@ def test_imex_gmres_preconditioner_and_refused_solve_reports_max_iters() -> None
             atol=1e-9,
         )
 
-        # Unpreconditioned GMRES with severely truncated budget reports MAX_ITERS (not NONFINITE).
+        # Unpreconditioned GMRES with severely truncated budget reports LINEAR_SOLVE_FAILED
+        # while retaining the last finite iterate.
         sol_refused = solve_imex_ode(
             lambda _t, y, _a: jnp.zeros_like(y),
             _upwind_implicit,
@@ -368,5 +370,93 @@ def test_imex_gmres_preconditioner_and_refused_solve_reports_max_iters() -> None
                 gmres_max_cycles=1,
             ),
         )
-        assert int(sol_refused.status) == int(Status.MAX_ITERS)
+        assert int(sol_refused.status) == int(Status.LINEAR_SOLVE_FAILED)
         assert bool(jnp.all(jnp.isfinite(sol_refused.fields["y"])))
+
+        # Default GMRES (no preconditioner) on upwind advection at CFL 1e3 reports SUCCESS
+        # and matches dense solves (skipping roundoff-level residuals via CVODE rule).
+        y0_sin = jnp.sin(2.0 * np.pi * x)
+        cfl_dt = 1000.0 * dx / speed
+        sol_dense_cfl = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            _upwind_implicit,
+            y0_sin,
+            t0=0.0,
+            t1=cfl_dt,
+            method=KenCarp3(num_steps=1, newton_iterations=4, linear_solver="dense"),
+        )
+        sol_gmres_cfl = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            _upwind_implicit,
+            y0_sin,
+            t0=0.0,
+            t1=cfl_dt,
+            method=KenCarp3(num_steps=1, newton_iterations=4, linear_solver="gmres"),
+        )
+        assert int(sol_gmres_cfl.status) == int(Status.SUCCESS)
+        np.testing.assert_allclose(
+            np.asarray(sol_gmres_cfl.fields["y"][-1]),
+            np.asarray(sol_dense_cfl.fields["y"][-1]),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+
+def test_chord_newton_rate_decay_nonfinite_and_divergence_contracts() -> None:
+    """Verify slow-rate rejection, extreme linear decay, non-finite f, and theta > 2 divergence."""
+    assert ImexLinearSolverKind != LinearSolverKind
+
+    # 1. Slow contraction (y' = 1000 - 100 atan(y), dt=0.2065): must NOT report SUCCESS at iter 96.
+    with jax.enable_x64(True):
+        sol_atan_96 = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            lambda _t, y, _a: 1000.0 - 100.0 * jnp.arctan(y),
+            jnp.array([0.0], dtype=jnp.float64),
+            t0=0.0,
+            t1=0.2065,
+            method=KenCarp3(num_steps=1, newton_iterations=96),
+        )
+        assert not bool(is_successful(sol_atan_96.status))
+        assert int(sol_atan_96.status) == int(Status.MAX_ITERS)
+
+    # 2. Stiff linear decay y' = -lambda y (16 steps) succeeds up to lambda = 1e12 in f32 and f64.
+    for dtype in (jnp.float32, jnp.float64):
+        with jax.enable_x64(dtype == jnp.float64):
+            for lam in (1e4, 1e8, 1e12):
+                lam_arr = jnp.asarray(lam, dtype=dtype)
+                sol_dec = solve_imex_ode(
+                    lambda _t, y, _a: jnp.zeros_like(y),
+                    lambda _t, y, _a, k=lam_arr: -k * y,
+                    jnp.array([1.0], dtype=dtype),
+                    t0=jnp.asarray(0.0, dtype=dtype),
+                    t1=jnp.asarray(1.0, dtype=dtype),
+                    method=KenCarp3(num_steps=16, newton_iterations=4),
+                )
+                assert int(sol_dec.status) == int(Status.SUCCESS)
+                assert bool(jnp.all(jnp.isfinite(sol_dec.fields["y"])))
+
+    # 3. Non-finite user f (-50 sqrt(y)) must propagate NaN and report NONFINITE (dense & gmres).
+    with jax.enable_x64(True):
+        for lin_kind in ("dense", "gmres"):
+            sol_nf = solve_imex_ode(
+                lambda _t, y, _a: jnp.zeros_like(y),
+                lambda _t, y, _a: -50.0 * jnp.sqrt(y),
+                jnp.array([1.0], dtype=jnp.float64),
+                t0=0.0,
+                t1=1.0,
+                method=KenCarp3(num_steps=1, newton_iterations=4, linear_solver=lin_kind),
+            )
+            assert int(sol_nf.status) == int(Status.NONFINITE)
+            assert bool(jnp.any(jnp.isnan(sol_nf.fields["y"])))
+
+    # 4. Diverging chord-Newton (theta > 2) reports Status.CONVERGENCE_FAILURE.
+    with jax.enable_x64(True):
+        sol_div = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            lambda _t, y, _a: 50.0 * (y**2) + 10.0,
+            jnp.array([0.0], dtype=jnp.float64),
+            t0=0.0,
+            t1=0.2,
+            method=KenCarp3(num_steps=1, newton_iterations=6),
+        )
+        assert int(sol_div.status) == int(Status.CONVERGENCE_FAILURE)

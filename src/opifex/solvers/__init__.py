@@ -8,6 +8,7 @@ from opifex.solvers.hybrid import additive_hybrid
 from opifex.solvers.imex_ark import (
     ARS343,
     ImexArkTableau,
+    ImexLinearSolverKind,
     KenCarp3,
     KenCarp4,
     SIL3,
@@ -93,6 +94,7 @@ __all__ = [
     "EventSchedule",
     "GridKind",
     "ImexArkTableau",
+    "ImexLinearSolverKind",
     "InitialValueProblem",
     "KenCarp3",
     "KenCarp4",

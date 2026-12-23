@@ -280,3 +280,44 @@ class TestEventDrivenStiffODE:
             assert float(sol.fields["y"][-1, 0]) == pytest.approx(2.5, rel=1e-7)
             g = jax.grad(_obj)(jnp.asarray(1.0, dtype=jnp.float64))
             assert bool(jnp.isfinite(g))
+
+    def test_kvaerno3_event_path_propagates_newton_convergence_and_tolerances(self) -> None:
+        """Kvaerno3 through ``solve_event_stiff_ode`` reports MAX_ITERS when Newton stalls."""
+        with jax.enable_x64(True):
+
+            def _vdp(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+                return jnp.array([y[1], 1.0e3 * ((1.0 - y[0] ** 2) * y[1] - y[0])], dtype=y.dtype)
+
+            y0 = jnp.array([2.0, 0.0], dtype=jnp.float64)
+            save_ts = jnp.array([0.25, 0.5], dtype=jnp.float64)
+
+            sol_fail = solve_event_stiff_ode(
+                _vdp,
+                y0,
+                t0=0.0,
+                save_ts=save_ts,
+                method=Kvaerno3(num_steps=32, newton_iterations=1),
+            )
+            assert int(sol_fail.status) == int(Status.MAX_ITERS)
+
+            sol_ok = solve_event_stiff_ode(
+                _vdp,
+                y0,
+                t0=0.0,
+                save_ts=save_ts,
+                method=Kvaerno3(num_steps=32, newton_iterations=12, newton_rtol=1e-6),
+            )
+            assert int(sol_ok.status) == int(Status.SUCCESS)
+
+            # Stiff linear decay y' = -1e12 y reports SUCCESS in both float32 and float64.
+            for dtype in (jnp.float32, jnp.float64):
+                with jax.enable_x64(dtype == jnp.float64):
+                    lam = jnp.asarray(1e12, dtype=dtype)
+                    sol_dec = solve_event_stiff_ode(
+                        lambda _t, y, _a, k=lam: -k * y,
+                        jnp.array([1.0], dtype=dtype),
+                        t0=jnp.asarray(0.0, dtype=dtype),
+                        save_ts=jnp.array([1.0], dtype=dtype),
+                        method=Kvaerno3(num_steps=16, newton_iterations=4),
+                    )
+                    assert int(sol_dec.status) == int(Status.SUCCESS)
