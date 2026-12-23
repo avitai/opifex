@@ -5,6 +5,15 @@ Exports all unified solvers and wrappers.
 
 from opifex.solvers._uq_capabilities import SOLVER_CAPABILITIES
 from opifex.solvers.hybrid import additive_hybrid
+from opifex.solvers.imex_ark import (
+    ARS343,
+    ImexArkTableau,
+    KenCarp3,
+    KenCarp4,
+    SIL3,
+    solve_imex_ode,
+    SplitInitialValueProblem,
+)
 from opifex.solvers.neural_operator import NeuralOperatorSolver
 from opifex.solvers.nonlinear_least_squares import (
     levenberg_marquardt,
@@ -75,13 +84,18 @@ from opifex.solvers.ude import (
 
 
 __all__ = [
+    "ARS343",
+    "SIL3",
     "SOLVER_CAPABILITIES",
     "AugmentedLagrangian",
     "CompositeOptimizationProblem",
     "ConstrainedOptimizationProblem",
     "EventSchedule",
     "GridKind",
+    "ImexArkTableau",
     "InitialValueProblem",
+    "KenCarp3",
+    "KenCarp4",
     "Kvaerno3",
     "LevenbergMarquardt",
     "LinearSolverKind",
@@ -99,6 +113,7 @@ __all__ = [
     "Rodas4",
     "Ros34PW2",
     "ScalingKind",
+    "SplitInitialValueProblem",
     "UDEConfig",
     "UDESolver",
     "additive_hybrid",
@@ -125,6 +140,7 @@ __all__ = [
     "prox_l1",
     "proximal_gradient",
     "solve_event_stiff_ode",
+    "solve_imex_ode",
     "solve_qp",
     "solve_stiff_ode",
     "tsit5_solve",

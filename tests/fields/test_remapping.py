@@ -1,0 +1,140 @@
+"""Tests for Taylor (2024 GMD) conservative baseline-shifted grid remapping."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from opifex.fields.remapping import (
+    conservative_remap,
+    ELLPACKRemapper,
+    RemapCorrection,
+    SeparableRemapper,
+)
+
+
+def _make_ellpack_remapper(
+    n_src: int = 256, n_dst: int = 128, k: int = 8, seed: int = 11
+) -> tuple[ELLPACKRemapper, np.ndarray, np.ndarray, np.ndarray]:
+    """Build a row-consistent float32 ELLPACK remapper with perturbed true areas."""
+    rng = np.random.default_rng(seed)
+    # Build sparse overlap weights in float64 with exact row-sum = 1, then cast to float32.
+    base_idx = np.linspace(0, n_src - k, n_dst, dtype=np.int32)
+    indices = base_idx[:, None] + np.arange(k, dtype=np.int32)[None, :]
+    raw_w = rng.dirichlet(np.ones(k), size=n_dst)
+    # Approximate areas vs true areas (slightly differing spherical area formulas per Taylor 2024).
+    src_areas_64 = 1.0 + 0.15 * np.sin(np.linspace(0.0, np.pi, n_src))
+    dst_areas_64 = np.full(n_dst, src_areas_64.sum() / n_dst, dtype=np.float64)
+    dst_areas_64 *= 1.0 + 0.05 * np.cos(np.linspace(0.0, 2.0 * np.pi, n_dst))
+    dst_areas_64 *= src_areas_64.sum() / dst_areas_64.sum()
+
+    remapper = ELLPACKRemapper(
+        indices=jnp.asarray(indices, dtype=jnp.int32),
+        weights=jnp.asarray(raw_w, dtype=jnp.float32),
+        src_areas=jnp.asarray(src_areas_64, dtype=jnp.float32),
+        dst_areas=jnp.asarray(dst_areas_64, dtype=jnp.float32),
+    )
+    return remapper, raw_w, src_areas_64, dst_areas_64
+
+
+@pytest.mark.parametrize("correction", ["anomaly", "uniform", "multiplicative", "monotone"])
+def test_bit_exact_constant_preservation_in_float32(correction: RemapCorrection) -> None:
+    """Baseline-shifted remapping preserves constant fields bit-exactly in float32."""
+    remapper, _, _, _ = _make_ellpack_remapper()
+    const_val = np.float32(101325.0)
+    field = jnp.full((256,), const_val, dtype=jnp.float32)
+
+    out = jax.jit(lambda u: conservative_remap(remapper, u, correction=correction))(field)
+    assert out.dtype == jnp.float32
+    assert float(jnp.max(jnp.abs(out - const_val))) == 0.0
+
+
+def test_perturbation_space_float32_accuracy_beats_direct_matvec() -> None:
+    """Shifted perturbation remapping recovers 4+ decimal digits on large-baseline float32 fields."""
+    remapper, raw_w_64, src_a_64, _ = _make_ellpack_remapper(n_src=256, n_dst=128, k=16, seed=3)
+    rng = np.random.default_rng(7)
+    pert_true = rng.uniform(-1.0, 1.0, size=256).astype(np.float32)
+    field_32 = jnp.asarray(np.float32(101325.0) + pert_true, dtype=jnp.float32)
+
+    # Exact float64 perturbation reference from the actual float32 input.
+    field_64 = np.asarray(field_32, dtype=np.float64)
+    mean_64 = float(np.sum(field_64 * src_a_64) / np.sum(src_a_64))
+    idx_np = np.asarray(remapper.indices)
+    ref_pert = np.sum(raw_w_64 * (field_64[idx_np] - mean_64), axis=-1)
+
+    baseline, got_pert = conservative_remap(
+        remapper, field_32, correction="anomaly", return_perturbation=True
+    )
+    assert baseline.dtype == jnp.float32
+    assert got_pert.dtype == jnp.float32
+    shifted_err = float(np.max(np.abs(np.asarray(got_pert, dtype=np.float64) - ref_pert)))
+    # Positive control: unshifted W @ u in float32 loses precision to row-sum roundoff * 101325.
+    raw_out = remapper.apply_raw(field_32)
+    direct_err = float(np.max(np.abs((np.asarray(raw_out, dtype=np.float64) - mean_64) - ref_pert)))
+    assert shifted_err < 1e-5
+    assert shifted_err * 100.0 < direct_err
+
+
+@pytest.mark.parametrize("correction", ["uniform", "multiplicative", "monotone"])
+def test_true_area_conservation_and_monotone_bounds_taylor_2024(
+    correction: RemapCorrection,
+) -> None:
+    """Uniform, multiplicative, and monotone post-corrections conserve true-area global mean."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(29)
+        n_src, n_dst, k = 64, 32, 4
+        idx = np.linspace(0, n_src - k, n_dst, dtype=np.int32)[:, None] + np.arange(k)[None, :]
+        w = rng.dirichlet(np.ones(k), size=n_dst)
+        src_a = 1.0 + 0.2 * rng.random(n_src)
+        dst_a = 1.0 + 0.3 * rng.random(n_dst)
+        dst_a *= src_a.sum() / dst_a.sum()
+
+        remapper = ELLPACKRemapper(
+            indices=jnp.asarray(idx, dtype=jnp.int32),
+            weights=jnp.asarray(w, dtype=jnp.float64),
+            src_areas=jnp.asarray(src_a, dtype=jnp.float64),
+            dst_areas=jnp.asarray(dst_a, dtype=jnp.float64),
+        )
+        # Positive field with a sharp peak near max to stress monotone bounds preservation.
+        field = jnp.asarray(1.0 + 9.0 * (np.linspace(0.0, 1.0, n_src) ** 4), dtype=jnp.float64)
+
+        remapped = conservative_remap(remapper, field, correction=correction)
+        src_int = float(jnp.sum(field * remapper.src_areas))
+        dst_int = float(jnp.sum(remapped * remapper.dst_areas))
+        assert abs(dst_int - src_int) / abs(src_int) < 1e-12
+        if correction == "monotone":
+            assert float(jnp.min(remapped)) >= float(jnp.min(field)) - 1e-15
+            assert float(jnp.max(remapped)) <= float(jnp.max(field)) + 1e-15
+
+
+def test_separable_remapper_2d_masks_and_jax_transforms() -> None:
+    """SeparableRemapper supports 2D fields, partial masks, jit, vmap, grad, and strict promotion."""
+    rng = np.random.default_rng(42)
+    wx = jnp.asarray(rng.dirichlet(np.ones(8), size=5), dtype=jnp.float32)
+    wy = jnp.asarray(rng.dirichlet(np.ones(6), size=4), dtype=jnp.float32)
+    src_areas = jnp.ones((8, 6), dtype=jnp.float32)
+    dst_areas = jnp.full((5, 4), 48.0 / 20.0, dtype=jnp.float32)
+    remapper = SeparableRemapper(axis_weights=(wx, wy), src_areas=src_areas, dst_areas=dst_areas)
+
+    fields = jnp.asarray(rng.uniform(250.0, 310.0, size=(3, 8, 6)), dtype=jnp.float32)
+    src_mask = jnp.ones((8, 6), dtype=jnp.float32).at[0, 0].set(0.0)
+
+    with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        out = jax.jit(
+            jax.vmap(
+                lambda u: conservative_remap(remapper, u, correction="uniform", src_mask=src_mask)
+            )
+        )(fields)
+        grad_u = jax.jit(
+            jax.grad(
+                lambda u: jnp.sum(
+                    conservative_remap(remapper, u, correction="uniform", src_mask=src_mask) ** 2
+                )
+            )
+        )(fields[0])
+    assert out.shape == (3, 5, 4)
+    assert out.dtype == jnp.float32
+    assert bool(jnp.all(jnp.isfinite(out)))
+    assert bool(jnp.all(jnp.isfinite(grad_u)))

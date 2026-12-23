@@ -20,18 +20,28 @@ from opifex.fields.interpolation import (
 )
 from opifex.fields.operations import curl_2d, divergence, gradient, laplacian
 from opifex.fields.pressure import pressure_solve_lsmr, pressure_solve_spectral
+from opifex.fields.remapping import (
+    conservative_remap,
+    ELLPACKRemapper,
+    RemapCorrection,
+    SeparableRemapper,
+)
 
 
 __all__ = [
     "BilinearStencil",
     "Box",
     "CenteredGrid",
+    "ELLPACKRemapper",
     "Extrapolation",
+    "RemapCorrection",
+    "SeparableRemapper",
     "bilinear_gather",
     "bilinear_gather_stencil",
     "bilinear_splat",
     "bilinear_splat_stencil",
     "bilinear_stencil",
+    "conservative_remap",
     "curl_2d",
     "divergence",
     "gradient",
