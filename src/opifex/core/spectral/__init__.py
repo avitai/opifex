@@ -18,6 +18,11 @@ from opifex.core.spectral.fft_operations import (
     standardized_fft,
     standardized_ifft,
 )
+from opifex.core.spectral.sht import (
+    quadrature_nodes_and_weights,
+    RealSphericalHarmonicTransform,
+    SHTCollectiveStrategy,
+)
 from opifex.core.spectral.spectral_utils import (
     energy_spectrum,
     power_spectral_density,
@@ -33,9 +38,12 @@ from opifex.core.spectral.validation import (
 
 __all__ = [
     # Sorted alphabetically
+    "RealSphericalHarmonicTransform",
+    "SHTCollectiveStrategy",
     "energy_spectrum",
     "fft_frequency_grid",
     "power_spectral_density",
+    "quadrature_nodes_and_weights",
     "spectral_derivative",
     "spectral_energy",
     "spectral_filter",

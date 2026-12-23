@@ -31,39 +31,39 @@ def standardized_fft(x: jax.Array, spatial_dims: int) -> jax.Array:
 
     Args:
         x: Input tensor (batch, channels, *spatial)
-        spatial_dims: Number of spatial dimensions
+        spatial_dims: Number of spatial dimensions (1, 2, or 3)
 
     Returns:
-        FFT transformed tensor
+        FFT transformed tensor (``rfftn`` for real inputs, ``fftn`` for complex inputs)
 
     Raises:
         ValueError: If spatial_dims is not 1, 2, or 3
     """
-    # Check if input is complex
-    is_complex = jnp.iscomplexobj(x)
-
-    if spatial_dims == 1:
-        if is_complex:
-            return jnp.fft.fft(x, axis=-1)
-        return jnp.fft.rfft(x, axis=-1)
-    if spatial_dims == 2:
-        if is_complex:
-            return jnp.fft.fft2(x, axes=(-2, -1))
-        return jnp.fft.rfft2(x, axes=(-2, -1))
-    if spatial_dims == 3:
-        if is_complex:
-            return jnp.fft.fftn(x, axes=(-3, -2, -1))
-        return jnp.fft.rfftn(x, axes=(-3, -2, -1))
-    raise ValueError(f"Unsupported spatial_dims: {spatial_dims}")
+    if spatial_dims not in (1, 2, 3):
+        raise ValueError(f"Unsupported spatial_dims: {spatial_dims}")
+    axes = tuple(range(-spatial_dims, 0))
+    if jnp.iscomplexobj(x):
+        return jnp.fft.fftn(x, axes=axes)
+    return jnp.fft.rfftn(x, axes=axes)
 
 
-def standardized_ifft(x: jax.Array, target_shape: tuple, spatial_dims: int) -> jax.Array:
+def standardized_ifft(
+    x: jax.Array,
+    target_shape: Sequence[int],
+    spatial_dims: int,
+    *,
+    is_real: bool | None = None,
+) -> jax.Array:
     """Standardized IFFT operation with scientific computing precision.
 
     Args:
         x: Input tensor (batch, channels, *spatial)
         target_shape: Target shape for the output
-        spatial_dims: Number of spatial dimensions
+        spatial_dims: Number of spatial dimensions (1, 2, or 3)
+        is_real: Whether to apply an inverse real FFT (``jnp.fft.irfftn``) or
+            a complex inverse FFT (``jnp.fft.ifftn``). When ``None``, selects
+            ``irfftn`` when ``x.shape[-1] <= target_shape[-1] // 2 + 1``
+            (one-sided or truncated real-FFT spectra), otherwise ``ifftn``.
 
     Returns:
         IFFT transformed tensor
@@ -71,45 +71,14 @@ def standardized_ifft(x: jax.Array, target_shape: tuple, spatial_dims: int) -> j
     Raises:
         ValueError: If spatial_dims is not 1, 2, or 3
     """
-    if spatial_dims == 1:
-        n = target_shape[-1]
-        # Check if this could be rfft result - rfft output has shape (n//2 + 1)
-        # where n is the original real signal length. For any reasonable n,
-        # rfft(n) produces at most n//2 + 1 frequencies.
-        # If x.shape[-1] <= n//2 + 1, it's likely from rfft
-        freq_count = x.shape[-1]
-        max_rfft_freqs = n // 2 + 1
-        is_rfft_result = freq_count <= max_rfft_freqs
-
-        if is_rfft_result:
-            return jnp.fft.irfft(x, n=n, axis=-1)
-        return jnp.fft.ifft(x, n=n, axis=-1)
-
-    if spatial_dims == 2:
-        s = target_shape[-2:]
-        _, w = s
-        # Similar logic for 2D - check if last dimension suggests rfft2 output
-        freq_count = x.shape[-1]
-        max_rfft_freqs = w // 2 + 1
-        is_rfft_result = freq_count <= max_rfft_freqs
-
-        if is_rfft_result:
-            return jnp.fft.irfft2(x, s=s, axes=(-2, -1))
-        return jnp.fft.ifft2(x, s=s, axes=(-2, -1))
-
-    if spatial_dims == 3:
-        s = target_shape[-3:]
-        _, _, w = s
-        # Similar logic for 3D - check if last dimension suggests irfftn output
-        freq_count = x.shape[-1]
-        max_rfft_freqs = w // 2 + 1
-        is_rfft_result = freq_count <= max_rfft_freqs
-
-        if is_rfft_result:
-            return jnp.fft.irfftn(x, s=s, axes=(-3, -2, -1))
-        return jnp.fft.ifftn(x, s=s, axes=(-3, -2, -1))
-
-    raise ValueError(f"Unsupported spatial_dims: {spatial_dims}")
+    if spatial_dims not in (1, 2, 3):
+        raise ValueError(f"Unsupported spatial_dims: {spatial_dims}")
+    axes = tuple(range(-spatial_dims, 0))
+    target_spatial = tuple(target_shape[-spatial_dims:])
+    use_rfft = (x.shape[-1] <= target_spatial[-1] // 2 + 1) if is_real is None else is_real
+    if use_rfft:
+        return jnp.fft.irfftn(x, s=target_spatial, axes=axes)
+    return jnp.fft.ifftn(x, s=target_spatial, axes=axes)
 
 
 def spectral_derivative(
@@ -199,7 +168,12 @@ def spectral_derivative(
         x_ft_deriv = x_ft * k
 
         # Transform back to spatial domain
-        x_deriv = standardized_ifft(x_ft_deriv, target_shape=x.shape, spatial_dims=spatial_dims)
+        x_deriv = standardized_ifft(
+            x_ft_deriv,
+            target_shape=x.shape,
+            spatial_dims=spatial_dims,
+            is_real=input_is_real,
+        )
 
         # For real inputs, the derivative should also be real
         # (take real part to remove numerical noise)
@@ -274,7 +248,12 @@ def spectral_filter(
         raise ValueError(f"Unsupported filter_type: {filter_type}")
 
     # Transform back to spatial domain
-    result = standardized_ifft(x_fft_filtered, target_shape=x.shape, spatial_dims=spatial_dims)
+    result = standardized_ifft(
+        x_fft_filtered,
+        target_shape=x.shape,
+        spatial_dims=spatial_dims,
+        is_real=input_is_real,
+    )
 
     # For real inputs, the result should also be real
     # (take real part to remove numerical noise)

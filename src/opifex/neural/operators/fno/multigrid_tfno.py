@@ -24,19 +24,18 @@ import numpy as np
 from flax import nnx
 from substrax.rng import fold_in_name
 
+from opifex.neural.operators.fno._factorized import contract_tucker, tucker_to_tensor
+
 
 # Optional TensorLy integration for enhanced initialization
 # ``Any`` so the imports and the absent-dependency fallbacks unify to bound names.
-MemoryOptimalContractions: Any
 TensorLyTuckerInitializer: Any
 try:
     from opifex.neural.operators.fno.tensorly_integration import (  # type: ignore[no-redef]
-        MemoryOptimalContractions,
         TENSORLY_AVAILABLE,
         TensorLyTuckerInitializer,
     )
 except ImportError:
-    MemoryOptimalContractions = None
     TensorLyTuckerInitializer = None
     _tensorly_available = False
 else:
@@ -384,47 +383,22 @@ class MultiGridTuckerDecomposition(nnx.Module):
         self, band_input: jax.Array, band_decomp: dict[str, Any]
     ) -> jax.Array:
         """Apply factorized convolution for a specific frequency band."""
-        if self.memory_optimal_contractions and _tensorly_available:
-            # Use memory-optimal contractions from MG-TFNO research
-            return MemoryOptimalContractions.contract_tucker_spectral(
+        if self.memory_optimal_contractions:
+            # Pure-JAX memory-optimal Tucker contraction (no TensorLy required)
+            return contract_tucker(
                 band_input,
                 band_decomp["core"][...],
                 [f[...] for f in band_decomp["factors"]],
             )
-        # Fallback: reconstruct and apply standard convolution
-        # Reconstruct full tensor for this band
+        # Reconstruct full tensor for this band and apply standard convolution
         band_tensor = self._reconstruct_band_tensor(band_decomp)
-
-        # Apply spectral convolution
         return self._standard_spectral_convolution(band_input, band_tensor)
 
     def _reconstruct_band_tensor(self, band_decomp: dict[str, Any]) -> jax.Array:
         """Reconstruct full tensor from band decomposition."""
         core = band_decomp["core"][...]
         factors = [f[...] for f in band_decomp["factors"]]
-
-        # Tucker reconstruction: core x1 U1 x2 U2 x3 U3 ...
-        result = core
-        for i, factor in enumerate(factors):
-            # FIXED: Ensure tensor contraction dimensions are compatible
-            # Contract along mode i with proper dimension handling
-            if i < len(result.shape):
-                # Contract result's i-th dimension with factor's second dimension
-                result = jnp.tensordot(result, factor, axes=([i], [1]))
-                # FIXED: Move the new dimension (from factor) to position i
-                # The contracted dimension disappears, factor's first dimension
-                # becomes new
-                result = jnp.moveaxis(result, -1, i)
-            else:
-                # FIXED: Fallback for edge cases - use matrix multiplication pattern
-                result_flat = result.reshape(-1, result.shape[-1])
-                factor_transposed = factor.T  # (rank, original_dim)
-                result = jnp.dot(result_flat, factor_transposed)
-                # Reshape back to appropriate dimensions
-                new_shape = (*result.shape[:-1], factor.shape[0])
-                result = result.reshape(new_shape)
-
-        return result
+        return tucker_to_tensor(core, factors)
 
     def _standard_spectral_convolution(
         self, band_input: jax.Array, band_tensor: jax.Array

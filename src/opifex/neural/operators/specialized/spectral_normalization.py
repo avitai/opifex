@@ -186,6 +186,30 @@ class PowerIteration(nnx.Module):
         return spectral_norm, normalized_weight
 
 
+def _call_with_replaced_weight(
+    layer: nnx.Module,
+    weight_name: str,
+    weight_value: jax.Array,
+    x: jax.Array,
+    **kwargs: Any,
+) -> jax.Array:
+    """Invoke ``layer(x, **kwargs)`` with ``weight_name`` replaced purely functionally.
+
+    Splits ``layer`` into graphdef and state, substitutes the normalized weight
+    on a fresh state copy, and merges for the forward pass so the underlying
+    ``nnx.Param`` is never mutated in place.
+    """
+    graphdef, state = nnx.split(layer)
+    flat_state = dict(nnx.to_flat_state(state))
+    key = (weight_name,)
+    if key not in flat_state:
+        raise ValueError(f"Layer has no '{weight_name}' parameter in its NNX state")
+    flat_state[key] = flat_state[key].replace(weight_value)
+    replaced_state = nnx.from_flat_state(flat_state)
+    merged_layer: Any = nnx.merge(graphdef, replaced_state)
+    return merged_layer(x, **kwargs)
+
+
 class SpectralNorm(nnx.Module):
     """Spectral normalization wrapper that can be applied to any linear layer.
 
@@ -237,21 +261,9 @@ class SpectralNorm(nnx.Module):
 
         original_weight = getattr(self.layer, weight_name)[...]
 
-        # Apply spectral normalization
+        # Apply spectral normalization without mutating the underlying parameter in place
         _, normalized_weight = self.power_iter(original_weight)
-
-        # Temporarily set normalized weight
-        original_value = getattr(self.layer, weight_name)[...]
-        getattr(self.layer, weight_name)[...] = normalized_weight
-
-        try:
-            # Forward pass with normalized weight
-            output = self.layer(x, **kwargs)  # type: ignore[operator]
-        finally:
-            # Restore original weight
-            getattr(self.layer, weight_name)[...] = original_value
-
-        return output
+        return _call_with_replaced_weight(self.layer, weight_name, normalized_weight, x, **kwargs)
 
 
 class SpectralLinear(nnx.Module):
@@ -381,21 +393,9 @@ class SpectralNormalizedConv(nnx.Module):
         Returns:
             Output tensor from spectrally normalized convolution
         """
-        # Apply spectral normalization to kernel
+        # Apply spectral normalization without mutating conv.kernel in place
         _, normalized_kernel = self.power_iter(self.conv.kernel[...])
-
-        # Temporarily set normalized kernel
-        original_kernel = self.conv.kernel[...]
-        self.conv.kernel[...] = normalized_kernel
-
-        try:
-            # Forward pass with normalized kernel
-            output = self.conv(x)
-        finally:
-            # Restore original kernel
-            self.conv.kernel[...] = original_kernel
-
-        return output
+        return _call_with_replaced_weight(self.conv, "kernel", normalized_kernel, x)
 
 
 class AdaptiveSpectralNorm(nnx.Module):
@@ -462,22 +462,10 @@ class AdaptiveSpectralNorm(nnx.Module):
         # Apply spectral normalization with adaptive bound
         _, normalized_weight = self.power_iter(original_weight)
 
-        # Scale by learnable bound
+        # Scale by learnable bound without mutating the underlying parameter in place
         bound_value = self.bound[...]
         adaptive_weight = normalized_weight * jnp.maximum(bound_value, 0.1)  # Prevent collapse
-
-        # Temporarily set adaptive weight
-        original_value = getattr(self.layer, weight_name)[...]
-        getattr(self.layer, weight_name)[...] = adaptive_weight
-
-        try:
-            # Forward pass with adaptive weight
-            output = self.layer(x, **kwargs)  # type: ignore[operator]
-        finally:
-            # Restore original weight
-            getattr(self.layer, weight_name)[...] = original_value
-
-        return output
+        return _call_with_replaced_weight(self.layer, weight_name, adaptive_weight, x, **kwargs)
 
 
 class SpectralMultiHeadAttention(nnx.Module):
@@ -568,36 +556,12 @@ class SpectralMultiHeadAttention(nnx.Module):
         """
         batch_size, seq_len, _ = x.shape
 
-        # Compute Q, K, V with spectral normalization
-        q = self.query_proj(x)
-        k = self.key_proj(x)
-        v = self.value_proj(x)
+        # Compute Q, K, V with spectral normalization: (batch, seq_len, num_heads, head_dim)
+        q = self.query_proj(x).reshape(batch_size, seq_len, self.num_heads, self.head_dim)
+        k = self.key_proj(x).reshape(batch_size, seq_len, self.num_heads, self.head_dim)
+        v = self.value_proj(x).reshape(batch_size, seq_len, self.num_heads, self.head_dim)
 
-        # Reshape for multi-head attention
-        q = q.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
-        k = k.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
-        v = v.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
-
-        # Transpose to (batch, num_heads, seq_len, head_dim)
-        q = jnp.transpose(q, (0, 2, 1, 3))
-        k = jnp.transpose(k, (0, 2, 1, 3))
-        v = jnp.transpose(v, (0, 2, 1, 3))
-
-        # Scaled dot-product attention
-        scale = 1.0 / jnp.sqrt(self.head_dim)
-        attn_weights = jnp.einsum("bhqd,bhkd->bhqk", q, k) * scale
-
-        # Apply mask if provided
-        if mask is not None:
-            attn_weights = jnp.where(mask, attn_weights, -1e9)
-
-        attn_weights = jax.nn.softmax(attn_weights, axis=-1)
-
-        # Apply attention to values
-        out = jnp.einsum("bhqk,bhvd->bhqd", attn_weights, v)
-
-        # Reshape back to (batch, seq_len, qkv_features)
-        out = jnp.transpose(out, (0, 2, 1, 3))
+        out = nnx.dot_product_attention(q, k, v, mask=mask, deterministic=True)
         out = out.reshape(batch_size, seq_len, self.qkv_features)
 
         # Final projection with spectral normalization
@@ -615,44 +579,23 @@ def _extract_spectral_layer_weight(obj: Any) -> Any:
     return None
 
 
-def _spectral_norm_children(obj: Any) -> list[Any]:
-    """Return the child objects of obj to recurse into for spectral-norm collection."""
-    if isinstance(obj, list | tuple):
-        return list(obj)
-    if not hasattr(obj, "__dict__"):
-        return []
-    children: list[Any] = []
-    for attr_name in dir(obj):
-        if attr_name.startswith("_"):
-            continue
-        try:
-            attr = getattr(obj, attr_name)
-        except (AttributeError, TypeError):
-            continue
-        if isinstance(attr, nnx.Module | list | tuple):
-            children.append(attr)
-    return children
-
-
-def _collect_spectral_norms(obj: Any, spectral_norms: list[float]) -> None:
-    """Recursively append spectral norms of spectral layers reachable from obj."""
+def _collect_spectral_norms(model: nnx.Module, spectral_norms: list[float]) -> None:
+    """Append spectral norms of every spectral layer reachable via ``nnx.iter_modules``."""
     spectral_types = (
         SpectralNorm,
         SpectralLinear,
         SpectralNormalizedConv,
         AdaptiveSpectralNorm,
     )
-    if isinstance(obj, spectral_types) and hasattr(obj, "power_iter"):
-        weight = _extract_spectral_layer_weight(obj)
-        if weight is not None:
-            # A diagnostic must not mutate: nnx.view yields a copy with the stored
-            # vectors in use, sharing the arrays and leaving `obj` untouched.
-            frozen = nnx.view(obj.power_iter, use_running_average=True)
-            spectral_norm, _ = frozen(weight)
-            spectral_norms.append(float(spectral_norm))
-
-    for child in _spectral_norm_children(obj):
-        _collect_spectral_norms(child, spectral_norms)
+    for _, module in nnx.iter_modules(model):
+        if isinstance(module, spectral_types) and hasattr(module, "power_iter"):
+            weight = _extract_spectral_layer_weight(module)
+            if weight is not None:
+                # A diagnostic must not mutate: nnx.view yields a copy with the stored
+                # vectors in use, sharing the arrays and leaving `module` untouched.
+                frozen = nnx.view(module.power_iter, use_running_average=True)
+                spectral_norm, _ = frozen(weight)
+                spectral_norms.append(float(spectral_norm))
 
 
 def spectral_norm_summary(

@@ -4,7 +4,7 @@ This module provides FNO variants for fields defined on spherical domains
 using spherical harmonic decompositions.
 
 The spectral transform is a genuine orthonormalized real spherical harmonic
-transform (SHT) provided by :mod:`opifex.neural.operators.fno._sht_quadrature`
+transform (SHT) provided by :mod:`opifex.core.spectral.sht`
 -- replacing the earlier 2D-FFT approximation. The operator follows the Spherical
 Fourier Neural Operator of Bonev et al. 2023 (arXiv:2306.03838); the spectral
 convolution applies a learnable complex channel weight per ``(l, m)`` mode.
@@ -24,7 +24,7 @@ from jax.typing import DTypeLike
 from jaxtyping import Array
 from substrax.spmd import replicate_module_on_mesh
 
-from opifex.neural.operators.fno._sht_quadrature import (
+from opifex.core.spectral.sht import (
     _validate_mesh_axes,
     quadrature_nodes_and_weights,
     RealSphericalHarmonicTransform,

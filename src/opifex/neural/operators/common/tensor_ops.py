@@ -17,6 +17,11 @@ from beartype import beartype
 from flax import nnx
 from jaxtyping import Array
 
+from opifex.core.spectral.fft_operations import (
+    standardized_fft as _core_standardized_fft,
+    standardized_ifft as _core_standardized_ifft,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -117,17 +122,7 @@ def standardized_fft(x: jax.Array, spatial_dims: int) -> jax.Array:
         FFT transformed tensor with consistent complex type
     """
     validate_tensor_shape(x, 2 + spatial_dims, spatial_dims)
-
-    # Get spatial axes (skip batch and channel dimensions)
-    spatial_axes = tuple(range(-spatial_dims, 0))
-
-    if spatial_dims == 1:
-        return jnp.fft.rfft(x, axis=-1)
-    if spatial_dims == 2:
-        return jnp.fft.rfft2(x, axes=spatial_axes)
-    if spatial_dims == 3:
-        return jnp.fft.rfftn(x, axes=spatial_axes)
-    raise ValueError(f"Unsupported spatial dimensions: {spatial_dims}")
+    return _core_standardized_fft(x, spatial_dims)
 
 
 @beartype
@@ -143,19 +138,7 @@ def standardized_ifft(x_ft: jax.Array, target_shape: Sequence[int], spatial_dims
     Returns:
         Real-valued tensor with target shape
     """
-    # Get spatial axes and target spatial sizes
-    spatial_axes = tuple(range(-spatial_dims, 0))
-    target_spatial = target_shape[2:]  # Skip batch and channel dims
-
-    if spatial_dims == 1:
-        result = jnp.fft.irfft(x_ft, n=target_spatial[0], axis=-1)
-    elif spatial_dims == 2:
-        result = jnp.fft.irfft2(x_ft, s=target_spatial, axes=spatial_axes)
-    elif spatial_dims == 3:
-        result = jnp.fft.irfftn(x_ft, s=target_spatial, axes=spatial_axes)
-    else:
-        raise ValueError(f"Unsupported spatial dimensions: {spatial_dims}")
-
+    result = _core_standardized_ifft(x_ft, target_shape, spatial_dims, is_real=True)
     return jnp.asarray(result.real)
 
 

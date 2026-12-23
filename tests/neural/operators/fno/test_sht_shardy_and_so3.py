@@ -35,6 +35,11 @@ from substrax.runtime import JaxRuntime
 from substrax.testing import run_python, TraceCounter
 from substrax.testing.accuracy import assert_forward_error
 
+from opifex.core.spectral.sht import (
+    quadrature_nodes_and_weights,
+    RealSphericalHarmonicTransform,
+    SHTCollectiveStrategy,
+)
 from opifex.neural.operators import (
     RealSphericalHarmonicTransform as OpSHT,
     SHTCollectiveStrategy as OpStrategy,
@@ -43,11 +48,6 @@ from opifex.neural.operators.fno import (
     SHTCollectiveStrategy as FnoStrategy,
     SphericalFourierNeuralOperator,
     SphericalHarmonicConvolution,
-)
-from opifex.neural.operators.fno._sht_quadrature import (
-    quadrature_nodes_and_weights,
-    RealSphericalHarmonicTransform,
-    SHTCollectiveStrategy,
 )
 
 
@@ -414,7 +414,7 @@ from jax.sharding import AxisType, NamedSharding, PartitionSpec
 from substrax.testing import TraceCounter, report
 from substrax.testing.accuracy import assert_forward_error
 
-from opifex.neural.operators.fno._sht_quadrature import RealSphericalHarmonicTransform
+from opifex.core.spectral.sht import RealSphericalHarmonicTransform
 from opifex.neural.operators.fno.spherical import SphericalFourierNeuralOperator
 
 assert len(jax.devices()) == 4, f"Expected 4 devices, got {len(jax.devices())}"

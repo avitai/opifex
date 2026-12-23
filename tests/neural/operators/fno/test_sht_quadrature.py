@@ -1,6 +1,6 @@
 """Correctness tests for the real spherical harmonic transform (SHT).
 
-These guards pin the JAX real-SHT (``opifex.neural.operators.fno._sht_quadrature``)
+These guards pin the JAX real-SHT (``opifex.core.spectral.sht``)
 against the analytic orthonormalized real spherical harmonics ``Y_l^m`` (with the
 Condon-Shortley phase) evaluated through SciPy.
 
@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from scipy.special import roots_legendre
 
-from opifex.neural.operators.fno._sht_quadrature import RealSphericalHarmonicTransform
+from opifex.core.spectral.sht import RealSphericalHarmonicTransform
 
 
 def _real_part_sh(degree: int, order: int, theta: np.ndarray, phi: np.ndarray) -> np.ndarray:
