@@ -358,7 +358,7 @@ class RealSphericalHarmonicTransform:
     # Inverse Legendre table P_l^m(cos theta_j), shape (mmax_effective, lmax_effective, nlat).
     _legendre: Float[np.ndarray, "mmax lmax nlat"] = field(init=False, compare=False, hash=False)
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         nlat: int,
         nlon: int,

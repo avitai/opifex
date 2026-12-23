@@ -17,6 +17,8 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
+from opifex.neural.operators.fno._factorized import cp_to_tensor, tucker_to_tensor
+
 
 class FactorizedFourierLayer(nnx.Module):
     """Fourier layer with tensor factorization for parameter reduction.
@@ -131,22 +133,18 @@ class FactorizedFourierLayer(nnx.Module):
         self.cp_factor_c = nnx.Param(init_cp_factor((self.modes, rank), key_c))
 
     def _reconstruct_tucker_weights(self) -> jax.Array:
-        """Reconstruct full tensor from Tucker factorization."""
-        return jnp.einsum(
-            "rst,ir,js,kt->ijk",
+        """Reconstruct full tensor from Tucker factorization via shared ``_factorized``."""
+        return tucker_to_tensor(
             self.tucker_core[...],
-            self.tucker_u1[...],
-            self.tucker_u2[...],
-            self.tucker_u3[...],
+            [self.tucker_u1[...], self.tucker_u2[...], self.tucker_u3[...]],
         )
 
     def _reconstruct_cp_weights(self) -> jax.Array:
-        """Reconstruct full tensor from CP factorization."""
-        return jnp.einsum(
-            "ir,jr,kr->ijk",
-            self.cp_factor_a[...],
-            self.cp_factor_b[...],
-            self.cp_factor_c[...],
+        """Reconstruct full tensor from CP factorization via shared ``_factorized``."""
+        weights = jnp.ones((self.factorization_rank,), dtype=self.cp_factor_a[...].dtype)
+        return cp_to_tensor(
+            weights,
+            [self.cp_factor_a[...], self.cp_factor_b[...], self.cp_factor_c[...]],
         )
 
     def __call__(self, x: jax.Array) -> jax.Array:

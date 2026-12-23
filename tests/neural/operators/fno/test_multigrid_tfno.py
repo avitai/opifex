@@ -23,15 +23,6 @@ from opifex.neural.operators.fno.multigrid_tfno import (
 )
 
 
-# Skip TensorLy tests if not available
-try:
-    from opifex.neural.operators.fno.tensorly_integration import TENSORLY_AVAILABLE
-except ImportError:
-    _tensorly_available = False
-else:
-    _tensorly_available = TENSORLY_AVAILABLE
-
-
 class TestMultiGridTuckerDecomposition:
     """Test suite for Multi-Grid Tucker decomposition."""
 
@@ -334,17 +325,6 @@ class TestFrequencyAwareDecomposition:
 
         for method in protocol_methods:
             assert hasattr(FrequencyAwareDecomposition, method)
-
-
-@pytest.mark.skipif(not _tensorly_available, reason="TensorLy not available")
-class TestTensorLyIntegration:
-    """Test suite for TensorLy integration features."""
-
-    def test_tensorly_initialization(self):
-        """Test TensorLy-enhanced initialization when available."""
-        # This test ensures TensorLy integration is available
-        assert _tensorly_available is not None
-        # Additional TensorLy-specific tests would go here
 
 
 class TestMultiGridTFNOIntegration:

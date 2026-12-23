@@ -25,11 +25,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
-from substrax.rng import fold_in_name
 
 from opifex.neural.operators.fno._factorized import (
     contract_cp,
     contract_tt,
+    contract_tucker,
     cp_factor_std,
     cp_parameter_count,
     cp_to_tensor,
@@ -37,6 +37,10 @@ from opifex.neural.operators.fno._factorized import (
     tt_parameter_count,
     tt_ranks,
     tt_to_tensor,
+    tucker_factor_std,
+    tucker_parameter_count,
+    tucker_ranks,
+    tucker_to_tensor as jax_tucker_to_tensor,
 )
 
 
@@ -51,7 +55,6 @@ try:
         tensor_train,
         tucker,
     )
-    from tensorly.tucker_tensor import tucker_to_tensor  # type: ignore[import-untyped]
 
     _tensorly_available = True
 
@@ -67,7 +70,6 @@ except ImportError:
     tucker = None
     parafac = None
     tensor_train = None
-    tucker_to_tensor = None
 
 # Set module-level availability flag
 TENSORLY_AVAILABLE = _tensorly_available
@@ -187,26 +189,7 @@ class TensorLyTuckerInitializer:
         tolerance: float = 1e-6,
     ) -> float:
         """Validate decomposition quality."""
-        if not TENSORLY_AVAILABLE:
-            # Fallback reconstruction using einsum
-            reconstructed = core
-            for _, factor in enumerate(factors):
-                # Contract along mode
-                reconstructed = jnp.tensordot(reconstructed, factor, axes=1)
-        # Use TensorLy's reconstruction
-        elif tl is not None and tucker_to_tensor is not None:
-            _ensure_tensorly_configured()
-            tl_core = tl.tensor(np.array(core))
-            tl_factors = [tl.tensor(np.array(f)) for f in factors]
-            tl_reconstructed = tucker_to_tensor((tl_core, tl_factors))
-            reconstructed = jnp.array(tl_reconstructed)
-        else:
-            # Fallback if tl is None
-            reconstructed = core
-            for _, factor in enumerate(factors):
-                reconstructed = jnp.tensordot(reconstructed, factor, axes=1)
-
-        # Compute relative error
+        reconstructed = jax_tucker_to_tensor(core, factors)
         relative_error = jnp.linalg.norm(original - reconstructed) / jnp.linalg.norm(original)
 
         if relative_error > tolerance:
@@ -325,77 +308,19 @@ class MemoryOptimalContractions:
     ) -> jax.Array:
         """Memory-optimal Tucker contraction for spectral convolution.
 
-        Following Multi-Grid TFNO principles for minimal memory footprint.
+        Delegates directly to :func:`opifex.neural.operators.fno._factorized.contract_tucker`
+        so the full weight tensor is never materialized.
 
         Args:
-            input_tensor: (batch, in_channels, *spatial_modes)
-            core: Tucker core tensor with shape (rank1, rank2, rank3, ...)
-            factors: [U1, U2, U3, ...] factor matrices where:
-                     U1: (in_channels, rank1), U2: (out_channels, rank2),
-                     U3: (spatial_modes, rank3)
-            contract_order: Order of contractions (None for automatic)
+            input_tensor: ``(batch, in_channels, *spatial_modes)``.
+            core: Tucker core tensor ``(rank_in, rank_out, *rank_modes)``.
+            factors: ``[U_in, U_out, *U_modes]`` factor matrices.
+            contract_order: Unused (kept for call-signature compatibility).
 
         Returns:
-            Output tensor: (batch, out_channels, *spatial_modes)
+            Output tensor ``(batch, out_channels, *spatial_modes)``.
         """
-        # Proper Tucker contraction implementation
-        # The test case:
-        # input_tensor: (batch=2, in_channels=4, spatial_modes=8)
-        # factors[0]: (in_channels=4, rank1=2)
-        # factors[1]: (out_channels=3, rank2=3)
-        # factors[2]: (spatial_modes=8, rank3=4)
-        # core: (rank1=2, rank2=3, rank3=4)
-
-        # Expected output: (batch=2, out_channels=3, spatial_modes=8)
-
-        # Step 1: Contract input channels
-        # (batch, in_channels, spatial) @ (in_channels, rank1)
-        # -> (batch, spatial, rank1)
-        result = jnp.tensordot(input_tensor, factors[0], axes=([1], [0]))
-
-        # Step 2: Contract spatial modes if spatial factor exists
-        if len(factors) >= 3:
-            # result: (batch, spatial, rank1)
-            # factors[2]: (spatial_modes, rank3)
-            # Contract spatial dimension: (batch, spatial, rank1) @ (spatial, rank3)
-            # -> (batch, rank1, rank3)
-            result = jnp.tensordot(result, factors[2], axes=([1], [0]))
-
-            # Step 3: Contract with core tensor
-            # result: (batch, rank1, rank3)
-            # core: (rank1, rank2, rank3)
-            # Contract rank1 and rank3 dimensions: -> (batch, rank2)
-            result = jnp.tensordot(result, core, axes=([1, 2], [0, 2]))
-
-            # Step 4: Contract with output channels and expand spatial
-            if len(factors) >= 2:
-                # result: (batch, rank2)
-                # factors[1]: (out_channels, rank2)
-                # Contract: -> (batch, out_channels)
-                result = jnp.tensordot(result, factors[1], axes=([1], [1]))
-
-                # Expand spatial dimension back
-                # From (batch, out_channels) to (batch, out_channels, spatial_modes)
-                spatial_size = input_tensor.shape[2]
-                result = jnp.broadcast_to(result[..., None], (*result.shape, spatial_size))
-        else:
-            # No spatial factor - simpler case
-            # result: (batch, spatial, rank1)
-            # Transpose to (batch, rank1, spatial) for consistency
-            result = result.transpose(0, 2, 1)
-
-            # Contract with core if available
-            if core.ndim >= 2:
-                # Assume core is (rank1, rank2) for 2D case
-                result = jnp.tensordot(result, core, axes=([1], [0]))
-                # result: (batch, spatial, rank2) -> (batch, rank2, spatial)
-                result = result.transpose(0, 2, 1)
-
-            # Contract with output channels
-            if len(factors) >= 2:
-                result = jnp.tensordot(result, factors[1], axes=([1], [1]))
-
-        return result
+        return contract_tucker(input_tensor, core, factors)
 
     @staticmethod
     def estimate_memory_usage(
@@ -474,12 +399,15 @@ class TensorLyEnhancedDecomposition(nnx.Module):
         init_key = rngs.params()
 
         if self.decomposition_type == "tucker":
-            init_tensor = self._random_init_tensor(init_key, self.tensor_shape)
+            init_tensor = self._random_init_tensor(init_key, self._internal_dims)
+            ranks = tucker_ranks(self._internal_dims, self.rank)
+            self.ranks = ranks
             core, factors = TensorLyTuckerInitializer.decompose_tensor(
-                init_tensor, self.rank, max_iter=max_iter, tolerance=tolerance, key=rngs.params()
+                init_tensor, ranks, max_iter=max_iter, tolerance=tolerance, key=rngs.params()
             )
-            self.core = nnx.Param(core)
-            self.factors = nnx.List([nnx.Param(factor) for factor in factors])
+            self.core_real = nnx.Param(jnp.real(core))
+            self.core_imag = nnx.Param(jnp.imag(core))
+            self._store_split_factors(factors)
 
         elif self.decomposition_type == "cp":
             init_tensor = self._random_init_tensor(init_key, self._internal_dims)
@@ -522,20 +450,28 @@ class TensorLyEnhancedDecomposition(nnx.Module):
         init_key = rngs.params()
 
         if self.decomposition_type == "tucker":
-            keys = jax.random.split(init_key, len(self.tensor_shape) + 1)
-            if isinstance(self.rank, float):
-                ranks = [max(1, int(self.rank * dim)) for dim in self.tensor_shape]
-            elif isinstance(self.rank, int):
-                ranks = [self.rank] * len(self.tensor_shape)
-            else:
-                ranks = list(self.rank)
-            self.core = nnx.Param(jax.random.normal(keys[0], ranks))
-            self.factors = nnx.List(
-                [
-                    nnx.Param(jax.random.normal(keys[i + 1], (self.tensor_shape[i], ranks[i])))
-                    for i in range(len(self.tensor_shape))
-                ]
+            dims = self._internal_dims
+            order = len(dims)
+            ranks = tucker_ranks(dims, self.rank)
+            self.ranks = ranks
+            std = tucker_factor_std(ranks, order)
+            keys = jax.random.split(init_key, order + 1)
+            core_k_r, core_k_i = jax.random.split(keys[0])
+            self.core_real = nnx.Param(jax.random.normal(core_k_r, ranks) * std)
+            self.core_imag = nnx.Param(
+                jax.random.normal(core_k_i, ranks) * std if self.use_complex else jnp.zeros(ranks)
             )
+            factors = []
+            for i, (dim, rk) in enumerate(zip(dims, ranks, strict=False)):
+                if self.use_complex:
+                    k_r, k_i = jax.random.split(keys[i + 1])
+                    factors.append(
+                        (jax.random.normal(k_r, (dim, rk)) + 1j * jax.random.normal(k_i, (dim, rk)))
+                        * std
+                    )
+                else:
+                    factors.append(jax.random.normal(keys[i + 1], (dim, rk)) * std)
+            self._store_split_factors(factors)
 
         elif self.decomposition_type == "cp":
             dims = self._internal_dims
@@ -584,6 +520,15 @@ class TensorLyEnhancedDecomposition(nnx.Module):
             for r, im in zip(self.factors_real, self.factors_imag, strict=False)
         ]
 
+    def _tucker_parts(self) -> tuple[jax.Array, list[jax.Array]]:
+        """Complex Tucker core and factors in the internal ``(in, out, *modes)`` layout."""
+        core = self.core_real[...] + 1j * self.core_imag[...]
+        factors = [
+            r[...] + 1j * im[...]
+            for r, im in zip(self.factors_real, self.factors_imag, strict=False)
+        ]
+        return core, factors
+
     def multiply_factorized(self, input_tensor: jax.Array) -> jax.Array:
         """Contract ``input_tensor`` with the factorized weight.
 
@@ -594,10 +539,8 @@ class TensorLyEnhancedDecomposition(nnx.Module):
             ``(batch, out_channels, *modes)``.
         """
         if self.decomposition_type == "tucker":
-            factor_values = [f[...] for f in self.factors]
-            return MemoryOptimalContractions.contract_tucker_spectral(
-                input_tensor, self.core[...], factor_values
-            )
+            core, factors = self._tucker_parts()
+            return contract_tucker(input_tensor, core, factors)
         if self.decomposition_type == "cp":
             weights, factors = self._cp_parts()
             return contract_cp(input_tensor, weights, factors)
@@ -608,17 +551,8 @@ class TensorLyEnhancedDecomposition(nnx.Module):
     def reconstruct(self) -> jax.Array:
         """Reconstruct the full weight tensor as ``(out_channels, in_channels, *modes)``."""
         if self.decomposition_type == "tucker":
-            if TENSORLY_AVAILABLE and tl is not None and tucker_to_tensor is not None:
-                # Use TensorLy reconstruction for accuracy
-                _ensure_tensorly_configured()
-                tl_core = tl.tensor(np.array(self.core[...]))
-                tl_factors = [tl.tensor(np.array(f[...])) for f in self.factors]
-                return jnp.array(tucker_to_tensor((tl_core, tl_factors)))
-            # Fallback JAX reconstruction (chained mode products)
-            result = self.core[...]
-            for i, factor in enumerate(self.factors):
-                result = jnp.tensordot(result, factor[...], axes=([i], [1]))  # type: ignore[arg-type]
-            return result
+            core, factors = self._tucker_parts()
+            return jnp.swapaxes(jax_tucker_to_tensor(core, factors), 0, 1)
         if self.decomposition_type == "cp":
             weights, factors = self._cp_parts()
             return jnp.swapaxes(cp_to_tensor(weights, factors), 0, 1)
@@ -631,9 +565,7 @@ class TensorLyEnhancedDecomposition(nnx.Module):
         original_params = int(np.prod(self.tensor_shape))
 
         if self.decomposition_type == "tucker":
-            core_params = int(np.prod(self.core[...].shape))
-            factor_params = sum(int(np.prod(f[...].shape)) for f in self.factors)
-            factorized_params = core_params + factor_params
+            factorized_params = tucker_parameter_count(self._internal_dims, self.ranks)
         elif self.decomposition_type == "cp":
             rank = int(self.rank) if isinstance(self.rank, float | int) else int(self.rank[0])
             factorized_params = cp_parameter_count(self._internal_dims, rank)
@@ -666,94 +598,6 @@ def create_tensorly_enhanced_tucker(
     )
 
 
-def benchmark_tensorly_integration(
-    tensor_shape: Sequence[int] = (32, 64, 48),
-    rank: float = 0.1,
-    num_trials: int = 5,
-    *,
-    key: jax.Array,
-) -> dict:
-    """Benchmark TensorLy integration performance on a Gaussian tensor drawn from ``key``."""
-    if num_trials < 1:
-        raise ValueError(f"num_trials must be >= 1, got {num_trials}")
-    if not TENSORLY_AVAILABLE:
-        return {"error": "TensorLy not available"}
-
-    _ensure_tensorly_configured()
-
-    import time
-
-    results = {
-        "tensor_shape": tensor_shape,
-        "rank": rank,
-        "trials": num_trials,
-        "tensorly_available": TENSORLY_AVAILABLE,
-    }
-
-    # Benchmark decomposition time
-    test_tensor = jax.random.normal(key, tensor_shape)
-
-    # TensorLy Tucker decomposition. The first trial establishes ``core``/``factors``
-    # (guaranteed bound since ``num_trials >= 1``); remaining trials add timing samples.
-    tucker_times = []
-    start = time.monotonic()
-    decomposition_key = fold_in_name(key, "decomposition")
-    core, factors = TensorLyTuckerInitializer.decompose_tensor(
-        test_tensor, rank, key=decomposition_key
-    )
-    tucker_times.append(time.monotonic() - start)
-    for _ in range(num_trials - 1):
-        start = time.monotonic()
-        core, factors = TensorLyTuckerInitializer.decompose_tensor(
-            test_tensor, rank, key=decomposition_key
-        )
-        tucker_times.append(time.monotonic() - start)
-
-    results["tucker_decomposition_time"] = {
-        "mean": np.mean(tucker_times),
-        "std": np.std(tucker_times),
-        "times": tucker_times,
-    }
-
-    # Benchmark reconstruction
-    recon_times = []
-    for _ in range(num_trials):
-        start = time.monotonic()
-        # Reconstruct tensor for timing (result not used for benchmarking)
-        if tl is not None and tucker_to_tensor is not None:
-            tl_core = tl.tensor(np.array(core))
-            tl_factors = [tl.tensor(np.array(f)) for f in factors]
-            tucker_to_tensor((tl_core, tl_factors))
-        recon_times.append(time.monotonic() - start)
-
-    results["reconstruction_time"] = {
-        "mean": np.mean(recon_times),
-        "std": np.std(recon_times),
-        "times": recon_times,
-    }
-
-    # Calculate compression ratio and accuracy
-    original_params = np.prod(tensor_shape)
-    compressed_params = np.prod(core.shape) + sum(np.prod(f.shape) for f in factors)
-
-    results["compression_ratio"] = original_params / compressed_params
-    results["reconstruction_error"] = TensorLyTuckerInitializer.validate_decomposition(
-        test_tensor, core, factors
-    )
-
-    if tl is not None:
-        backend_info = {
-            "backend": str(tl.get_backend()) if hasattr(tl, "get_backend") else "unknown",
-            "tensor_creation": (2,) if tl is not None else "N/A",
-        }
-    else:
-        backend_info = {"backend": "fallback", "tensor_creation": "N/A"}
-
-    results["backend_info"] = backend_info
-
-    return results
-
-
 # Export availability flag for conditional usage
 __all__ = [
     "TENSORLY_AVAILABLE",
@@ -762,7 +606,6 @@ __all__ = [
     "TensorLyEnhancedDecomposition",
     "TensorLyTTInitializer",
     "TensorLyTuckerInitializer",
-    "benchmark_tensorly_integration",
     "create_tensorly_enhanced_tucker",
 ]
 
