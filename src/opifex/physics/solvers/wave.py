@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 
+from opifex.core.spectral.spectral_utils import wavenumber_grid
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -38,17 +40,25 @@ def _rfft_wavenumber_magnitude(
         )
     if any(dx <= 0.0 for dx in spacing):
         raise ValueError(f"All grid spacings must be strictly positive; got {tuple(spacing)}.")
+    if 1 <= len(shape) <= 3:
+        k_mag = wavenumber_grid(shape, list(spacing), magnitude=True)
+        if not isinstance(k_mag, jax.Array):
+            raise TypeError(
+                f"Expected wavenumber_grid(..., magnitude=True) to return jax.Array, "
+                f"got {type(k_mag).__name__}."
+            )
+        return k_mag.astype(dtype)
 
     two_pi = jnp.asarray(2.0 * math.pi, dtype=dtype)
     axes_k: list[jax.Array] = []
     for axis, (n_pts, dx) in enumerate(zip(shape, spacing, strict=True)):
         d_val = jnp.asarray(dx, dtype=dtype)
-        if axis == len(shape) - 1:
-            freq = jnp.fft.rfftfreq(n_pts, d=d_val).astype(dtype)
-        else:
-            freq = jnp.fft.fftfreq(n_pts, d=d_val).astype(dtype)
+        freq = (
+            jnp.fft.rfftfreq(n_pts, d=d_val)
+            if axis == len(shape) - 1
+            else jnp.fft.fftfreq(n_pts, d=d_val)
+        ).astype(dtype)
         axes_k.append(two_pi * freq)
-
     grids = jnp.meshgrid(*axes_k, indexing="ij")
     k_sq = sum((g * g for g in grids), jnp.zeros_like(grids[0]))
     zero = jnp.zeros((), dtype=dtype)
@@ -117,12 +127,12 @@ def _power_law_absorption_rhs(
     dt: jax.Array,
     sound_speed: jax.Array,
     *,
-    alpha_0: float,
+    alpha_0: jax.Array | float,
     power_y: float,
 ) -> jax.Array:
     """Evaluate Treeby & Cox (2010, Eqs. 19-21) fractional-Laplacian absorption + dispersion."""
     dtype = p_curr.dtype
-    if alpha_0 == 0.0:
+    if isinstance(alpha_0, (int, float)) and alpha_0 == 0.0:
         return jnp.zeros_like(p_curr)
 
     zero = jnp.zeros((), dtype=dtype)
@@ -162,32 +172,34 @@ def kspace_wave_solve(  # noqa: PLR0913
     v0: jax.Array,
     sound_speed: jax.Array,
     spacing: Sequence[float],
-    dt: float,
+    dt: jax.Array | float,
     num_steps: int,
     *,
     source_fn: Callable[[jax.Array], jax.Array] | None = None,
-    alpha_0: float = 0.0,
+    alpha_0: jax.Array | float = 0.0,
     power_y: float = 1.5,
     sponge_mask: jax.Array | None = None,
-    c_ref: float | None = None,
+    c_ref: jax.Array | float | None = None,
     checkpoint: bool = True,
 ) -> tuple[jax.Array, jax.Array]:
     r"""Integrate the N-D k-space acoustic wave equation with optional power-law absorption.
 
     Advances :math:`\partial_{tt} p = c^2 \nabla_\kappa^2 p + c^2 \mathcal{L}_{\text{abs}} + s`
-    via a k-space leapfrog integrator initialized to 2nd order from ``(p0, v0)`` where
-    ``v0 = dp/dt|_{t=0}``.
+    via a k-space leapfrog integrator with exact homogeneous k-space initialization
+    :math:`p^{-1} = \mathcal{F}^{-1}[\cos(c_{\text{ref}}|\mathbf{k}|\Delta t) \hat{p}^0
+    - \Delta t \operatorname{sinc}(c_{\text{ref}}|\mathbf{k}|\Delta t/\pi)\hat{v}^0]`
+    plus an :math:`O(\Delta t^2)` correction for heterogeneity, absorption, or sources.
 
     Args:
         p0: Initial pressure field of shape ``(n_1, ..., n_d)``.
         v0: Initial time derivative :math:`\partial_t p(0)` matching ``p0.shape``.
         sound_speed: Spatially varying (or scalar-broadcastable) sound speed :math:`c(\mathbf{r})`.
         spacing: Grid spacing ``(dx_1, ..., dx_d)``.
-        dt: Positive time step :math:`\Delta t`.
+        dt: Positive time step :math:`\Delta t` (float or traced scalar array).
         num_steps: Number of time steps to advance (static under ``jax.jit``).
         source_fn: Optional callable ``step_idx -> s(r, t_n)`` returning a source field
             matching ``p0.shape``.
-        alpha_0: Power-law absorption prefactor :math:`\alpha_0 \ge 0` (Np m^{-1} (rad/s)^{-y}).
+        alpha_0: Power-law absorption prefactor :math:`\alpha_0 \ge 0` (float or traced scalar).
         power_y: Power-law exponent :math:`y \in (1, 2]` (default ``1.5``; ``2.0`` is
             dispersionless Stokes attenuation).
         sponge_mask: Optional multiplicative absorbing boundary taper in ``[0, 1]``
@@ -200,14 +212,14 @@ def kspace_wave_solve(  # noqa: PLR0913
         Tuple ``(p_final, p_prev)`` at time ``num_steps * dt`` and ``(num_steps - 1) * dt``.
 
     Raises:
-        ValueError: If ``dt <= 0``, ``num_steps < 1``, ``alpha_0 < 0``, or ``power_y`` is
-            outside ``(1, 2]``.
+        ValueError: If concrete ``dt <= 0``, ``num_steps < 1``, concrete ``alpha_0 < 0``,
+            or ``power_y`` is outside ``(1, 2]``.
     """
-    if dt <= 0.0:
+    if isinstance(dt, (int, float)) and dt <= 0.0:
         raise ValueError(f"dt must be strictly positive; got {dt}.")
     if num_steps < 1:
         raise ValueError(f"num_steps must be at least 1; got {num_steps}.")
-    if alpha_0 < 0.0:
+    if isinstance(alpha_0, (int, float)) and alpha_0 < 0.0:
         raise ValueError(f"alpha_0 must be non-negative; got {alpha_0}.")
     if not (1.0 < power_y <= 2.0):
         raise ValueError(f"power_y must lie in (1, 2]; got {power_y}.")
@@ -237,12 +249,23 @@ def kspace_wave_solve(  # noqa: PLR0913
         src = jnp.zeros_like(p0) if source_fn is None else source_fn(step_idx).astype(dtype)
         return c_sq * (lap + abs_term) + src
 
-    # Taylor-consistent initialization p^{-1} = p^0 - dt * v^0 + 0.5 * dt^2 * a^0.
+    # Exact homogeneous k-space initialization (zero phase dispersion for constant c, alpha_0=0)
+    # plus O(dt^2) correction for spatial heterogeneity, absorption, or external sources.
     half = jnp.asarray(0.5, dtype=dtype)
     two = jnp.asarray(2.0, dtype=dtype)
-    p_m1_est = p0 - dt_arr * v0.astype(dtype)
-    a0 = _accel(p0, p_m1_est, jnp.int32(0))
-    p_prev_init = p_m1_est + half * (dt_arr * dt_arr) * a0
+    p0_spec = jnp.fft.rfftn(p0)
+    v0_spec = jnp.fft.rfftn(v0.astype(dtype))
+    omega_dt = c_ref_arr * k_mag * dt_arr
+    cos_mult = jnp.cos(omega_dt).astype(p0_spec.dtype)
+    sinc_mult = (dt_arr * jnp.sinc(omega_dt / jnp.asarray(math.pi, dtype=dtype))).astype(
+        v0_spec.dtype
+    )
+    p_hom_prev = jnp.fft.irfftn(cos_mult * p0_spec - sinc_mult * v0_spec, s=p0.shape).astype(dtype)
+    lap0_ref = (c_ref_arr * c_ref_arr) * jnp.fft.irfftn(
+        p0_spec * lap_mult.astype(p0_spec.dtype), s=p0.shape
+    ).astype(dtype)
+    a0 = _accel(p0, p_hom_prev, jnp.int32(0))
+    p_prev_init = p_hom_prev + half * (dt_arr * dt_arr) * (a0 - lap0_ref)
 
     def _step(
         carry: tuple[jax.Array, jax.Array],

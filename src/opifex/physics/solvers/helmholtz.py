@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 from substrax.math import pow2_divisor, promote_dtypes
+from substrax.solver import nan_when_false
 
 from opifex.core.solver.implicit import gmres_tangent_solve
 
@@ -104,32 +105,6 @@ def helmholtz_apply(
     return neg_lap - k2 * psi
 
 
-def _neumaier_complex(
-    total: jax.Array,
-    comp: jax.Array,
-    delta: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Componentwise Neumaier compensated addition on complex arrays."""
-    re_t, re_c = _neumaier_real(jnp.real(total), jnp.real(comp), jnp.real(delta))
-    im_t, im_c = _neumaier_real(jnp.imag(total), jnp.imag(comp), jnp.imag(delta))
-    return jax.lax.complex(re_t, im_t), jax.lax.complex(re_c, im_c)
-
-
-def _neumaier_real(
-    total: jax.Array,
-    comp: jax.Array,
-    delta: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Neumaier (1974) compensated addition on real arrays."""
-    next_t = total + delta
-    next_c = comp + jnp.where(
-        jnp.abs(total) >= jnp.abs(delta),
-        (total - next_t) + delta,
-        (delta - next_t) + total,
-    )
-    return next_t, next_c
-
-
 def _cbs_primal_solve(
     source: jax.Array,
     k_sq: jax.Array,
@@ -175,22 +150,19 @@ def _cbs_primal_solve(
     gamma = one_r.astype(c_dtype) + (imag_i / eps_c) * diff_k2
     g0_hat = one_r.astype(c_dtype) / (p_sq.astype(c_dtype) - k0_sq - imag_i * eps_c)
 
-    def _cond(carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array]) -> jax.Array:
+    def _cond(carry: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
         """Continue while iteration budget remains and residual exceeds tolerance."""
-        _psi, _comp, res_norm, step = carry
+        _psi, res_norm, step = carry
         return (step < jnp.int32(max_iters)) & (res_norm > tol_abs) & jnp.isfinite(res_norm)
 
     def _body(
-        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
-    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-        """Perform one Neumaier-compensated CBS fixed-point iteration."""
-        psi, comp, _res_norm, step = carry
-        psi_eff = psi + comp
-        g0_rhs = jnp.fft.ifftn(g0_hat * jnp.fft.fftn(v_pot * psi_eff + s_scaled))
-        precond_diff = g0_rhs - psi_eff
-        delta_psi = gamma * precond_diff
-        next_psi, next_comp = _neumaier_complex(psi, comp, delta_psi)
-        psi_next_eff = next_psi + next_comp
+        carry: tuple[jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        """Perform one CBS fixed-point iteration."""
+        psi, _res_norm, step = carry
+        g0_rhs = jnp.fft.ifftn(g0_hat * jnp.fft.fftn(v_pot * psi + s_scaled))
+        precond_diff = g0_rhs - psi
+        next_psi = psi + gamma * precond_diff
         # Exact spectral lower bound: ||H psi - s||_2 = ||G_0^{-1} precond_diff||_2
         # >= eps * ||precond_diff||_2. Skip the residual FFT until this necessary condition holds.
         lower_bound = eps * jnp.linalg.norm(precond_diff).astype(r_dtype)
@@ -204,20 +176,19 @@ def _cbs_primal_solve(
             lower_bound <= tol_abs,
             _exact_res,
             lambda _u: lower_bound,
-            psi_next_eff,
+            next_psi,
         )
-        return next_psi, next_comp, res_norm, step + jnp.int32(1)
+        return next_psi, res_norm, step + jnp.int32(1)
 
     init_carry = (
-        jnp.zeros_like(s_scaled),
         jnp.zeros_like(s_scaled),
         jnp.where(nonzero_s, s_norm, zero_r),
         jnp.int32(0),
     )
-    psi_fin, comp_fin, _, _ = jax.lax.while_loop(_cond, _body, init_carry)
-    return jnp.where(
-        nonzero_s, (psi_fin + comp_fin) * scale_s.astype(c_dtype), jnp.zeros_like(source)
-    )
+    psi_fin, final_res, _ = jax.lax.while_loop(_cond, _body, init_carry)
+    converged = (~nonzero_s) | ((final_res <= tol_abs) & jnp.isfinite(final_res))
+    raw_out = jnp.where(nonzero_s, psi_fin * scale_s.astype(c_dtype), jnp.zeros_like(source))
+    return nan_when_false(converged, raw_out)
 
 
 def helmholtz_cbs_solve(

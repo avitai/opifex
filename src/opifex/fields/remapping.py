@@ -15,8 +15,8 @@ preserve global bounds :math:`[F_{\min}, F_{\max}]` without iterative matrix bal
   ``"multiplicative"``, ``"monotone"`` per Eqs. 15-24 & Appendix B).
 
 References:
-    * Taylor, K. E. (2024). "Conservative, consistent, and monotone remapping of gridded
-      fields." *Geoscientific Model Development* 17, 415-430.
+    * Taylor, K. E. (2024). "Truly conserving with conservative remapping methods."
+      *Geoscientific Model Development* 17, 415-430.
       https://doi.org/10.5194/gmd-17-415-2024
     * Jones, P. W. (1999). "First- and second-order conservative remapping schemes for
       grids in spherical coordinates." *Mon. Wea. Rev.* 127(9), 2204-2210.
@@ -29,6 +29,7 @@ from typing import Literal, overload
 
 import jax
 import jax.numpy as jnp
+from substrax.solver import nan_when_false
 
 
 RemapCorrection = Literal["anomaly", "uniform", "multiplicative", "monotone"]
@@ -209,11 +210,16 @@ def _apply_post_correction(
     active_src = src_weight > zero
     f_min = jnp.min(jnp.where(active_src, field, jnp.max(field)))
     f_max = jnp.max(jnp.where(active_src, field, jnp.min(field)))
+    # One-sided exponent-search variant of Taylor (2024) Eq. 20; signal infeasible targets as NaN.
+    tol_feas = jnp.asarray(16.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * jnp.maximum(
+        one, jnp.maximum(jnp.abs(f_min), jnp.abs(f_max))
+    )
+    feasible = (target_mean >= f_min - tol_feas) & (target_mean <= f_max + tol_feas)
     gamma = _monotone_gamma_weights(prelim, dst_weight, -mean_excess, f_min, f_max)
     gamma_bar = _weighted_mean(gamma, dst_weight)
     safe_gbar = jnp.where(gamma_bar > zero, gamma_bar, one)
     shift = jnp.where(gamma_bar > zero, (gamma / safe_gbar) * mean_excess, zero)
-    remapped = jnp.clip(prelim - shift, f_min, f_max)
+    remapped = nan_when_false(feasible, jnp.clip(prelim - shift, f_min, f_max))
     return remapped, remapped - target_mean
 
 
@@ -222,7 +228,7 @@ def conservative_remap(
     remapper: SeparableRemapper | ELLPACKRemapper,
     field: jax.Array,
     *,
-    correction: RemapCorrection = "anomaly",
+    correction: RemapCorrection = "uniform",
     src_mask: jax.Array | None = None,
     dst_mask: jax.Array | None = None,
     area_scale: jax.Array | float = 1.0,
@@ -235,7 +241,7 @@ def conservative_remap(
     remapper: SeparableRemapper | ELLPACKRemapper,
     field: jax.Array,
     *,
-    correction: RemapCorrection = "anomaly",
+    correction: RemapCorrection = "uniform",
     src_mask: jax.Array | None = None,
     dst_mask: jax.Array | None = None,
     area_scale: jax.Array | float = 1.0,
@@ -247,7 +253,7 @@ def conservative_remap(
     remapper: SeparableRemapper | ELLPACKRemapper,
     field: jax.Array,
     *,
-    correction: RemapCorrection = "anomaly",
+    correction: RemapCorrection = "uniform",
     src_mask: jax.Array | None = None,
     dst_mask: jax.Array | None = None,
     area_scale: jax.Array | float = 1.0,
@@ -257,14 +263,19 @@ def conservative_remap(
 
     Shifts ``field`` by its true-area source mean :math:`\bar{F}_s` prior to matrix
     application (Taylor 2024 Eq. 13) so constant fields are preserved bit-exactly in
-    ``float32`` and small perturbations retain full significand precision.
+    ``float32`` and small perturbations retain full significand precision. Defaults to
+    ``correction="uniform"`` so true-area global integrals are conserved even when
+    true cell areas differ from overlap areas.
 
     Args:
         remapper: :class:`SeparableRemapper` or :class:`ELLPACKRemapper`.
         field: Source grid field matching ``remapper.src_areas.shape``.
-        correction: Conservation post-correction mode: ``"anomaly"`` (Eq. 13),
-            ``"uniform"`` (Eq. 17, :math:`\gamma_j = 1`), ``"multiplicative"`` (Eq. 19,
-            for non-negative fields), or ``"monotone"`` (Eq. 20 & Appendix B bounds-preserving).
+        correction: Conservation post-correction mode: ``"uniform"`` (default, Eq. 17,
+            :math:`\gamma_j = 1`, conserves true-area mean), ``"anomaly"`` (Eq. 13 baseline
+            shift only; conserves true-area mean only when overlap areas match true areas),
+            ``"multiplicative"`` (Eq. 19, for non-negative fields), or ``"monotone"``
+            (one-sided headroom-exponent variant of Eq. 20 preserving ``[f_min, f_max]``;
+            returns ``NaN`` when ``area_scale`` makes ``target_mean`` infeasible).
         src_mask: Optional unmasked source area fractions :math:`f_{si} \in [0, 1]`.
         dst_mask: Optional unmasked destination area fractions :math:`f_{dj} \in [0, 1]`.
         area_scale: Optional global-integral scaling factor :math:`c` (Eq. 21, default ``1.0``).
