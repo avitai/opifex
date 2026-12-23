@@ -21,30 +21,22 @@ kw_only=True)``); the update kernels are pure pytree-in / pytree-out
 transformations and trace cleanly under ``jax.jit``.
 """
 
-from __future__ import annotations
-
 import dataclasses as dc
 import math
+from collections.abc import Sequence
 from fractions import Fraction
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from calibrax.statistics import decimal_fraction
 from flax import struct
+from jax.typing import DTypeLike
 from substrax.math import working_float_dtype
 
 from opifex.uncertainty.types import (
     MetadataItems,
     PredictionInterval,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from jax.typing import DTypeLike
 
 
 # ---------------------------------------------------------------------------
@@ -183,43 +175,8 @@ def aci_metadata(*, state: AdaptiveConformalState) -> MetadataItems:
 # ---------------------------------------------------------------------------
 
 
-_ALPHA_SPLIT_RADIX = 2048
-
-
-def _split_alpha_for_count(target_alpha: float, dtype: jnp.dtype) -> tuple[int, float, float]:
-    """Split ``target_alpha = m0 / 2048 + a1 + a2`` on host for drift-free float32 error sum."""
-    m0 = round(target_alpha * _ALPHA_SPLIT_RADIX)
-    rem = target_alpha - m0 / _ALPHA_SPLIT_RADIX
-    np_dtype = np.dtype(dtype)
-    a1 = float(np.asarray(rem, dtype=np_dtype))
-    a2 = float(np.asarray(rem - a1, dtype=np_dtype))
-    return int(m0), a1, a2
-
-
-def _cumulative_miscoverage_error(
-    err_count: jax.Array,
-    step: jax.Array,
-    *,
-    alpha_m0: int,
-    alpha_rem1: float,
-    alpha_rem2: float,
-    dtype: jnp.dtype,
-) -> jax.Array:
-    """Evaluate ``err_count - step * target_alpha`` accurately in ``float32`` over long horizons."""
-    radix = jnp.int32(_ALPHA_SPLIT_RADIX)
-    m0 = jnp.int32(alpha_m0)
-    quot = step // radix
-    rem = step - quot * radix
-    int_diff = err_count - quot * m0
-    frac0 = (rem * m0).astype(dtype) / jnp.asarray(float(_ALPHA_SPLIT_RADIX), dtype=dtype)
-    step_f = step.astype(dtype)
-    return (
-        (int_diff.astype(dtype) - frac0) - step_f * jnp.asarray(alpha_rem1, dtype=dtype)
-    ) - step_f * jnp.asarray(alpha_rem2, dtype=dtype)
-
-
 def _saturating_tan(x: jax.Array) -> jax.Array:
-    """Published ``mytan`` helper: ``tan(x)`` on ``(-pi/2, pi/2)`` and ``±inf`` outside."""
+    """Published ``mytan``: ``tan(x)`` on ``(-pi/2, pi/2)``, ``±inf`` outside, preserving NaN."""
     dtype = x.dtype
     half_pi = jnp.asarray(0.5 * math.pi, dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
@@ -230,7 +187,8 @@ def _saturating_tan(x: jax.Array) -> jax.Array:
         jnp.asarray(math.inf, dtype=dtype),
         jnp.asarray(-math.inf, dtype=dtype),
     )
-    return jnp.where(in_range, jnp.tan(safe_x), inf_val)
+    sat = jnp.where(in_range, jnp.tan(safe_x), inf_val)
+    return jnp.where(jnp.isnan(x), x, sat)
 
 
 def _saturation_fn_log(
@@ -246,7 +204,7 @@ def _saturation_fn_log(
         return jnp.zeros((), dtype=dtype)
     ki = jnp.asarray(integral_scale, dtype=dtype)
     if saturation_const > 0.0:
-        t_plus_1 = (step + jnp.int32(1)).astype(dtype)
+        t_plus_1 = (step + jnp.ones((), dtype=step.dtype)).astype(dtype)
         c_sat = jnp.asarray(saturation_const, dtype=dtype)
         arg = err_total * jnp.log(t_plus_1) / (c_sat * t_plus_1)
         return ki * _saturating_tan(arg)
@@ -258,8 +216,10 @@ class ConformalPIDState:
     r"""Running state for Conformal PID Control (Angelopoulos, Candès & Tibshirani 2023).
 
     Tracks exact integer miscoverage counts ``err_count`` so cumulative error
-    :math:`S_t = \sum_{i=1}^t (\text{err}_i - \alpha)` stays accurate in ``float32``
-    even over :math:`10^6` steps without floating-point accumulation drift.
+    :math:`S_t = n_{\text{err}}(t) - t \alpha` avoids iterative float accumulation
+    drift over long horizons. Under 32-bit JAX (``jax_enable_x64=False``), ``step``
+    uses ``int32`` (supporting up to :math:`2^{31} - 1` updates); under ``x64``,
+    ``step`` uses ``int64``.
 
     Attributes:
         quantile: Current conformal threshold iterate :math:`q_t`.
@@ -269,10 +229,8 @@ class ConformalPIDState:
         err_count: Exact integer count of miscovered steps :math:`\sum_{i=1}^t \text{err}_i`.
         step: Integer step counter :math:`t \ge 0`.
         target_alpha: Target miscoverage rate :math:`\alpha \in (0, 1)`.
-        alpha_m0: Nearest integer numerator for ``round(target_alpha * 2048)``.
-        alpha_rem1: Leading working-dtype remainder ``target_alpha - alpha_m0 / 2048``.
-        alpha_rem2: Low-order working-dtype remainder of ``target_alpha``.
-        learning_rate: Proportional quantile-tracking gain :math:`\eta \ge 0`.
+        learning_rate: Base proportional quantile-tracking gain :math:`\eta \ge 0`
+            (scaled by ``lr_scale`` on each update).
         integral_scale: Saturation scale :math:`K_I \ge 0` for the integral term.
         saturation_const: Tangent saturation constant :math:`C_{\text{sat}} \ge 0`
             (``0.0`` selects linear integral feedback ``K_I * S_t``; ``> 0`` selects
@@ -286,9 +244,6 @@ class ConformalPIDState:
     err_count: jax.Array
     step: jax.Array
     target_alpha: float = struct.field(pytree_node=False)
-    alpha_m0: int = struct.field(pytree_node=False)
-    alpha_rem1: float = struct.field(pytree_node=False)
-    alpha_rem2: float = struct.field(pytree_node=False)
     learning_rate: float = struct.field(pytree_node=False)
     integral_scale: float = struct.field(pytree_node=False)
     saturation_const: float = struct.field(pytree_node=False)
@@ -311,7 +266,9 @@ def conformal_pid_init(
     Args:
         init_quantile: Initial conformal threshold :math:`q_0`.
         target_alpha: Target miscoverage level in ``(0, 1)``.
-        learning_rate: Proportional step size :math:`\eta \ge 0`.
+        learning_rate: Base proportional step size :math:`\eta \ge 0` (conventional
+            default ``0.05``; combine with ``lr_scale`` on updates for proportional
+            score-range scaling per Angelopoulos et al. 2023).
         integral_scale: Integral feedback gain :math:`K_I \ge 0`.
         saturation_const: Tangent saturation constant :math:`C_{\text{sat}} \ge 0`
             (``0.0`` uses linear integral feedback; ``> 0`` uses Angelopoulos et al. 2023
@@ -337,16 +294,13 @@ def conformal_pid_init(
     raw_q0 = jnp.asarray(init_quantile)
     work_dtype = working_float_dtype(raw_q0.dtype if dtype is None else jnp.dtype(dtype))
     q0 = raw_q0.astype(work_dtype)
-    alpha_m0, alpha_rem1, alpha_rem2 = _split_alpha_for_count(target_alpha, work_dtype)
+    count_dtype = jnp.int64 if jax.config.jax_enable_x64 else jnp.int32
     return ConformalPIDState(
         quantile=q0,
         last_threshold=q0 + jnp.asarray(init_scorecast, dtype=work_dtype),
-        err_count=jnp.zeros((), dtype=jnp.int32),
-        step=jnp.zeros((), dtype=jnp.int32),
+        err_count=jnp.zeros((), dtype=count_dtype),
+        step=jnp.zeros((), dtype=count_dtype),
         target_alpha=float(target_alpha),
-        alpha_m0=alpha_m0,
-        alpha_rem1=alpha_rem1,
-        alpha_rem2=alpha_rem2,
         learning_rate=float(learning_rate),
         integral_scale=float(integral_scale),
         saturation_const=float(saturation_const),
@@ -372,14 +326,16 @@ def conformal_pid_update(
         state: Current :class:`ConformalPIDState`.
         score: Observed nonconformity score :math:`s_t`.
         scorecast: Optional forecast adjustment :math:`r_{t+1}` (D-term, default ``0.0``).
-        lr_scale: Optional positive multiplicative scale for proportional learning rates
-            (e.g. rolling score range ``max(scores) - min(scores)``; default ``1.0``).
+        lr_scale: Positive multiplicative scale for the step size (defaults to ``1.0``
+            for fixed-step updates; pass the rolling score range ``max(scores) - min(scores)``
+            to reproduce the proportional learning-rate schedule of Angelopoulos et al. 2023).
 
     Returns:
         Tuple ``(next_state, next_threshold)`` where ``next_threshold`` is the
         combined P + I + D threshold :math:`q_{t+1} + I_{t+1} + r_{t+1}`.
     """
     dtype = state.quantile.dtype
+    count_dtype = state.step.dtype
     score_arr = jnp.asarray(score, dtype=dtype)
     scorecast_arr = jnp.asarray(scorecast, dtype=dtype)
     scale_arr = jnp.asarray(lr_scale, dtype=dtype)
@@ -388,19 +344,13 @@ def conformal_pid_update(
 
     # Direct comparison matches Angelopoulos et al. (2023): covered iff q_t >= s_t.
     covered = state.last_threshold >= score_arr
-    err_int = jnp.where(covered, jnp.int32(0), jnp.int32(1))
+    err_int = jnp.where(covered, jnp.zeros((), dtype=count_dtype), jnp.ones((), dtype=count_dtype))
     err_t = jnp.where(covered, zero, one)
 
     err_count_next = state.err_count + err_int
-    step_next = state.step + jnp.int32(1)
-    err_total = _cumulative_miscoverage_error(
-        err_count_next,
-        step_next,
-        alpha_m0=state.alpha_m0,
-        alpha_rem1=state.alpha_rem1,
-        alpha_rem2=state.alpha_rem2,
-        dtype=dtype,
-    )
+    step_next = state.step + jnp.ones((), dtype=count_dtype)
+    alpha_f = jnp.asarray(state.target_alpha, dtype=dtype)
+    err_total = err_count_next.astype(dtype) - step_next.astype(dtype) * alpha_f
 
     lr_base = jnp.asarray(state.learning_rate, dtype=dtype) * scale_arr
     if state.decay_power > 0.0:
@@ -411,7 +361,6 @@ def conformal_pid_update(
         lr_eff = lr_base
 
     # Quantile tracker (P-term): q_{t+1} = q_t + lr_eff * (err_t - alpha).
-    alpha_f = jnp.asarray(state.target_alpha, dtype=dtype)
     q_next = state.quantile + lr_eff * (err_t - alpha_f)
 
     # Integral term (I-term): published log-time tangent saturation or linear integrator.

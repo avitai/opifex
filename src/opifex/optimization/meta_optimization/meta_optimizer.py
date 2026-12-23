@@ -9,25 +9,22 @@ Date: December 2024
 License: MIT
 """
 
-from __future__ import annotations
-
-from typing import Any, TYPE_CHECKING
-
-from flax import nnx  # noqa: TC002
-
-from opifex.core.training.config import MetaOptimizerConfig  # noqa: TC001
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from collections.abc import Callable
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import optax
+from flax import nnx
 
+from opifex.core.training.config import MetaOptimizerConfig
 from opifex.optimization.meta_optimization.monitoring import PerformanceMonitor
 from opifex.optimization.meta_optimization.neural_learner import LearnToOptimize
 from opifex.optimization.meta_optimization.warm_starting import WarmStartingStrategy
+
+
+_BASE_COSINE_DECAY_STEPS = 100
+_BASE_COSINE_MIN_LR = 1e-6
 
 
 class MetaOptimizer:
@@ -74,12 +71,12 @@ class MetaOptimizer:
         else:
             self.l2o_engine = None
 
-        # Optax cosine annealing schedule matching legacy period=100, final_lr=1e-6
+        # Optax cosine annealing schedule matching period=100, final_lr=1e-6
         lr = config.meta_learning_rate
-        alpha_ratio = min(1e-6 / lr, 1.0) if lr > 0.0 else 0.0
+        alpha_ratio = (_BASE_COSINE_MIN_LR / lr) if lr > 0.0 else 0.0
         self.learning_rate_schedule: optax.Schedule = optax.cosine_decay_schedule(
             init_value=lr,
-            decay_steps=100,
+            decay_steps=_BASE_COSINE_DECAY_STEPS,
             alpha=alpha_ratio,
         )
 

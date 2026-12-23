@@ -28,7 +28,7 @@ from calibrax.statistics import (
     decimal_fraction,
     minimum_conformal_calibration_size,
 )
-from substrax.math import working_float_dtype
+from substrax.math import pow2_divisor, working_float_dtype
 from substrax.solver import nan_when_false
 
 
@@ -172,31 +172,34 @@ def signed_lower_residual_score(
 def effective_sample_size(weights: jax.Array) -> jax.Array:
     """Kish's effective sample size ``(sum w_i)^2 / sum w_i^2`` with underflow-safe scaling.
 
-    Rescales non-negative weights by ``max(w)`` before squaring so tiny positive weights
-    (e.g. ``1e-20`` in ``float32``) never underflow ``w^2`` to ``0`` and large weights
-    never overflow, while preserving ``0.0`` for exact all-zero weights and propagating
-    ``NaN`` inputs.
+    Rescales weights by ``max(|w|)`` before squaring so tiny positive or subnormal
+    weights (e.g. ``1e-20`` or ``1e-40`` in ``float32``) never underflow ``w^2`` to
+    ``0`` and large weights never overflow, while returning ``0.0`` for empty or
+    all-zero weights and propagating ``NaN`` inputs.
 
     Args:
-        weights: Non-negative calibration weights.
+        weights: Calibration weights.
 
     Returns:
-        Scalar ``jax.Array`` in ``[0, n]`` (``0.0`` when all weights are zero).
+        Scalar ``jax.Array`` in ``[0, n]`` (``0.0`` when weights are empty or all zero).
     """
     w = weights if isinstance(weights, jax.Array) else jnp.asarray(weights)
     dtype = working_float_dtype(w.dtype)
     w_f = w if w.dtype == dtype else w.astype(dtype)
     zero = jnp.zeros((), dtype=dtype)
+    if w_f.size == 0:
+        return zero
     one = jnp.ones((), dtype=dtype)
     has_nan = jnp.any(jnp.isnan(w_f))
     w_clean = jnp.where(has_nan, zero, w_f)
-    max_w = jnp.max(w_clean)
-    pos = max_w > zero
-    safe_max = jnp.where(pos, max_w, one)
-    scaled = jnp.where(pos, w_clean / safe_max, zero)
+    max_abs = jnp.max(jnp.abs(w_clean))
+    pos = max_abs > zero
+    safe_scale = pow2_divisor(jnp.where(pos, max_abs, one)).astype(dtype)
+    scaled = jnp.where(pos, w_clean / safe_scale, zero)
     sum_w = jnp.sum(scaled)
     sum_sq = jnp.sum(scaled * scaled)
-    ess = jnp.where(pos, (sum_w * sum_w) / jnp.where(pos, sum_sq, one), zero)
+    has_mass = sum_sq > zero
+    ess = jnp.where(has_mass, (sum_w * sum_w) / jnp.where(has_mass, sum_sq, one), zero)
     return jnp.where(has_nan, jnp.sum(w_f), ess)
 
 

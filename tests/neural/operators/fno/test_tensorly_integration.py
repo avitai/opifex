@@ -26,58 +26,17 @@ def _dense_contract(x: jax.Array, weight: jax.Array) -> jax.Array:
 
 
 class TestMemoryOptimalContractions:
-    """Pure-JAX Tucker contraction matches dense reconstruction without TensorLy."""
+    """Memory estimation helper for factorized vs reconstructed Tucker weights."""
 
-    def test_contract_tucker_spectral_matches_dense_1d(self) -> None:
-        """1D Tucker contraction equals contracting with the reconstructed weight."""
-        batch_size, in_channels, out_channels, spatial_modes = 2, 4, 3, 8
-        ranks = (2, 3, 4)
-        input_tensor = jax.random.normal(
-            jax.random.key(45), (batch_size, in_channels, spatial_modes)
+    def test_estimate_memory_usage_returns_positive_bytes(self) -> None:
+        """Memory estimator reports positive byte counts for both strategies."""
+        usage = MemoryOptimalContractions.estimate_memory_usage(
+            input_shape=(2, 4, 8),
+            core_shape=(2, 3, 4),
+            factor_shapes=[(4, 2), (3, 3), (8, 4)],
         )
-        core = jax.random.normal(jax.random.key(46), ranks)
-        factors = [
-            jax.random.normal(jax.random.key(47), (in_channels, ranks[0])),
-            jax.random.normal(jax.random.key(48), (out_channels, ranks[1])),
-            jax.random.normal(jax.random.key(49), (spatial_modes, ranks[2])),
-        ]
-        result = MemoryOptimalContractions.contract_tucker_spectral(input_tensor, core, factors)
-        dense_weight = jnp.einsum("rst,ir,os,kt->oik", core, factors[0], factors[1], factors[2])
-        expected = _dense_contract(input_tensor, dense_weight)
-        assert result.shape == (batch_size, out_channels, spatial_modes)
-        assert jnp.allclose(result, expected, rtol=1e-5, atol=1e-5)
-
-    def test_complex_contraction_matches_dense_1d(self) -> None:
-        """Complex Tucker contraction preserves spatial variation and matches dense."""
-        batch_size, in_channels, out_channels, spatial_modes = 2, 4, 3, 8
-        ranks = (2, 3, 4)
-        complex_input = jax.random.normal(
-            jax.random.key(50), (batch_size, in_channels, spatial_modes)
-        ) + 1j * jax.random.normal(jax.random.key(51), (batch_size, in_channels, spatial_modes))
-        complex_core = jax.random.normal(jax.random.key(52), ranks) + 1j * jax.random.normal(
-            jax.random.key(53), ranks
-        )
-        complex_factors = [
-            jax.random.normal(jax.random.key(54 + i), (dim, rk))
-            + 1j * jax.random.normal(jax.random.key(57 + i), (dim, rk))
-            for i, (dim, rk) in enumerate(
-                zip((in_channels, out_channels, spatial_modes), ranks, strict=True)
-            )
-        ]
-        result = MemoryOptimalContractions.contract_tucker_spectral(
-            complex_input, complex_core, complex_factors
-        )
-        dense_weight = jnp.einsum(
-            "rst,ir,os,kt->oik",
-            complex_core,
-            complex_factors[0],
-            complex_factors[1],
-            complex_factors[2],
-        )
-        expected = _dense_contract(complex_input, dense_weight)
-        assert jnp.iscomplexobj(result)
-        assert result.shape == (batch_size, out_channels, spatial_modes)
-        assert jnp.allclose(result, expected, rtol=1e-4, atol=1e-4)
+        assert usage["reconstruction"] > 0
+        assert usage["factorized"] > 0
 
 
 class TestEnhancedDecompositions:

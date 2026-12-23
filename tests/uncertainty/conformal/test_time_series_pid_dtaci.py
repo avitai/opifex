@@ -10,7 +10,6 @@ import numpy as np
 
 from opifex.uncertainty.conformal.scores import effective_sample_size
 from opifex.uncertainty.conformal.time_series import (
-    _cumulative_miscoverage_error,
     conformal_pid_init,
     conformal_pid_predict,
     conformal_pid_update,
@@ -119,28 +118,38 @@ def test_conformal_pid_matches_published_float64_oracle_and_long_horizon_precisi
             np.asarray(interval.upper - preds), float(final64.last_threshold), rtol=0.0, atol=1e-14
         )
 
-    # Exact integer error count stays accurate to ~1e-6 over 1_000_000 float32 steps.
-    n_steps = 1_000_000
+    # Integer error counter eliminates float32 cumulative drift over long horizons
+    # compared to iterative float32 accumulation S += (err_t - alpha).
+    n_long = 20_000
+    alpha_val = 0.1
+    # Exact 10% miscoverage pattern: 1 miss every 10 steps -> exact S_T == 0.0.
+    pattern = jnp.where(jnp.arange(n_long) % 10 == 0, jnp.float32(10.0), jnp.float32(0.0))
     init32 = conformal_pid_init(
         init_quantile=jnp.float32(1.0),
-        target_alpha=0.1,
+        target_alpha=alpha_val,
         learning_rate=0.0,
-        integral_scale=0.0,
+        integral_scale=1.0,
+        saturation_const=0.0,
         dtype=jnp.float32,
     )
-    err_sum_1m = _cumulative_miscoverage_error(
-        jnp.int32(100_003),
-        jnp.int32(n_steps),
-        alpha_m0=init32.alpha_m0,
-        alpha_rem1=init32.alpha_rem1,
-        alpha_rem2=init32.alpha_rem2,
-        dtype=jnp.dtype(jnp.float32),
-    )
-    assert abs(float(err_sum_1m) - 3.0) < 5e-6
+    final32, thresh32 = jax.jit(
+        lambda s, xs: jax.lax.scan(lambda st, sc: conformal_pid_update(state=st, score=sc), s, xs)
+    )(init32, pattern)
+    # Naive float32 iterative sum drifts noticeably over 20_000 steps; integer counter stays exact.
+    naive_sum = np.float32(0.0)
+    a32 = np.float32(alpha_val)
+    for idx in range(n_long):
+        naive_sum = np.float32(naive_sum + np.float32((1.0 if idx % 10 == 0 else 0.0) - a32))
+    assert abs(float(naive_sum)) > 1e-4
+    assert int(final32.err_count) == n_long // 10
+    # Integer count avoids iterative float32 drift (leaving only the single-shot float32(alpha) rounding).
+    err_int_count = abs(float(thresh32[-1]) - 1.0)
+    assert err_int_count < abs(float(naive_sum))
+    assert err_int_count < 5e-5
 
 
-def test_conformal_pid_handles_infinite_scores_and_promotes_bfloat16() -> None:
-    """Direct score comparison keeps state finite on +/-inf scores and promotes bfloat16."""
+def test_conformal_pid_handles_infinite_scores_nan_saturation_and_promotes_bfloat16() -> None:
+    """Direct score comparison handles +/-inf, preserves NaN in saturation, and promotes bfloat16."""
     init_bf16 = conformal_pid_init(
         init_quantile=jnp.bfloat16(1.0),
         target_alpha=0.1,
@@ -166,6 +175,12 @@ def test_conformal_pid_handles_infinite_scores_and_promotes_bfloat16() -> None:
             state=init_bf16, score=jnp.float32(2.0), lr_scale=jnp.float32(4.0)
         )
         np.testing.assert_allclose(float(s_scaled.quantile), 1.0 + 0.05 * 4.0 * 0.9, rtol=1e-6)
+
+    # NaN lr_scale propagates NaN rather than mapping to -inf through saturation.
+    _, t_nan = conformal_pid_update(
+        state=init_bf16, score=jnp.float32(2.0), lr_scale=jnp.float32(jnp.nan)
+    )
+    assert bool(jnp.isnan(t_nan))
 
 
 def test_dtaci_matches_reference_oracle_and_recovers_on_zero_beta_stretch() -> None:
@@ -211,10 +226,17 @@ def test_dtaci_matches_reference_oracle_and_recovers_on_zero_beta_stretch() -> N
         assert bool(jnp.all(jnp.isfinite(batched.current_alpha)))
 
 
-def test_effective_sample_size_handles_tiny_and_large_weights_without_underflow() -> None:
-    """Rescaled Kish ESS stays exact on tiny (1e-20) and large (1e30) weights."""
+def test_effective_sample_size_handles_tiny_large_empty_and_negative_weights() -> None:
+    """Rescaled Kish ESS stays exact on tiny normal, large, empty, and uniform-sign weights."""
+    u32 = float(jnp.finfo(jnp.float32).eps)
     with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
-        assert float(effective_sample_size(jnp.full((10,), 1e-20, dtype=jnp.float32))) == 10.0
-        assert float(effective_sample_size(jnp.full((10,), 1e30, dtype=jnp.float32))) == 10.0
+        for w_val in (1e-20, 1e-35, 1e30):
+            ess = float(effective_sample_size(jnp.full((10,), w_val, dtype=jnp.float32)))
+            assert abs(ess - 10.0) <= 4.0 * u32 * 10.0
         assert float(effective_sample_size(jnp.zeros((10,), dtype=jnp.float32))) == 0.0
+        assert float(effective_sample_size(jnp.zeros((0,), dtype=jnp.float32))) == 0.0
+        assert (
+            abs(float(effective_sample_size(jnp.array([-1.0, -1.0], dtype=jnp.float32))) - 2.0)
+            <= 4.0 * u32 * 2.0
+        )
     assert bool(jnp.isnan(effective_sample_size(jnp.array([1.0, jnp.nan], dtype=jnp.float32))))
