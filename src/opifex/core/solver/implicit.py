@@ -388,12 +388,13 @@ def _wrap_iterative_tangent_solve(
         if transpose_solve_unit_fn is None
         else _make_lane_solver(transpose_solve_unit_fn)
     )
-    sol_flat = jax.lax.custom_linear_solve(
-        lin_op_flat,
-        rhs_flat,
-        solve=fwd_solver,
-        transpose_solve=rev_solver,
-    )
+    with jax.default_matmul_precision("highest"):
+        sol_flat = jax.lax.custom_linear_solve(
+            lin_op_flat,
+            rhs_flat,
+            solve=fwd_solver,
+            transpose_solve=rev_solver,
+        )
     # Poison tangents/cotangents at refused primal solves so jacfwd/jacrev/jvp/vjp cannot
     # return finite coordinate derivatives along directions orthogonal to ker(A) when the
     # primal solve at (A, b) itself failed and returned NaN, while keeping the primal trace
@@ -484,7 +485,9 @@ def dense_tangent_solve(
         unit_b, b_norm, safe_b_norm, active, has_nonfinite = _normalize_rhs_lane(b_vec, dtype)
         unit_sol = jsp_linalg.lu_solve((lu, piv), unit_b)
         finite_sol = jnp.where(jnp.isfinite(unit_sol), unit_sol, jnp.zeros_like(unit_sol))
-        res_norm = jnp.linalg.norm(dense_op @ finite_sol - unit_b)
+        res_norm = jnp.linalg.norm(
+            jnp.matmul(dense_op, finite_sol, precision=jax.lax.Precision.HIGHEST) - unit_b
+        )
         bwd_err = res_norm / (op_norm_lower * jnp.linalg.norm(finite_sol) + 1.0)
         lane_valid = (
             op_valid
@@ -496,12 +499,13 @@ def dense_tangent_solve(
             b_vec, unit_sol, lane_valid, b_norm, safe_b_norm, active, has_nonfinite
         )
 
-    sol_flat = jax.lax.custom_linear_solve(
-        lin_op_flat,
-        rhs_flat,
-        solve=_solve_lu_one,
-        transpose_solve=_solve_lu_one,
-    )
+    with jax.default_matmul_precision("highest"):
+        sol_flat = jax.lax.custom_linear_solve(
+            lin_op_flat,
+            rhs_flat,
+            solve=_solve_lu_one,
+            transpose_solve=_solve_lu_one,
+        )
     sol_flat = guard_nonfinite_tangents(sol_flat)
     return unravel(sol_flat)
 
