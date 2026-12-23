@@ -20,16 +20,13 @@ Container patterns:
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Protocol, runtime_checkable, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any, Protocol, runtime_checkable
 
 import jax
 from flax import nnx, struct
 
 from opifex.uncertainty.types import PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 class UnsupportedBackendError(Exception):

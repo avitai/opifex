@@ -22,11 +22,10 @@ defaults ``jax_enable_x64`` to ``False``).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 from jaxtyping import Array
 
 from opifex.core.quantum.molecular_system import MolecularSystem
@@ -36,10 +35,6 @@ from opifex.neural.atomistic.heads.direct_forces import (
     DirectForcesHead,
     VECTOR_FEATURES_KEY,
 )
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 
 _FEATURE_DIM = 8

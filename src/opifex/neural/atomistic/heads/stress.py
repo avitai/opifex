@@ -25,17 +25,13 @@ the reserved key :data:`STRAIN_ENERGY_FN_KEY`; the head is otherwise stateless.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array
 
 from opifex.core.quantum.molecular_system import MolecularSystem
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 STRAIN_ENERGY_FN_KEY = "_strain_energy_fn"

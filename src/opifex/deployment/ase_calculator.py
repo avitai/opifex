@@ -34,8 +34,8 @@ count reuse one compiled executable.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from functools import partial
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -49,10 +49,6 @@ from jaxtyping import Array
 
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.neural.atomistic import AtomisticModel
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 logger = logging.getLogger(__name__)

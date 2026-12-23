@@ -20,7 +20,7 @@ References:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -37,10 +37,6 @@ from opifex.optimization.second_order.config import (
 from opifex.optimization.second_order.hybrid_optimizer import (
     HybridOptimizer,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def _parameter_loss_dtype(params) -> jnp.dtype | None:

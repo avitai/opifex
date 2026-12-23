@@ -15,17 +15,14 @@ casts are applied, reproducing the plain-precision behaviour exactly.
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from typing import Any
 
 import jax.numpy as jnp
 from flax import nnx
 from jaxtyping import Array
 
 from opifex.neural.dtypes import as_compute_array, canonicalize_dtype
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
 
 
 class DenseStack(nnx.Module):

@@ -21,16 +21,12 @@ is otherwise stateless.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 from jaxtyping import Array
 
 from opifex.core.quantum.molecular_system import MolecularSystem
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 ENERGY_FN_KEY = "_energy_fn"

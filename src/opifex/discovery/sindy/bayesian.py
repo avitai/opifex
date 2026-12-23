@@ -56,7 +56,8 @@ References:
 
 from __future__ import annotations
 
-from typing import cast, TYPE_CHECKING
+from collections.abc import Callable
+from typing import cast
 
 import blackjax
 import jax
@@ -75,9 +76,6 @@ from substrax.rng import stream_key
 from opifex.discovery.sindy.library import CandidateLibrary
 from opifex.uncertainty.types import PredictionInterval
 
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 # RNG stream consulted on caller-owned ``nnx.Rngs`` (falls back to ``default``).
 _POSTERIOR_STREAM: str = "sindy"

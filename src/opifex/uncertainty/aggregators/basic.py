@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax.numpy as jnp
 import jax.scipy as jsp
 from calibrax.metrics.functional.calibration import (
@@ -19,10 +17,6 @@ from opifex.uncertainty.aggregators.types import (
     UncertaintyComponents,
     UncertaintyIntegrationResults,
 )
-
-
-if TYPE_CHECKING:
-    batch = None  # type-var placeholder for jaxtyping array dimensions
 
 
 class EpistemicUncertainty:
@@ -101,7 +95,7 @@ class EpistemicUncertainty:
     def compute_predictive_diversity(
         ensemble_predictions: Float[Array, "models batch output"],
         diversity_metric: str = "pairwise_distance",
-    ) -> Float[Array, "batch"]:
+    ) -> Float[Array, " batch"]:
         """Average diversity across ensemble predictions.
 
         ``diversity_metric`` selects the comparison:

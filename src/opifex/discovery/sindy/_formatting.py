@@ -7,13 +7,10 @@ and ``d{target}/dt = ...`` assembly live in exactly one place (Rule 1, DRY).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
 
 import jax.numpy as jnp
 
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 _COEFFICIENT_EPS: float = 1e-10
 _ENSEMBLE_STD_EPS: float = 0.01

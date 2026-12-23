@@ -7,13 +7,8 @@ quantifiers, plus calibration-assessment metrics.
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING
 
 from jaxtyping import Array, Float
-
-
-if TYPE_CHECKING:
-    batch = None  # type-var placeholder for jaxtyping array dimensions
 
 
 @dataclasses.dataclass

@@ -6,17 +6,13 @@ for scientific machine learning applications.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 from jaxtyping import Float
 
 from opifex.geometry.manifolds.base import ManifoldPoint, MetricTensor, TangentVector
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 class RiemannianManifold:

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from importlib.metadata import version
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -40,15 +40,13 @@ from opifex.core.training.optimizers import optimizer_spec
 logger = logging.getLogger(__name__)
 
 
+from collections.abc import Callable
+from pathlib import Path
+
+from substrax.checkpoint import Checkpoint
+
 from opifex.core.training.components.base import TrainingCallback
 from opifex.core.training.config import TrainingConfig
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-    from substrax.checkpoint import Checkpoint
 
 
 _PRODUCER = Producer(name="opifex", version=version("opifex"))

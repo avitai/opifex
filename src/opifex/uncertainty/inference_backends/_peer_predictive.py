@@ -15,7 +15,8 @@ DRY) and gives every peer backend the same actionable error when no
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Protocol, runtime_checkable
 
 import jax
 from flax import nnx
@@ -23,10 +24,6 @@ from flax import nnx
 from opifex.uncertainty._predictive import predictive_from_parameter_samples
 from opifex.uncertainty.inference_backends.base import BackendResult
 from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 @runtime_checkable

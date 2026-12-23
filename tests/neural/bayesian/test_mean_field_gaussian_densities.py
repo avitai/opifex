@@ -8,20 +8,16 @@ Each bound is the mixed condition number of the closed form times the unit round
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from flax import nnx
+from jax.typing import DTypeLike
 from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
 
 from opifex.neural.bayesian.variational_framework import MeanFieldGaussian
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 
 NUM_PARAMS = 6
