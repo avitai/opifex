@@ -92,9 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`helmholtz_cslp_solve`).
 - `opifex.uncertainty.linalg.funm`: added first-order Daleckii-Krein divided-difference
   `custom_jvp` on `dense_funm_sym_eigh` using closed-form kernels for `jnp.log`, `jnp.sqrt`,
-  and `jnp.exp` plus a cancellation-balanced midpoint switch for general scalar functions,
-  CUDA-compatible `dense_funm_pade_exp`, CPU-only `dense_funm_schur`, and two-pass ICGS
-  Arnoldi orthogonalization.
+  and `jnp.exp` (overflow-free `exp(hi) * (-expm1(-delta)) / delta`) plus a scale-invariant
+  relative `eps^(1/3)` midpoint switch for general scalar functions, CUDA-compatible
+  `dense_funm_pade_exp`, CPU-only `dense_funm_schur`, direct column-0 Krylov lifting, and
+  two-pass ICGS Arnoldi orthogonalization.
 
 ### Changed
 
