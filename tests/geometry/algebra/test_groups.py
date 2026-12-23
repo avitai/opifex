@@ -561,6 +561,51 @@ class TestWeightedKabsch:
                         frames = principal_axis_rotations(s_c, w_c)
                         assert frames.dtype == expected_dt
 
+    def test_weighted_kabsch_align_masked_nan_jit_and_vmap(self) -> None:
+        """Masked sanitization preserves finite masked rows under jit, vmap, and debug_nans."""
+        with jax.enable_x64(True):
+            base_src = jnp.array(
+                [
+                    [0.0, 0.0, 0.0],
+                    [1.2, 0.4, -0.3],
+                    [-0.5, 1.4, 0.8],
+                    [0.7, -0.9, 1.3],
+                    [10.0, -20.0, 30.0],
+                ],
+                dtype=jnp.float64,
+            )
+            base_tgt = base_src + jnp.array([0.4, -0.6, 1.1], dtype=jnp.float64)
+            weights_f = jnp.array([1.0, 2.0, 1.5, 0.5, 0.0], dtype=jnp.float64)
+            src_nan = base_src.at[4].set(jnp.nan)
+            tgt_nan = base_tgt.at[4].set(jnp.nan)
+            src_batch = jnp.stack([src_nan, base_src])
+            tgt_batch = jnp.stack([tgt_nan, base_tgt])
+
+            with jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+                aligned_clean = weighted_kabsch_align(base_src, base_tgt, weights_f)
+                aligned_jit = jax.jit(weighted_kabsch_align)(base_src, base_tgt, weights_f)
+                aligned_vm = jax.jit(jax.vmap(lambda s, t: weighted_kabsch_align(s, t, weights_f)))(
+                    src_batch, tgt_batch
+                )
+                assert_forward_error(
+                    aligned_jit,
+                    aligned_clean,
+                    condition=1.0,
+                    what="weighted_kabsch_align jit parity",
+                )
+                assert_forward_error(
+                    aligned_vm[0, :4],
+                    aligned_clean[:4],
+                    condition=1.0,
+                    what="weighted_kabsch_align vmap masked NaN active rows",
+                )
+                assert_forward_error(
+                    aligned_vm[1],
+                    aligned_clean,
+                    condition=1.0,
+                    what="weighted_kabsch_align vmap finite rows",
+                )
+
     def test_so3_random_element_batch_shape_and_dtypes(self) -> None:
         """SO3Group.random_element supports batch_shape and narrow/wide dtypes under strict mode."""
         so3 = SO3Group()
