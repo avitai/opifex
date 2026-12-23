@@ -9,7 +9,7 @@ import pytest
 from jax.test_util import check_grads
 from substrax.testing.accuracy import assert_forward_error
 
-from opifex.linalg import safe_eigh, safe_svd, spd_inv_sqrt, spd_sqrt
+from opifex.linalg import orthogonalize_icgs2, safe_eigh, safe_svd
 from opifex.uncertainty.linalg.funm import dense_funm_sym_eigh
 from opifex.uncertainty.scientific._specialised import dense_output_sample
 
@@ -153,55 +153,61 @@ class TestSafeSvd:
             assert primals[1].shape == (min(rows, cols),)
 
 
-class TestSpdRootsAndFunm:
-    """Verify arbitrary-order degenerate AD for ``spd_sqrt``, ``spd_inv_sqrt``, and ``dense_funm_sym_eigh``."""
+class TestFunmAndIcgs:
+    """Verify ``safe_eigh``/``safe_svd`` HVPs, ``dense_funm_sym_eigh`` near-degeneracy, and ICGS2."""
 
-    @pytest.mark.parametrize("dim", [4, 5])
-    def test_spd_sqrt_and_inv_sqrt_high_order_degenerate_taylor_exact(self, dim: int) -> None:
-        """1st-, 2nd-, and 3rd-order derivatives at ``c * I`` match analytic Taylor coefficients."""
+    def test_safe_eigh_and_safe_svd_second_order_hvps_have_zero_nans_at_degeneracy(self) -> None:
+        """Recursive safe_eigh/safe_svd JVPs keep second-order HVPs finite at ``2 * I``."""
         with jax.enable_x64(True):
-            rng = np.random.default_rng(100 + dim)
-            raw = rng.standard_normal((dim, dim))
-            direction = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
-            probe_raw = rng.standard_normal((dim, dim))
-            probe = jnp.asarray(0.5 * (probe_raw + probe_raw.T), dtype=jnp.float64)
-            c = 4.0
-            base = c * jnp.eye(dim, dtype=jnp.float64)
+            rng = np.random.default_rng(77)
+            raw = rng.standard_normal((4, 4))
+            tangent = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
+            base = 2.0 * jnp.eye(4, dtype=jnp.float64)
 
-            def sqrt_scalar(t: jax.Array) -> jax.Array:
-                return jnp.sum(spd_sqrt(base + t * direction) * probe)
+            def grad_eigh(m: jax.Array) -> jax.Array:
+                return jax.grad(
+                    lambda x: jnp.sum(safe_eigh(x)[0] ** 2) + jnp.sum(safe_eigh(x)[1] ** 2)
+                )(m)
 
-            def inv_sqrt_scalar(t: jax.Array) -> jax.Array:
-                return jnp.sum(spd_inv_sqrt(base + t * direction) * probe)
+            _, hvp_eigh = jax.jvp(grad_eigh, (base,), (tangent,))
+            assert bool(jnp.all(jnp.isfinite(hvp_eigh)))
 
-            # Analytic Taylor series of (c I + t H)^p at t=0:
-            # d^k/dt^k = p (p-1) ... (p-k+1) * c^(p-k) * H^k.
-            d2 = direction @ direction
-            d3 = d2 @ direction
-            for fn, p in ((sqrt_scalar, 0.5), (inv_sqrt_scalar, -0.5)):
-                g1 = jax.grad(fn)(jnp.asarray(0.0, dtype=jnp.float64))
-                g2 = jax.grad(jax.grad(fn))(jnp.asarray(0.0, dtype=jnp.float64))
-                g3 = jax.grad(jax.grad(jax.grad(fn)))(jnp.asarray(0.0, dtype=jnp.float64))
+            def grad_svd(m: jax.Array) -> jax.Array:
+                def _loss(x: jax.Array) -> jax.Array:
+                    u, s, vh = safe_svd(x, full_matrices=True)
+                    return jnp.sum(s**2) + jnp.sum(u**2) + jnp.sum(vh**2)
 
-                ref1 = p * (c ** (p - 1.0)) * jnp.sum(direction * probe)
-                ref2 = p * (p - 1.0) * (c ** (p - 2.0)) * jnp.sum(d2 * probe)
-                ref3 = p * (p - 1.0) * (p - 2.0) * (c ** (p - 3.0)) * jnp.sum(d3 * probe)
+                return jax.grad(_loss)(m)
 
-                assert_forward_error(g1, ref1, condition=10.0, what=f"order-1 p={p} dim={dim}")
-                assert_forward_error(g2, ref2, condition=25.0, what=f"order-2 p={p} dim={dim}")
-                assert_forward_error(g3, ref3, condition=50.0, what=f"order-3 p={p} dim={dim}")
+            _, hvp_svd = jax.jvp(grad_svd, (base,), (tangent,))
+            assert bool(jnp.all(jnp.isfinite(hvp_svd)))
 
-            # Batched leading dimension matches vmap.
-            batch = jnp.stack([base, base + 0.2 * direction], axis=0)
-            batched_sqrt = jax.jit(spd_sqrt)(batch)
-            vmapped_sqrt = jax.vmap(spd_sqrt)(batch)
-            assert_forward_error(batched_sqrt, vmapped_sqrt, condition=1.0, what="batched spd_sqrt")
+    def test_dense_funm_sym_eigh_near_degenerate_accuracy_matches_expm_frechet(self) -> None:
+        """Optimal ``eps^(1/3)`` midpoint switching keeps 1st-order Loewner error tiny near degeneracy."""
+        with jax.enable_x64(True):
+            rng = np.random.default_rng(42)
+            raw = rng.standard_normal((4, 4))
+            tangent = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
+            # Test across exact degeneracy (0) and gaps bracketing eps^(1/3) ~ 6e-6.
+            for gap in (0.0, 1e-14, 1e-10, 1e-6, 1e-4):
+                base = jnp.diag(jnp.array([2.0, 2.0 + gap, 3.5, 5.0], dtype=jnp.float64))
+                _, jvp_got = jax.jvp(
+                    lambda m: dense_funm_sym_eigh(matrix=m, matfun=jnp.exp), (base,), (tangent,)
+                )
+                _, jvp_ref = jax.jvp(jax.scipy.linalg.expm, (base,), (tangent,))
+                rel_err = float(jnp.linalg.norm(jvp_got - jvp_ref) / jnp.linalg.norm(jvp_ref))
+                assert rel_err < 1e-10
 
-            batched_inv = jax.jit(spd_inv_sqrt)(batch)
-            vmapped_inv = jax.vmap(spd_inv_sqrt)(batch)
-            assert_forward_error(
-                batched_inv, vmapped_inv, condition=1.0, what="batched spd_inv_sqrt"
-            )
+    def test_orthogonalize_icgs2_achieves_machine_orthogonality(self) -> None:
+        """Two-pass ICGS restores orthogonality even on nearly collinear vectors."""
+        with jax.enable_x64(True):
+            basis = jnp.zeros((4, 6), dtype=jnp.float64).at[0, 0].set(1.0).at[1, 1].set(1.0)
+            mask = jnp.array([True, True, False, False])
+            vec = jnp.array([1.0, 1.0, 1e-7, 2e-7, 0.0, 0.0], dtype=jnp.float64)
+            coeffs, resid = orthogonalize_icgs2(basis, vec, mask)
+            assert float(jnp.max(jnp.abs(basis[:2] @ resid))) < 1e-15
+            np.testing.assert_allclose(np.asarray(coeffs[:2]), [1.0, 1.0], atol=1e-15)
+            assert float(coeffs[2]) == 0.0 and float(coeffs[3]) == 0.0
 
     def test_dense_funm_sym_eigh_exact_degenerate_jvp_and_second_order_distinct(self) -> None:
         """Daleckii-Krein JVP is exact on ``2 * I`` (1st order) and matches 2nd-order on distinct spectra."""

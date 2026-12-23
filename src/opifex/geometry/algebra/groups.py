@@ -14,14 +14,11 @@ import jax
 import jax.numpy as jnp
 from substrax.math import safe_atan2, safe_norm, safe_sqrt, working_float_dtype
 
+from opifex.linalg import safe_eigh, safe_svd
+
 
 if TYPE_CHECKING:
     from jax.typing import DTypeLike
-
-
-def _working_float_dtype(*dtypes: DTypeLike) -> jnp.dtype:
-    """Promote ``dtypes`` to at least ``float32`` safely under strict dtype promotion."""
-    return working_float_dtype(*dtypes)
 
 
 def _valid_mask_and_weights(
@@ -101,13 +98,6 @@ def _extract_pi_axis(R: jax.Array, skew_vec: jax.Array) -> jax.Array:
     return axis * jnp.where(align < 0.0, -1.0, 1.0)
 
 
-from opifex.linalg import safe_eigh, safe_svd
-
-
-_safe_eigh_3x3 = safe_eigh
-_safe_svd_3x3 = safe_svd
-
-
 def kabsch_rotation(
     source: jax.Array,
     target: jax.Array,
@@ -134,7 +124,7 @@ def kabsch_rotation(
     """
     src_raw = _as_array(source)
     tgt_raw = _as_array(target)
-    dtype = _working_float_dtype(src_raw.dtype, tgt_raw.dtype)
+    dtype = working_float_dtype(src_raw.dtype, tgt_raw.dtype)
     zero = jnp.asarray(0.0, dtype=dtype)
     one = jnp.asarray(1.0, dtype=dtype)
     valid, w_pos = _valid_mask_and_weights(weights, src_raw.shape[:-1], dtype)
@@ -162,7 +152,7 @@ def kabsch_rotation(
     has_weight_mat = has_weight[..., None]
     cov_safe = jnp.where(has_weight_mat, cov, eye3)
 
-    u, _, vh = _safe_svd_3x3(cov_safe)
+    u, _, vh = safe_svd(cov_safe)
     rot_raw = jnp.matmul(u, vh, precision=jax.lax.Precision.HIGHEST)
     det_sign = jnp.where(jnp.linalg.det(rot_raw) < zero, -one, one)
     diag = jnp.stack([jnp.ones_like(det_sign), jnp.ones_like(det_sign), det_sign], axis=-1)
@@ -241,7 +231,7 @@ def principal_axis_rotations(
         in SO(3) (``det == +1``, ``R @ R.T == I``).
     """
     pts_raw = _as_array(coords)
-    dtype = _working_float_dtype(pts_raw.dtype)
+    dtype = working_float_dtype(pts_raw.dtype)
     zero = jnp.asarray(0.0, dtype=dtype)
     one = jnp.asarray(1.0, dtype=dtype)
     valid, w_pos = _valid_mask_and_weights(weights, (pts_raw.shape[0],), dtype)
@@ -259,7 +249,7 @@ def principal_axis_rotations(
         w_norm[:, None] * centered,
         precision=jax.lax.Precision.HIGHEST,
     )
-    _, eigvecs = _safe_eigh_3x3(cov)
+    _, eigvecs = safe_eigh(cov)
     # Reverse column order to descending principal variance and enforce det = +1.
     raw_frame = eigvecs[:, ::-1]
     det = jnp.linalg.det(raw_frame)
@@ -308,7 +298,7 @@ class SO3Group:
             with ``det == +1``.
         """
         target_dtype = jax.dtypes.canonicalize_dtype(jnp.float_ if dtype is None else dtype)
-        work_dtype = _working_float_dtype(target_dtype)
+        work_dtype = working_float_dtype(target_dtype)
         random_matrix = jax.random.normal(key, (*batch_shape, 3, 3), dtype=work_dtype)
         q, r = jnp.linalg.qr(random_matrix)
         zero = jnp.zeros((), dtype=q.dtype)

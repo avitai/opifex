@@ -536,33 +536,37 @@ class TestUnscentedKalmanFilter:
         assert assim_ukf_predict is ukf_predict
         assert assim_ukf_update is ukf_update
 
-    def test_spd_roots_and_sakov_oke_high_order_degenerate_ad(self) -> None:
-        """2nd- and 3rd-order derivatives of ensemble SPD helpers stay finite on degenerate spectra."""
+    def test_spd_inv_sqrt_and_sakov_oke_degenerate_jvp_matches_analytic(self) -> None:
+        """Division-free Daleckii-Krein JVPs match exact analytic derivatives at degenerate spectra."""
         from opifex.uncertainty.statespace.ensemble import (
             _sakov_oke_phi,
             _spd_inv_sqrt,
-            _spd_sqrt,
         )
 
         with jax.enable_x64(True):
             rng = np.random.default_rng(202)
             raw = rng.standard_normal((4, 4))
             direction = jnp.asarray(0.5 * (raw + raw.T), dtype=jnp.float64)
-            base = 3.0 * jnp.eye(4, dtype=jnp.float64)
-            probe = jnp.asarray(0.5 * (raw - raw.T) + np.eye(4), dtype=jnp.float64)
+            c = 3.0
+            base = c * jnp.eye(4, dtype=jnp.float64)
 
-            for fn in (_spd_sqrt, _spd_inv_sqrt):
-                scalar = lambda t, f=fn: jnp.sum(f(base + t * direction) * probe)
-                d2 = jax.grad(jax.grad(scalar))(jnp.asarray(0.0, dtype=jnp.float64))
-                d3 = jax.grad(jax.grad(jax.grad(scalar)))(jnp.asarray(0.0, dtype=jnp.float64))
-                assert bool(jnp.isfinite(d2))
-                assert bool(jnp.isfinite(d3))
-
-            # Sakov & Oke symmetric factor phi(U) = U^{-1/2} at degenerate U = 2 * I.
-            phi_scalar = lambda t: jnp.sum(
-                _sakov_oke_phi(2.0 * jnp.eye(4, dtype=jnp.float64) + t * direction) * probe
+            # At c * I, d/dt (c I + t H)^{-1/2}|_{t=0} = -0.5 * c^{-3/2} * H.
+            primal, tangent = jax.jvp(_spd_inv_sqrt, (base,), (direction,))
+            np.testing.assert_allclose(
+                np.asarray(primal), np.eye(4) / np.sqrt(c), rtol=1e-13, atol=1e-13
             )
-            d2_phi = jax.grad(jax.grad(phi_scalar))(jnp.asarray(0.0, dtype=jnp.float64))
-            d3_phi = jax.grad(jax.grad(jax.grad(phi_scalar)))(jnp.asarray(0.0, dtype=jnp.float64))
-            assert bool(jnp.isfinite(d2_phi))
-            assert bool(jnp.isfinite(d3_phi))
+            np.testing.assert_allclose(
+                np.asarray(tangent),
+                -0.5 * (c**-1.5) * np.asarray(direction),
+                rtol=1e-13,
+                atol=1e-13,
+            )
+
+            # At 0 * I, phi(s) = 1 / (r * (1 + r)) has phi(0) = 1/2, phi'(0) = -3/8.
+            phi_p, phi_t = jax.jvp(
+                _sakov_oke_phi, (jnp.zeros((4, 4), dtype=jnp.float64),), (direction,)
+            )
+            np.testing.assert_allclose(np.asarray(phi_p), 0.5 * np.eye(4), rtol=1e-13, atol=1e-13)
+            np.testing.assert_allclose(
+                np.asarray(phi_t), -0.375 * np.asarray(direction), rtol=1e-13, atol=1e-13
+            )

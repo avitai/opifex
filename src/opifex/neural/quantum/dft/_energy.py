@@ -46,7 +46,7 @@ from opifex.core.quantum.basis import AtomicOrbitalBasis
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import loop_status
-from opifex.linalg import safe_eigh, spd_inv_sqrt
+from opifex.linalg import safe_eigh
 from opifex.neural.quantum.dft._fixed_point import (
     anderson_fixed_point,
     AndersonAcceleration,
@@ -281,8 +281,13 @@ class _Integrals:
 
 
 def _symmetric_orthogonaliser(overlap: Array) -> Array:
-    r"""Lowdin :math:`S^{-1/2}` via degeneracy-safe SPD inverse square root."""
-    return spd_inv_sqrt(overlap)
+    r"""Lowdin :math:`S^{-1/2}` via eigendecomposition of the overlap matrix."""
+    eigenvalues, eigenvectors = safe_eigh(overlap)
+    return jnp.matmul(
+        eigenvectors * jax.lax.rsqrt(eigenvalues)[None, :],
+        eigenvectors.T,
+        precision=jax.lax.Precision.HIGHEST,
+    )
 
 
 def assemble_integrals(

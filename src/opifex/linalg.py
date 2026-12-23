@@ -1,44 +1,36 @@
-r"""Degeneracy-safe linear algebra decompositions and SPD matrix roots.
+r"""Degeneracy-safe linear algebra decompositions and orthogonalization primitives.
 
-Provides pure-JAX, transformation-compatible primitives whose forward- and
-reverse-mode derivatives remain finite (and exact for spectral matrix functions)
-on repeated or zero eigenvalues / singular values:
+Provides pure-JAX, transformation-compatible primitives:
 
 * :func:`safe_eigh` — symmetric/Hermitian eigendecomposition with a custom JVP
   that zeroes singular :math:`1 / (\lambda_j - \lambda_i)` eigenvector couplings
-  within :math:`16 \varepsilon \max(1, \|\lambda\|_\infty)` (Giles 2008).
+  within :math:`16 \varepsilon \max(1, \|\lambda\|_\infty)` (Giles 2008) so
+  first-order gradients and higher-order HVPs stay finite at repeated eigenvalues.
+  (Spectral matrix functions :math:`V f(\Lambda) V^\top` require Daleckii-Krein or
+  Lyapunov JVPs rather than eigenvector differentiation.)
 * :func:`safe_svd` — real singular value decomposition (square and rectangular,
   reduced and full) with a custom JVP that guards both repeated singular values
   and zero singular values (Giles 2008; Townsend 2016).
-* :func:`spd_sqrt` and :func:`spd_inv_sqrt` — symmetric positive-definite matrix
-  square root :math:`A^{1/2}` and inverse square root :math:`A^{-1/2}` whose
-  custom JVP solves the Lyapunov equation :math:`S (\mathrm{d}S) + (\mathrm{d}S) S = \mathrm{d}A`
-  via :func:`jax.lax.custom_linear_solve` with ``eigh(stop_gradient(sym))``,
-  remaining exact to arbitrary differentiation order at degenerate spectra
-  (Daleckii & Krein 1956).
+* :func:`orthogonalize_icgs2` — two-pass iterated classical Gram-Schmidt (ICGS)
+  against an active orthonormal basis at ``Precision.HIGHEST``, shared by Krylov
+  and iterative linear solvers.
 
 References:
-    * Daleckii, Yu. L., & Krein, S. G. (1956). "Integration and differentiation
-      of functions of Hermitian operators and applications to the theory of
-      perturbations." *Voronezh. Gos. Univ. Trudy Sem. Funkcional. Anal.* 1, 81-105.
     * Giles, M. B. (2008). "An extended collection of matrix derivative results
       for forward and reverse mode algorithmic differentiation." Oxford NA-08/01.
     * Townsend, J. (2016). "Differentiating the singular value decomposition."
       Technical Report, University College London.
+    * Giraud, L., Langou, J., & Rozložník, M. (2005). "The loss of orthogonality
+      in the Gram-Schmidt orthogonalization process." *Comput. Math. Appl.* 50(7),
+      1069-1075.
 """
 
 from __future__ import annotations
 
 import functools
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-from jax.scipy.linalg import cho_factor, cho_solve
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 _HIGHEST = jax.lax.Precision.HIGHEST
@@ -53,6 +45,42 @@ def _adjoint(mat: jax.Array) -> jax.Array:
     """Conjugate transpose over the last two axes."""
     transposed = jnp.swapaxes(mat, -2, -1)
     return jnp.conj(transposed) if jnp.iscomplexobj(mat) else transposed
+
+
+def orthogonalize_icgs2(
+    basis: jax.Array,
+    vec: jax.Array,
+    active_mask: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Orthogonalize ``vec`` against active rows of ``basis`` via two-pass ICGS.
+
+    Computes two passes of iterated classical Gram-Schmidt using the Hermitian inner
+    product at ``Precision.HIGHEST`` so GPU TF32 never degrades Krylov orthogonality.
+
+    Args:
+        basis: Basis matrix with orthonormal vectors stored along rows, shape ``(m, n)``.
+        vec: Vector to orthogonalize, shape ``(n,)``.
+        active_mask: Boolean mask of active basis rows, shape ``(m,)``.
+
+    Returns:
+        Tuple ``(coeffs, residual)`` where ``coeffs`` has shape ``(m,)`` (zero outside
+        ``active_mask``) and ``residual`` has shape ``(n,)``.
+    """
+    zero_c = jnp.zeros(basis.shape[:1], dtype=vec.dtype)
+    basis_conj = jnp.conj(basis)
+    proj1 = jnp.where(
+        active_mask,
+        jnp.einsum("jc,c->j", basis_conj, vec, precision=_HIGHEST),
+        zero_c,
+    )
+    mid = vec - jnp.einsum("j,jc->c", proj1, basis, precision=_HIGHEST)
+    proj2 = jnp.where(
+        active_mask,
+        jnp.einsum("jc,c->j", basis_conj, mid, precision=_HIGHEST),
+        zero_c,
+    )
+    residual = mid - jnp.einsum("j,jc->c", proj2, basis, precision=_HIGHEST)
+    return proj1 + proj2, residual
 
 
 @jax.custom_jvp
@@ -78,7 +106,8 @@ def _safe_eigh_jvp(
     (dmatrix,) = tangents
     sym = 0.5 * (matrix + _adjoint(matrix))
     dsym = 0.5 * (dmatrix + _adjoint(dmatrix))
-    eigvals, eigvecs = jnp.linalg.eigh(sym)
+    # Call safe_eigh recursively so higher-order differentiation stays guarded too.
+    eigvals, eigvecs = safe_eigh(sym)
 
     real_dtype = eigvals.dtype
     mat_dtype = eigvecs.dtype
@@ -173,7 +202,8 @@ def _safe_svd_jvp(
     """Custom JVP guarding repeated and zero singular values (Giles 2008; Townsend 2016)."""
     (mat,) = primals
     (dmat,) = tangents
-    u, s, vh = jnp.linalg.svd(mat, full_matrices=full_matrices)
+    # Call safe_svd recursively so higher-order differentiation stays guarded too.
+    u, s, vh = safe_svd(mat, full_matrices=full_matrices)
 
     k = min(mat.shape[-2], mat.shape[-1])
     dtype = s.dtype
@@ -210,63 +240,4 @@ def _safe_svd_jvp(
 safe_svd.defjvp(_safe_svd_jvp)
 
 
-@jax.custom_jvp
-def spd_sqrt(mat: jax.Array) -> jax.Array:
-    """Compute symmetric square root ``mat^{1/2}`` for SPD ``mat`` with arbitrary-order AD.
-
-    Args:
-        mat: Symmetric positive-definite matrix of shape ``(..., n, n)``.
-
-    Returns:
-        Symmetric positive-definite square root ``S`` satisfying ``S @ S = sym(mat)``.
-    """
-    sym = 0.5 * (mat + jnp.swapaxes(mat, -2, -1))
-    eigvals, eigvecs = jnp.linalg.eigh(sym)
-    return _hmatmul(eigvecs * jnp.sqrt(eigvals)[..., None, :], jnp.swapaxes(eigvecs, -2, -1))
-
-
-def _spd_sqrt_jvp(
-    primals: tuple[jax.Array], tangents: tuple[jax.Array]
-) -> tuple[jax.Array, jax.Array]:
-    """Arbitrary-order degenerate-safe Lyapunov JVP for ``S = A^{1/2}``."""
-    (mat,) = primals
-    (dmat,) = tangents
-    sym = 0.5 * (mat + jnp.swapaxes(mat, -2, -1))
-    dsym = 0.5 * (dmat + jnp.swapaxes(dmat, -2, -1))
-    sqrt_mat = spd_sqrt(sym)
-    eigvals, eigvecs = jnp.linalg.eigh(jax.lax.stop_gradient(sym))
-    sqrt_w = jnp.sqrt(eigvals)
-    denom = sqrt_w[..., :, None] + sqrt_w[..., None, :]
-    eigvecs_t = jnp.swapaxes(eigvecs, -2, -1)
-
-    def _lyap_mv(h: jax.Array) -> jax.Array:
-        return _hmatmul(sqrt_mat, h) + _hmatmul(h, sqrt_mat)
-
-    def _lyap_solve(_: Callable[[jax.Array], jax.Array], rhs: jax.Array) -> jax.Array:
-        return _hmatmul(
-            _hmatmul(eigvecs, _hmatmul(_hmatmul(eigvecs_t, rhs), eigvecs) / denom),
-            eigvecs_t,
-        )
-
-    d_sqrt = jax.lax.custom_linear_solve(_lyap_mv, dsym, solve=_lyap_solve, symmetric=True)
-    return sqrt_mat, d_sqrt
-
-
-spd_sqrt.defjvp(_spd_sqrt_jvp)
-
-
-def spd_inv_sqrt(mat: jax.Array) -> jax.Array:
-    """Compute symmetric inverse square root ``mat^{-1/2}`` for SPD ``mat``.
-
-    Args:
-        mat: Symmetric positive-definite matrix of shape ``(..., n, n)``.
-
-    Returns:
-        Symmetric positive-definite inverse square root ``mat^{-1/2}``.
-    """
-    sqrt_mat = spd_sqrt(mat)
-    eye = jnp.broadcast_to(jnp.eye(mat.shape[-1], dtype=mat.dtype), mat.shape)
-    return cho_solve(cho_factor(sqrt_mat, lower=True), eye)
-
-
-__all__ = ["safe_eigh", "safe_svd", "spd_inv_sqrt", "spd_sqrt"]
+__all__ = ["orthogonalize_icgs2", "safe_eigh", "safe_svd"]

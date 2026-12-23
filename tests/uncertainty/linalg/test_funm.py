@@ -14,6 +14,8 @@ import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
 
 from opifex.uncertainty.linalg import (
+    dense_funm_pade_exp,
+    dense_funm_schur,
     dense_funm_sym_eigh,
     funm_arnoldi,
     funm_chebyshev,
@@ -98,7 +100,7 @@ def test_funm_lanczos_sym_is_jit_compatible() -> None:
 
 
 def test_funm_arnoldi_exp_matches_matrix_exponential_action_on_non_symmetric() -> None:
-    """``funm_arnoldi(exp)(A) @ v`` matches ``expm(A) @ v`` on a non-symmetric A."""
+    """``funm_arnoldi`` with default Padé exp matches ``expm(A) @ v`` on non-normal/defective A."""
     rng = jax.random.PRNGKey(11)
     matrix = jax.random.normal(rng, (4, 4))
 
@@ -106,24 +108,59 @@ def test_funm_arnoldi_exp_matches_matrix_exponential_action_on_non_symmetric() -
         return matrix @ vector
 
     init_vec = jax.random.normal(jax.random.PRNGKey(12), (4,))
-    actual = funm_arnoldi(matvec=matvec, init_vec=init_vec, num_matvecs=4, matfun=jnp.exp)
+    actual = funm_arnoldi(matvec=matvec, init_vec=init_vec, num_matvecs=4)
     reference = jsp_linalg.expm(matrix) @ init_vec
-    assert jnp.allclose(actual, reference, atol=5e-2)
+    assert jnp.allclose(actual, reference, atol=1e-4)
+
+    # Defective / repeated-eigenvalue non-normal Jordan block: Padé expm stays exact.
+    with jax.enable_x64(True):
+        jordan = jnp.asarray(
+            [
+                [2.0, 1.0, 0.0, 0.0],
+                [0.0, 2.0, 1.0, 0.0],
+                [0.0, 0.0, 2.0, 0.0],
+                [0.0, 0.0, 0.0, -1.0],
+            ],
+            dtype=jnp.float64,
+        )
+        v_j = jnp.asarray([0.5, -1.0, 0.7, 0.3], dtype=jnp.float64)
+        got_j = funm_arnoldi(
+            matvec=lambda x: jordan @ x, init_vec=v_j, num_matvecs=4, dense_funm=dense_funm_pade_exp
+        )
+        ref_j = jsp_linalg.expm(jordan) @ v_j
+        assert jnp.allclose(got_j, ref_j, rtol=1e-12, atol=1e-12)
+
+    # CPU-only Schur path supports arbitrary analytic scalar functions.
+    cpu_dev = jax.devices("cpu")[0]
+    with jax.default_device(cpu_dev):
+        m_cpu = jax.device_put(matrix, cpu_dev)
+        v_cpu = jax.device_put(init_vec, cpu_dev)
+        schur_cos = funm_arnoldi(
+            matvec=lambda x: m_cpu @ x,
+            init_vec=v_cpu,
+            num_matvecs=4,
+            dense_funm=dense_funm_schur(jnp.cos),
+        )
+    assert schur_cos.shape == (4,)
+    assert jnp.all(jnp.isfinite(schur_cos))
 
 
-def test_funm_arnoldi_is_jit_compatible() -> None:
-    """The combined Arnoldi + dense funm chain compiles under ``jax.jit``."""
-    matrix = jnp.asarray([[2.0, 1.0, 0.5], [0.3, 2.0, 1.0], [0.1, 0.4, 2.0]])
+def test_funm_arnoldi_is_jit_compatible_and_lowers_to_cuda() -> None:
+    """Default Padé ``funm_arnoldi`` compiles under ``jax.jit`` and lowers cleanly to CUDA."""
+    matrix = jnp.asarray([[2.0, 1.0, 0.5], [0.3, 2.0, 1.0], [0.1, 0.4, 2.0]], dtype=jnp.float32)
 
     def matvec(vector: jax.Array) -> jax.Array:
         return matrix @ vector
 
-    jitted = jax.jit(
-        lambda v: funm_arnoldi(matvec=matvec, init_vec=v, num_matvecs=3, matfun=jnp.exp)
-    )
-    result = jitted(jnp.asarray([1.0, 1.0, 1.0]))
+    jitted = jax.jit(lambda v: funm_arnoldi(matvec=matvec, init_vec=v, num_matvecs=3))
+    vec = jnp.asarray([1.0, 1.0, 1.0], dtype=jnp.float32)
+    result = jitted(vec)
     assert result.shape == (3,)
     assert jnp.all(jnp.isfinite(result))
+
+    # Verify CUDA lowering directly on CPU CI (catches CPU-only primitives like XLA schur).
+    lowered = jitted.trace(vec).lower(lowering_platforms=("cuda",))
+    assert lowered is not None
 
 
 def test_funm_chebyshev_recovers_linear_polynomial_exactly() -> None:

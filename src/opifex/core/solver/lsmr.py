@@ -37,6 +37,8 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from opifex.linalg import orthogonalize_icgs2
+
 
 class _Rotation(NamedTuple):
     """A Givens rotation, and the length it leaves on the diagonal."""
@@ -206,12 +208,7 @@ def _reorthogonalize_right_cgs2(
         reorth.pointer,
     )
     active_1d = jnp.arange(window) < stored_next
-    zero_proj = jnp.zeros((window,), dtype=v_raw.dtype)
-    buf_conj = jnp.conj(buf_next)
-    proj1 = jnp.where(active_1d, buf_conj @ v_raw, zero_proj)
-    v_mid = v_raw - proj1 @ buf_next
-    proj2 = jnp.where(active_1d, buf_conj @ v_mid, zero_proj)
-    v_orth = v_mid - proj2 @ buf_next
+    _, v_orth = orthogonalize_icgs2(buf_next, v_raw, active_1d)
     if window >= dim_cols:
         v_orth = jnp.where(stored_next >= jnp.int32(dim_cols), jnp.zeros_like(v_orth), v_orth)
     return v_orth, _ReorthState(buffer=buf_next, stored=stored_next, pointer=ptr_next)
