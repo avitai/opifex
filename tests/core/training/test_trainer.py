@@ -748,16 +748,11 @@ class TestJITCompilation:
         x, y = sample_data
         x_batch, y_batch = x[:10], y[:10]
 
-        # Try to JIT compile with jax.jit
+        # JIT compile with jax.jit
         jitted_val = jax.jit(trainer.validation_step)
-
-        try:
-            loss, metrics = jitted_val(x_batch, y_batch)
-            assert isinstance(loss, jax.Array)
-            assert isinstance(metrics, dict)
-        except Exception as e:
-            # If jax.jit doesn't work, that's okay - we'll use nnx.jit
-            pytest.skip(f"jax.jit not compatible: {e}")
+        loss, metrics = jitted_val(x_batch, y_batch)
+        assert isinstance(loss, jax.Array)
+        assert isinstance(metrics, dict)
 
     def test_validation_step_jit_with_nnx(self, mock_model, sample_data):
         """Test that validation_step can be JIT compiled with nnx.jit."""

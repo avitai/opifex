@@ -379,8 +379,7 @@ class TestJITCompatibility:
         ]
 
         for pde_name in advanced_pdes:
-            if pde_name not in PDEResidualRegistry.list():
-                pytest.skip(f"PDE {pde_name} not registered yet")
+            assert pde_name in PDEResidualRegistry.list(), f"PDE {pde_name} must be registered"
 
             pde_fn = PDEResidualRegistry.get(pde_name)
 
@@ -417,8 +416,7 @@ class TestJITCompatibility:
     def test_vmap_compatibility(self):
         """Advanced PDEs should work with vmap."""
         # Test with time-dependent Schrödinger (simplest)
-        if "schrodinger_td" not in PDEResidualRegistry.list():
-            pytest.skip("schrodinger_td not registered")
+        assert "schrodinger_td" in PDEResidualRegistry.list()
 
         def test_model(x):
             return jnp.ones_like(x[..., 0])
@@ -528,8 +526,7 @@ class TestPerformance:
 
     def test_tdse_performance(self):
         """TDSE should compile and run efficiently."""
-        if "schrodinger_td" not in PDEResidualRegistry.list():
-            pytest.skip("schrodinger_td not registered")
+        assert "schrodinger_td" in PDEResidualRegistry.list()
 
         def test_model(x):
             return jnp.exp(-(x[..., 0] ** 2))

@@ -494,6 +494,7 @@ python_classes = ["Test*"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 testpaths = ["tests"]
+xfail_strict = true
 
 [tool.pytest_env]
 # D: prefix = set as default only (don't override existing env vars from activate.sh/.opifex.env)
