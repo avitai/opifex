@@ -172,17 +172,19 @@ def signed_lower_residual_score(
 def effective_sample_size(weights: jax.Array) -> jax.Array:
     """Kish's effective sample size ``(sum w_i)^2 / sum w_i^2`` with underflow-safe scaling.
 
-    Rescales weights by ``stop_gradient(max(|w|))`` before squaring so tiny normal
-    positive weights (down to ``finfo(dtype).tiny``, e.g. ``1e-35`` in ``float32``) never
-    underflow ``w^2`` to ``0`` and large weights (up to ``finfo(dtype).max``) never
-    overflow, while remaining exact on uniform weights, returning ``0.0`` for empty or
-    all-zero weights, and propagating ``NaN`` inputs.
+    Defined for finite, non-negative weights. Rescales weights by the largest finite
+    magnitude ``stop_gradient(max(|w_finite|))`` before squaring so tiny normal positive
+    weights (down to ``finfo(dtype).tiny``, e.g. ``1e-35`` in ``float32``) never underflow
+    ``w^2`` to ``0`` and large finite weights (up to ``finfo(dtype).max``) never overflow,
+    while remaining exact on uniform weights, returning ``0.0`` for empty or all-zero
+    weights, and returning ``NaN`` when any weight is ``±inf`` or ``NaN``.
 
     Args:
-        weights: Calibration weights.
+        weights: Finite, non-negative calibration weights.
 
     Returns:
-        Scalar ``jax.Array`` in ``[0, n]`` (``0.0`` when weights are empty or all zero).
+        Scalar ``jax.Array`` in ``[0, n]`` (``0.0`` when weights are empty or all zero;
+        ``NaN`` when any weight is non-finite).
     """
     w = weights if isinstance(weights, jax.Array) else jnp.asarray(weights)
     dtype = working_float_dtype(w.dtype)
@@ -191,17 +193,14 @@ def effective_sample_size(weights: jax.Array) -> jax.Array:
     if w_f.size == 0:
         return zero
     one = jnp.ones((), dtype=dtype)
-    has_nan = jnp.any(jnp.isnan(w_f))
-    w_clean = jnp.where(has_nan, zero, w_f)
-    max_abs = jnp.max(jnp.abs(w_clean))
-    pos = max_abs > zero
-    safe_scale = jax.lax.stop_gradient(jnp.where(pos, max_abs, one))
-    scaled = jnp.where(pos, w_clean / safe_scale, zero)
+    finite_abs = jnp.where(jnp.isfinite(w_f), jnp.abs(w_f), zero)
+    max_abs = jnp.max(finite_abs)
+    safe_scale = jax.lax.stop_gradient(jnp.where(max_abs > zero, max_abs, one))
+    scaled = w_f / safe_scale
     sum_w = jnp.sum(scaled)
     sum_sq = jnp.sum(scaled * scaled)
-    has_mass = sum_sq > zero
-    ess = jnp.where(has_mass, (sum_w * sum_w) / jnp.where(has_mass, sum_sq, one), zero)
-    return jnp.where(has_nan, jnp.sum(w_f), ess)
+    has_mass = ~(sum_sq <= zero)
+    return jnp.where(has_mass, (sum_w * sum_w) / jnp.where(has_mass, sum_sq, one), zero)
 
 
 def _require_valid_weights(calibration_weights: jax.Array, w_test_arr: jax.Array) -> None:

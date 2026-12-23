@@ -80,7 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a one-sided headroom-exponent `"monotone"` variant signaling infeasible targets as `NaN`.
 - `opifex.uncertainty.conformal.time_series`: added closed-loop `ConformalPID` using exact
   integer miscoverage counts, published log-time tangent saturation (`saturation_fn_log` /
-  `mytan`), proportional `lr_scale`, and direct `last_threshold` prediction, plus unclipped
+  `mytan`), non-negative finite proportional `lr_scale` (skipping negative or non-finite
+  scales and non-finite scorecasts), and direct `last_threshold` prediction, plus unclipped
   deterministic weighted-mean `DtACI` (`dtaci_init`, `dtaci_update`) with published defaults.
 - `opifex.physics.solvers.wave` and `opifex.physics.solvers.helmholtz`: added k-space
   pseudospectral acoustic wave solvers with exact homogeneous initialization, traceable `dt`
@@ -134,10 +135,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `opifex.uncertainty.gp.kernels`: delegated primal evaluation and removed the zero-lag
   `jnp.maximum` subgradient kink in Matérn-3/2 and Matérn-5/2 `custom_jvp` rules so 2nd- and
   4th-order zero-lag autodiff matches closed-form derivatives.
-- `opifex.uncertainty.conformal.scores`: rescaled `effective_sample_size` by
-  `stop_gradient(max(|w|))` so tiny normal and large weights (`1e-35` to `3e38` in `float32`)
-  do not underflow or overflow while staying exact on uniform weights, handling empty weights,
-  and preserving `NaN` propagation.
+- `opifex.uncertainty.conformal.scores`: rescaled `effective_sample_size` by the largest
+  finite magnitude `stop_gradient(max(|w_finite|))` so tiny normal and large finite weights
+  (`1e-35` to `3e38` in `float32`) do not underflow or overflow while staying exact on
+  uniform weights, returning `0.0` on empty/all-zero weights, and returning `NaN` on
+  `±inf` or `NaN` weights.
 - `opifex.core.quantum.dft`: switched Löwdin orthogonalization and Fock diagonalization to
   `opifex.linalg.safe_eigh` so first-order gradients stay finite across degenerate molecular
   orbitals.
