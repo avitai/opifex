@@ -264,7 +264,7 @@ class AmortizedFourierNeuralOperator(nnx.Module):
 
             # Optional layer normalization
             if use_layer_norm:
-                norm = nnx.LayerNorm(hidden_channels, rngs=rngs)
+                norm = nnx.LayerNorm(hidden_channels, use_fast_variance=False, rngs=rngs)
                 setattr(self, f"norm_{i}", norm)
 
         # Output projection

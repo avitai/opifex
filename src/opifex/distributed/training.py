@@ -56,7 +56,7 @@ def create_distributed_train_step(
 
     Example::
 
-        mesh = jax.make_mesh((4,), ("data",))
+        mesh = jax.make_mesh((4,), ("data",), axis_types=(jax.sharding.AxisType.Auto,))
         train_step = create_distributed_train_step(my_loss_fn)
 
         with jax.set_mesh(mesh):
@@ -115,7 +115,7 @@ def create_sharded_model(
 
     Example::
 
-        mesh = jax.make_mesh((4,), ("data",))
+        mesh = jax.make_mesh((4,), ("data",), axis_types=(jax.sharding.AxisType.Auto,))
         model = create_sharded_model(MyPDEModel, mesh, features=64)
     """
     with jax.set_mesh(mesh):

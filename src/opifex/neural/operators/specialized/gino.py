@@ -359,7 +359,7 @@ class GINOBlock(nnx.Module):
             )
 
         # Normalization
-        self.norm = nnx.LayerNorm(out_channels, rngs=rngs)
+        self.norm = nnx.LayerNorm(out_channels, use_fast_variance=False, rngs=rngs)
 
     def _spectral_conv(self, x: jax.Array) -> jax.Array:
         """Apply spectral convolution with proper shape handling."""

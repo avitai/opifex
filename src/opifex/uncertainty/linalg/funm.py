@@ -94,20 +94,21 @@ def funm_arnoldi(
 ) -> jax.Array:
     """Compute ``matfun(A) @ init_vec`` via Arnoldi for general square ``A``.
 
-    Pipeline: Arnoldi → Hessenberg ``H`` → dense ``f(H)`` via
-    eigendecomposition → lift. Eigenvalues of ``H`` may be complex; the
-    dense ``f`` is taken via ``jnp.linalg.eig`` and reconstruction uses
-    the right-eigenvector matrix.
+    Pipeline: Arnoldi → Hessenberg ``H`` → dense ``f(H)`` via Schur–Parlett
+    (:func:`jax.scipy.linalg.funm`) → lift. Works stably on non-normal and
+    near-defective matrices where naive eigendecomposition fails.
     """
     length = jnp.linalg.norm(init_vec)
     basis, hessenberg = arnoldi_hessenberg(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
-    eigvals, eigvecs = jnp.linalg.eig(hessenberg)
-    transformed = eigvecs @ jnp.diag(matfun(eigvals)) @ jnp.linalg.inv(eigvecs)
-    e1 = jnp.eye(num_matvecs)[0, :]
-    result = length * (basis @ (transformed @ e1))
-    return result.real
+    transformed_raw = jax.scipy.linalg.funm(hessenberg, matfun, disp=True)
+    transformed = transformed_raw[0] if isinstance(transformed_raw, tuple) else transformed_raw
+    e1 = jnp.eye(num_matvecs, dtype=transformed.dtype)[0, :]
+    result = length * (basis.astype(transformed.dtype) @ (transformed @ e1))
+    if jnp.iscomplexobj(init_vec):
+        return result.astype(init_vec.dtype)
+    return result.real.astype(init_vec.dtype)
 
 
 def funm_chebyshev(

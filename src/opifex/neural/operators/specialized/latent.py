@@ -125,12 +125,20 @@ class LatentNeuralOperator(nnx.Module):
 
         # Layer normalization
         self.encoder_norms = nnx.List(
-            [nnx.LayerNorm(num_features=latent_dim, rngs=rngs) for _ in range(num_encoder_layers)]
+            [
+                nnx.LayerNorm(num_features=latent_dim, use_fast_variance=False, rngs=rngs)
+                for _ in range(num_encoder_layers)
+            ]
         )
         self.decoder_norms = nnx.List(
-            [nnx.LayerNorm(num_features=latent_dim, rngs=rngs) for _ in range(num_decoder_layers)]
+            [
+                nnx.LayerNorm(num_features=latent_dim, use_fast_variance=False, rngs=rngs)
+                for _ in range(num_decoder_layers)
+            ]
         )
-        self.latent_norm = nnx.LayerNorm(num_features=latent_dim, rngs=rngs)
+        self.latent_norm = nnx.LayerNorm(
+            num_features=latent_dim, use_fast_variance=False, rngs=rngs
+        )
 
         # Dropout
         self.dropout: nnx.Dropout | None
