@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from substrax.solver import is_successful
+from substrax.solver import is_successful, Status
 
 from opifex.solvers.imex_ark import (
     _ARS343_TABLEAU,
@@ -92,15 +92,13 @@ def test_imex_tableaux_order_coupling_and_stiff_accuracy(
         (SIL3, 2.0),
     ],
 )
-def test_imex_empirical_convergence_order_coupled_stiff_problem(
+def test_imex_empirical_convergence_order_coupled_problem(
     method_cls: type[ARS343 | KenCarp3 | KenCarp4 | SIL3],
     expected_order: float,
 ) -> None:
-    """Each IMEX-ARK solver attains its theoretical order on a coupled nonlinear stiff ODE."""
+    """Each IMEX-ARK solver attains its classical order on a coupled nonlinear ODE."""
     with jax.enable_x64(True):
-        # Coupled stiff/non-stiff system:
-        # y0' = -0.3 * y0 + 0.2 * sin(y1)  (explicit)
-        # y1' = -10.0 * (y1 - cos(t)) - sin(t) (implicit stiff relaxation to cos(t))
+
         def f_exp(_t: jax.Array, y: jax.Array, _args: object) -> jax.Array:
             return jnp.array([-0.3 * y[0] + 0.2 * jnp.sin(y[1]), 0.0], dtype=y.dtype)
 
@@ -132,45 +130,80 @@ def test_imex_empirical_convergence_order_coupled_stiff_problem(
         assert observed_order >= expected_order - 0.15
 
 
-def test_imex_neumaier_carry_prevents_float32_long_horizon_stalling() -> None:
-    """Neumaier compensated carry prevents float32 stalling when dy < 0.5 * ulp(y)."""
-    # y0 = 1000.0 has ulp(1000.0) = 6.1e-5 in float32; per-step dy = 1e-6 stalls completely
-    # without compensation over 10_000 steps (exact delta = 0.01).
-    y0 = jnp.array([1000.0], dtype=jnp.float32)
+def test_imex_stiff_prothero_robinson_and_newton_max_iters_reporting() -> None:
+    """Stiff Prothero-Robinson (lambda=-1e4) stays accurate and unconverged Newton sets MAX_ITERS."""
+    with jax.enable_x64(True):
+        # 1. Genuinely stiff Prothero-Robinson: y' = -1e4 * (y - cos(t)) - sin(t), y(0) = 1.
+        lam = -1.0e4
+        sol_pr = solve_imex_ode(
+            lambda _t, y, _a: jnp.zeros_like(y),
+            lambda t, y, _a: lam * (y - jnp.cos(t)) - jnp.sin(t),
+            jnp.array([1.0], dtype=jnp.float64),
+            t0=0.0,
+            t1=1.0,
+            method=KenCarp3(num_steps=64, newton_iterations=4),
+        )
+        assert bool(is_successful(sol_pr.status))
+        assert abs(float(sol_pr.fields["y"][-1, 0]) - float(np.cos(1.0))) < 1e-4
 
-    def f_exp(_t: jax.Array, y: jax.Array, _args: object) -> jax.Array:
-        return jnp.full_like(y, 1.0e-3)
+        # 2. Stiff van der Pol (eps=1e-3) with newton_iterations=1 fails to converge -> MAX_ITERS.
+        eps = 1.0e-3
 
-    def f_imp(_t: jax.Array, y: jax.Array, _args: object) -> jax.Array:
-        return jnp.zeros_like(y)
+        def vdp_exp(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return jnp.array([y[1], 0.0], dtype=y.dtype)
 
-    sol_comp = jax.jit(
-        lambda u0: solve_imex_ode(
+        def vdp_imp(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return jnp.array([0.0, ((1.0 - y[0] ** 2) * y[1] - y[0]) / eps], dtype=y.dtype)
+
+        sol_unconv = solve_imex_ode(
+            vdp_exp,
+            vdp_imp,
+            jnp.array([2.0, 0.0], dtype=jnp.float64),
+            t0=0.0,
+            t1=0.5,
+            method=KenCarp3(num_steps=32, newton_iterations=1),
+        )
+        assert int(sol_unconv.status) == int(Status.MAX_ITERS)
+
+
+def test_imex_matrix_free_gmres_matches_dense_on_1d_heat_reaction() -> None:
+    """Matrix-free ``linear_solver='gmres'`` matches ``linear_solver='dense'`` on a PDE grid."""
+    with jax.enable_x64(True):
+        n = 64
+        dx = 1.0 / n
+        x = jnp.arange(n, dtype=jnp.float64) * dx
+        y0 = jnp.sin(2.0 * np.pi * x)
+
+        def f_exp(_t: jax.Array, u: jax.Array, _a: object) -> jax.Array:
+            return 0.5 * u * (1.0 - u)
+
+        def f_imp(_t: jax.Array, u: jax.Array, _a: object) -> jax.Array:
+            return 0.05 * (jnp.roll(u, -1) - 2.0 * u + jnp.roll(u, 1)) / (dx * dx)
+
+        sol_dense = solve_imex_ode(
             f_exp,
             f_imp,
-            u0,
+            y0,
             t0=0.0,
-            t1=10.0,
-            method=KenCarp3(num_steps=10_000, newton_iterations=1, compensated=True),
+            t1=0.1,
+            method=KenCarp3(num_steps=16, linear_solver="dense"),
         )
-    )(y0)
-    sol_plain = jax.jit(
-        lambda u0: solve_imex_ode(
+        sol_gmres = solve_imex_ode(
             f_exp,
             f_imp,
-            u0,
+            y0,
             t0=0.0,
-            t1=10.0,
-            method=KenCarp3(num_steps=10_000, newton_iterations=1, compensated=False),
+            t1=0.1,
+            method=KenCarp3(num_steps=16, linear_solver="gmres"),
         )
-    )(y0)
-
-    assert bool(is_successful(sol_comp.status))
-    delta_comp = float(sol_comp.fields["y"][-1, 0]) - 1000.0
-    delta_plain = float(sol_plain.fields["y"][-1, 0]) - 1000.0
-    assert abs(delta_comp - 0.01) < 1e-4
-    # Positive control: uncompensated float32 stalls to zero increment.
-    assert delta_plain == 0.0
+        assert bool(is_successful(sol_dense.status))
+        assert bool(is_successful(sol_gmres.status))
+        np.testing.assert_allclose(
+            np.asarray(sol_gmres.fields["y"][-1]),
+            np.asarray(sol_dense.fields["y"][-1]),
+            rtol=1e-9,
+            atol=1e-10,
+        )
 
 
 def test_imex_jit_vmap_grad_strict_and_debug_nans() -> None:
@@ -196,25 +229,25 @@ def test_imex_jit_vmap_grad_strict_and_debug_nans() -> None:
     assert grads.dtype == jnp.float32
     assert bool(jnp.all(jnp.isfinite(vals)))
     assert bool(jnp.all(jnp.isfinite(grads)))
-    # Analytical check for y(t) = y0 * exp(-(k + 5) t): d/dk sum(y^2) = -2 t sum(y^2).
     expected_grads = -2.0 * 0.5 * vals
     np.testing.assert_allclose(np.asarray(grads), np.asarray(expected_grads), rtol=1e-4, atol=1e-5)
 
 
-def test_imex_complex_state_keeps_physical_time_real() -> None:
-    """Complex ODE states integrate cleanly while keeping physical time ``t`` real."""
-    y0 = jnp.array([1.0 + 0.5j, -0.25 + 1.0j], dtype=jnp.complex64)
-    sol = jax.jit(
-        lambda u0: solve_imex_ode(
-            lambda t, y, _a: (-1j * (1.0 + 0.1 * t).astype(y.dtype)) * y,
-            lambda _t, y, _a: (-0.5 + 0.0j) * y,
-            u0,
-            t0=jnp.float32(0.0),
-            t1=jnp.float32(1.0),
-            method=KenCarp3(num_steps=32, grid="geometric"),
-        )
-    )(y0)
-    assert bool(is_successful(sol.status))
-    assert sol.fields["y"].dtype == jnp.complex64
-    assert sol.fields["t"].dtype == jnp.float32
-    assert bool(jnp.all(jnp.isfinite(sol.fields["y"])))
+def test_imex_complex_nonholomorphic_state_keeps_physical_time_real() -> None:
+    """Real-split chord-Newton handles non-holomorphic complex ``-200 |y|^2 y`` accurately."""
+    with jax.enable_x64(True):
+        y0 = jnp.array([1.0 + 0.5j, -0.25 + 1.0j], dtype=jnp.complex128)
+        sol = jax.jit(
+            lambda u0: solve_imex_ode(
+                lambda t, y, _a: (-1j * (1.0 + 0.1 * t).astype(y.dtype)) * y,
+                lambda _t, y, _a: -200.0 * (jnp.abs(y) ** 2).astype(y.dtype) * y,
+                u0,
+                t0=jnp.float64(0.0),
+                t1=jnp.float64(0.1),
+                method=KenCarp3(num_steps=64, newton_iterations=10),
+            )
+        )(y0)
+        assert bool(is_successful(sol.status))
+        assert sol.fields["y"].dtype == jnp.complex128
+        assert sol.fields["t"].dtype == jnp.float64
+        assert bool(jnp.all(jnp.isfinite(sol.fields["y"])))

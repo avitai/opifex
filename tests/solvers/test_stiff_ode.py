@@ -542,7 +542,7 @@ def test_stiff_linear_system_exact_expm_values_and_analytical_gradients(
     with jax.enable_x64(enable_x64):
         idx_arr = jnp.arange(grid_count + 1, dtype=jnp.int32)
         grid_ts = jax.vmap(
-            lambda idx: stiff_mod._grid_time_at_index(
+            lambda idx: stiff_mod.grid_time_at_index(
                 idx,
                 jnp.asarray(0.0, dtype=dtype),
                 jnp.asarray(1.0, dtype=dtype),
@@ -641,7 +641,7 @@ def test_stiff_linear_system_expm_refinement_monotonicity(factory: type) -> None
     with jax.enable_x64(True):
         idx_arr = jnp.arange(grid_count + 1, dtype=jnp.int32)
         grid_ts = jax.vmap(
-            lambda idx: stiff_mod._grid_time_at_index(
+            lambda idx: stiff_mod.grid_time_at_index(
                 idx,
                 jnp.float64(0.0),
                 jnp.float64(1.0),

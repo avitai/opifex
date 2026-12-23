@@ -1,4 +1,4 @@
-r"""Tableau-driven IMEX Additive Runge-Kutta (ARK) solvers with compensated state carry.
+r"""Tableau-driven IMEX Additive Runge-Kutta (ARK) solvers.
 
 Integrates partitioned stiff/non-stiff initial-value problems
 
@@ -7,28 +7,37 @@ Integrates partitioned stiff/non-stiff initial-value problems
     \frac{\mathrm{d}y}{\mathrm{d}t} = f_E(t, y, \theta) + f_I(t, y, \theta),
     \quad y(t_0) = y_0, \quad t \in [t_0, t_1]
 
-entirely in JAX on top of :func:`opifex.core.solver.integrate` (:func:`jax.lax.scan` +
-per-step :func:`jax.checkpoint` discretize-then-optimize reverse-mode AD).
+entirely in JAX on top of :func:`opifex.solvers.stiff_ode.execute_stiff_scan`
+(:func:`jax.lax.scan` + per-step :func:`jax.checkpoint` discretize-then-optimize
+reverse-mode AD).
 
 Four published stiffly accurate, L-stable (:math:`R_I(\infty) = 0`) IMEX-ARK schemes
 are provided from their exact published Butcher tableaux:
 
-* :class:`ARS343` — Ascher, Ruuth & Spiteri (1997, §2.8) 4-stage, 3rd-order SDIRK-IMEX
-  scheme (3 implicit stages, skips :math:`f_I(t_n, y_n)` because column 0 of :math:`A^I`
-  is identically zero).
+* :class:`ARS343` — Ascher, Ruuth & Spiteri (1997, §2.8) 4-stage, classical order 3
+  (implicit stage order 1) SDIRK-IMEX scheme (skips :math:`f_I(t_n, y_n)` because
+  column 0 of :math:`A^I` is identically zero).
 * :class:`KenCarp3` — Kennedy & Carpenter (2003, Table C.1) ``ARK3(2)4L[2]SA`` 4-stage,
-  3rd-order (implicit stage order 2) ESDIRK-IMEX scheme.
+  classical order 3 (implicit stage order 2) ESDIRK-IMEX scheme.
 * :class:`KenCarp4` — Kennedy & Carpenter (2003, Table C.2) ``ARK4(3)6L[2]SA`` 6-stage,
-  4th-order (implicit stage order 2) ESDIRK-IMEX scheme (:math:`\gamma = 1/4`).
-* :class:`SIL3` — Whitaker & Kar (2013) 4-stage FSAL EDIRK-IMEX scheme (3rd-order for
-  linear autonomous explicit terms, 2nd-order nonlinear; distinct implicit diagonals
-  :math:`(0, \tfrac{1}{6}, \tfrac{1}{3}, \tfrac{1}{4})`).
+  classical order 4 (implicit stage order 2) ESDIRK-IMEX scheme (:math:`\gamma = 1/4`).
+* :class:`SIL3` — Whitaker & Kar (2013) 4-stage FSAL EDIRK-IMEX scheme (classical order 3
+  for linear autonomous explicit terms, order 2 nonlinear, implicit stage order 1; distinct
+  implicit diagonals :math:`(0, \tfrac{1}{6}, \tfrac{1}{3}, \tfrac{1}{4})`).
+
+Note on stiff order reduction: on strongly stiff non-autonomous systems (such as
+Prothero-Robinson with :math:`|h\lambda| \gg 1`), ESDIRK/SDIRK schemes exhibit
+stage-order reduction toward their implicit stage order (order 2 for ``KenCarp3`` and
+``KenCarp4``, order 1 for ``ARS343`` and ``SIL3``).
 
 Implicit stages are solved in dimensionless :math:`f_I`-space using simplified chord-Newton
-iterations reusing a single step Jacobian (and single LU factorization for shared-diagonal
-schemes). Stage increments are accumulated before adding to :math:`y_n`, and steps update
-state with Neumaier (1974) compensated summation ``(y, c)`` so small updates never stall
-in ``float32``.
+iterations with either a dense LU factorization (``linear_solver="dense"``) or matrix-free
+Krylov solves via :func:`opifex.core.solver.implicit.gmres_tangent_solve`
+(``linear_solver="gmres"``). Complex states solve the chord-Newton linear system in their
+real-split view so non-holomorphic implicit fields (e.g. ``-200 |y|^2 y``) are handled
+without assuming :math:`\mathbb{C}`-linearity. Each implicit stage checks its post-Newton
+residual and reports :attr:`substrax.solver.Status.MAX_ITERS` if any stage fails to meet
+``(newton_rtol, newton_atol)``.
 
 References:
     * Ascher, U. M., Ruuth, S. J., & Spiteri, R. J. (1997). "Implicit-explicit
@@ -38,33 +47,42 @@ References:
       convection-diffusion-reaction equations." *Appl. Numer. Math.* 44(1-2), 139-181.
     * Whitaker, J. S., & Kar, S. K. (2013). "Implicit-explicit Runge-Kutta methods for
       fast-slow wave problems." *Mon. Wea. Rev.* 141(10), 3426-3434.
-    * Neumaier, A. (1974). "Rundungsfehleranalyse einiger Verfahren zur Summation
-      endlicher Summen." *Z. Angew. Math. Mech.* 54(1), 39-51.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Final, TYPE_CHECKING
+from typing import Any, Final, Literal, TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
-import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
-from substrax.solver import Status
 
-from opifex.core.solver.implicit import cast_inexact_pytree, infer_inexact_dtype
-from opifex.core.solver.integrate import FINAL_STATE, integrate, Snapshots
+from opifex.core.solver.implicit import (
+    cast_inexact_pytree,
+    gmres_tangent_solve,
+    infer_inexact_dtype,
+)
+from opifex.core.solver.integrate import FINAL_STATE, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
-from opifex.core.solver.solution import Solution
-from opifex.solvers.stiff_ode import _grid_time_at_index, _validate_stiff_schedule, GridKind
+from opifex.solvers.stiff_ode import (
+    execute_stiff_scan,
+    GridKind,
+    StiffScanSchedule,
+    validate_stiff_schedule,
+)
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from opifex.core.solver.solution import Solution
+
+
+LinearSolverKind = Literal["dense", "gmres"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -264,22 +282,62 @@ class SplitInitialValueProblem(Problem):
     args: Any = None
 
 
-def _neumaier_add(
-    total: jax.Array,
-    comp: jax.Array,
-    increment: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Neumaier (1974) compensated summation ``(total + increment, updated_comp)``."""
-    next_total = total + increment
-    next_comp = comp + jnp.where(
-        jnp.abs(total) >= jnp.abs(increment),
-        (total - next_total) + increment,
-        (increment - next_total) + total,
+def _to_real_split(vec: jax.Array) -> jax.Array:
+    """View a complex vector ``(n,)`` as a real vector ``(2n,)``; pass real vectors through."""
+    if jnp.iscomplexobj(vec):
+        return jnp.concatenate([jnp.real(vec), jnp.imag(vec)], axis=0)
+    return vec
+
+
+def _from_real_split(vec_real: jax.Array, is_complex: bool) -> jax.Array:
+    """Invert :func:`_to_real_split` back to the state's native dtype."""
+    if is_complex:
+        half = vec_real.shape[0] // 2
+        return jax.lax.complex(vec_real[:half], vec_real[half:])
+    return vec_real
+
+
+def _make_stage_linear_solver(
+    lin_im_real: Callable[[jax.Array], jax.Array],
+    dt_real: jax.Array,
+    *,
+    tableau: ImexArkTableau,
+    real_dim: int,
+    real_dtype: jnp.dtype,
+    linear_solver: LinearSolverKind,
+) -> Callable[[float, jax.Array], jax.Array]:
+    """Build a per-stage solver for ``(I - dt * a_ii * J) delta = residual`` in real view."""
+    if linear_solver == "gmres":
+
+        def _solve_gmres(diag_a: float, rhs_real: jax.Array) -> jax.Array:
+            dt_diag = dt_real * jnp.asarray(diag_a, dtype=real_dtype)
+            return gmres_tangent_solve(lambda v: v - dt_diag * lin_im_real(v), rhs_real)
+
+        return _solve_gmres
+
+    eye = jnp.eye(real_dim, dtype=real_dtype)
+    jac = jax.vmap(lin_im_real, out_axes=-1)(eye)
+    shared_diags = set(tableau.diag_implicit[1:])
+    shared_lu = (
+        jsp_linalg.lu_factor(
+            eye - (dt_real * jnp.asarray(next(iter(shared_diags)), dtype=real_dtype)) * jac
+        )
+        if len(shared_diags) == 1
+        else None
     )
-    return next_total, next_comp
+
+    def _solve_dense(diag_a: float, rhs_real: jax.Array) -> jax.Array:
+        lu_piv = (
+            shared_lu
+            if shared_lu is not None
+            else jsp_linalg.lu_factor(eye - (dt_real * jnp.asarray(diag_a, dtype=real_dtype)) * jac)
+        )
+        return jsp_linalg.lu_solve(lu_piv, rhs_real)
+
+    return _solve_dense
 
 
-def _imex_stage_increment(
+def _imex_single_step(  # noqa: PLR0913
     explicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
     implicit_vec: Callable[[jax.Array, jax.Array], jax.Array],
     t_curr: jax.Array,
@@ -288,26 +346,42 @@ def _imex_stage_increment(
     *,
     tableau: ImexArkTableau,
     newton_iterations: int,
-) -> jax.Array:
-    """Compute one increment-space IMEX-ARK step delta ``y_{n+1} - y_n``."""
-    dt = (t_next - t_curr).astype(y_k.dtype)
-    t_dtype = t_curr.dtype
+    newton_rtol: float,
+    newton_atol: float,
+    linear_solver: LinearSolverKind,
+) -> tuple[jax.Array, jax.Array]:
+    """Advance one IMEX-ARK step and return ``(y_next, all_stages_converged)``."""
     dtype = y_k.dtype
-    dim = y_k.shape[0]
-    eye = jnp.eye(dim, dtype=dtype)
+    is_complex = bool(jnp.iscomplexobj(y_k))
+    real_dtype = jnp.finfo(dtype).dtype
+    dt_real = (t_next - t_curr).astype(real_dtype)
+    dt = dt_real.astype(dtype)
+    t_dtype = t_curr.dtype
     zero_vec = jnp.zeros_like(y_k)
 
     k_exp: list[jax.Array] = [explicit_vec(t_curr, y_k)]
-    f_im0, lin_im = jax.linearize(lambda u: implicit_vec(t_curr, u), y_k)
-    jac = jax.vmap(lin_im, out_axes=-1)(eye)
+    # Linearize in the real-split view so non-holomorphic complex f_I works identically.
+    y_real = _to_real_split(y_k)
+    f_im0_real, lin_im_real = jax.linearize(
+        lambda u_r: _to_real_split(implicit_vec(t_curr, _from_real_split(u_r, is_complex))),
+        y_real,
+    )
+    f_im0 = _from_real_split(f_im0_real, is_complex)
     k_imp: list[jax.Array] = [f_im0 if tableau.explicit_first_stage else zero_vec]
 
-    shared_diags = set(tableau.diag_implicit[1:])
-    shared_lu = (
-        jsp_linalg.lu_factor(eye - (dt * jnp.asarray(next(iter(shared_diags)), dtype=dtype)) * jac)
-        if len(shared_diags) == 1
-        else None
+    stage_solve = _make_stage_linear_solver(
+        lin_im_real,
+        dt_real,
+        tableau=tableau,
+        real_dim=y_real.shape[0],
+        real_dtype=real_dtype,
+        linear_solver=linear_solver,
     )
+
+    rtol_r = jnp.asarray(newton_rtol, dtype=real_dtype)
+    atol_r = jnp.asarray(newton_atol, dtype=real_dtype)
+    one_r = jnp.ones((), dtype=real_dtype)
+    all_converged = jnp.asarray(True)
 
     num_stages = len(tableau.c_nodes)
     for stage_idx in range(1, num_stages):
@@ -324,15 +398,21 @@ def _imex_stage_increment(
         t_stage = (
             t_next if node == 1.0 else t_curr + jnp.asarray(node, dtype=t_dtype) * (t_next - t_curr)
         )
-        diag_a = jnp.asarray(tableau.diag_implicit[stage_idx], dtype=dtype)
-        dt_diag = dt * diag_a
-        lu_piv = shared_lu if shared_lu is not None else jsp_linalg.lu_factor(eye - dt_diag * jac)
+        diag_a = tableau.diag_implicit[stage_idx]
+        dt_diag = dt * jnp.asarray(diag_a, dtype=dtype)
 
-        # Seed simplified chord-Newton with the most recent evaluated implicit derivative.
         f_stage = k_imp[-1] if (stage_idx > 1 or tableau.explicit_first_stage) else f_im0
         for _ in range(newton_iterations):
             residual = implicit_vec(t_stage, y_k + (z_base + dt_diag * f_stage)) - f_stage
-            f_stage = f_stage + jsp_linalg.lu_solve(lu_piv, residual)
+            delta_real = stage_solve(diag_a, _to_real_split(residual))
+            f_stage = f_stage + _from_real_split(delta_real, is_complex)
+
+        # Verify stage convergence after the final Newton iterate.
+        final_res = implicit_vec(t_stage, y_k + (z_base + dt_diag * f_stage)) - f_stage
+        res_norm = jnp.linalg.norm(final_res).astype(real_dtype)
+        f_norm = jnp.linalg.norm(f_stage).astype(real_dtype)
+        stage_ok = res_norm <= atol_r + rtol_r * (one_r + f_norm)
+        all_converged = all_converged & stage_ok
 
         k_imp.append(f_stage)
         stage_y = y_k + (z_base + dt_diag * f_stage)
@@ -350,19 +430,21 @@ def _imex_stage_increment(
             delta_y = delta_y + (dt * jnp.asarray(b_e, dtype=dtype)) * k_exp[stage_idx]
         if b_i != 0.0:
             delta_y = delta_y + (dt * jnp.asarray(b_i, dtype=dtype)) * k_imp[stage_idx]
-    return delta_y
+    return y_k + delta_y, all_converged
 
 
 class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
-    """Shared base configuration and compensated scan driver for IMEX-ARK methods."""
+    """Shared base configuration and scan driver for IMEX-ARK methods."""
 
     num_steps: int = struct.field(pytree_node=False, default=128)
     newton_iterations: int = struct.field(pytree_node=False, default=4)
+    newton_rtol: float = struct.field(pytree_node=False, default=1e-6)
+    newton_atol: float = struct.field(pytree_node=False, default=1e-8)
+    linear_solver: LinearSolverKind = struct.field(pytree_node=False, default="dense")
     grid: GridKind = struct.field(pytree_node=False, default="uniform")
     geometric_ratio: float = struct.field(pytree_node=False, default=1e6)
     save: Snapshots = struct.field(pytree_node=False, default=FINAL_STATE)
     checkpoint: bool = struct.field(pytree_node=False, default=True)
-    compensated: bool = struct.field(pytree_node=False, default=True)
 
     def _solve_with_tableau(
         self,
@@ -372,13 +454,14 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
         """Validate hyperparameters and integrate ``problem`` with ``tableau``."""
         if self.newton_iterations < 1:
             raise ValueError(f"newton_iterations must be at least 1, got {self.newton_iterations}")
-        _validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
+        if self.linear_solver not in ("dense", "gmres"):
+            raise ValueError(
+                f"linear_solver must be 'dense' or 'gmres', got {self.linear_solver!r}"
+            )
+        validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
 
         dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
-        time_dtype = jnp.finfo(dtype).dtype
-        y0_vec, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
-        t0 = jnp.asarray(problem.t0, dtype=time_dtype)
-        t1 = jnp.asarray(problem.t1, dtype=time_dtype)
+        _, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
 
         def explicit_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
             dy_flat, _ = ravel_pytree(problem.explicit_field(tau, unravel(u_vec), problem.args))
@@ -388,64 +471,40 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
             dy_flat, _ = ravel_pytree(problem.implicit_field(tau, unravel(u_vec), problem.args))
             return dy_flat.astype(dtype)
 
-        def advance(state: dict[str, jax.Array], index: jax.Array) -> dict[str, jax.Array]:
-            t_curr = _grid_time_at_index(
-                index,
-                t0,
-                t1,
-                num_steps=self.num_steps,
-                grid=self.grid,
-                geometric_ratio=self.geometric_ratio,
-            )
-            t_next = _grid_time_at_index(
-                index + 1,
-                t0,
-                t1,
-                num_steps=self.num_steps,
-                grid=self.grid,
-                geometric_ratio=self.geometric_ratio,
-            )
-            y_eff = state["y"] + state["c"] if self.compensated else state["y"]
-            delta_y = _imex_stage_increment(
+        def step_vec_fn(
+            t_curr: jax.Array, t_next: jax.Array, y_k: jax.Array
+        ) -> tuple[jax.Array, jax.Array]:
+            return _imex_single_step(
                 explicit_vec,
                 implicit_vec,
                 t_curr,
                 t_next,
-                y_eff,
+                y_k,
                 tableau=tableau,
                 newton_iterations=self.newton_iterations,
+                newton_rtol=self.newton_rtol,
+                newton_atol=self.newton_atol,
+                linear_solver=self.linear_solver,
             )
-            if self.compensated:
-                y_next, c_next = _neumaier_add(state["y"], state["c"], delta_y)
-            else:
-                y_next, c_next = state["y"] + delta_y, state["c"]
-            return {"y": y_next, "c": c_next, "t": t_next}
 
-        saved = integrate(
-            advance,
-            {"y": y0_vec, "c": jnp.zeros_like(y0_vec), "t": t0},
-            num_steps=self.num_steps,
-            save=self.save,
-            checkpoint=self.checkpoint,
-        )
-        saved_y_vec = saved["y"] + saved["c"] if self.compensated else saved["y"]
-        saved_y_tree = jax.vmap(unravel)(saved_y_vec)
-        finite_ok = jnp.all(jnp.isfinite(saved_y_vec)) & jnp.all(jnp.isfinite(saved["t"]))
-        status = jnp.where(
-            finite_ok,
-            jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
-            jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
-        )
-        return Solution(
-            fields={"y": saved_y_tree, "t": saved["t"]},
-            metrics={"final_norm": optax.safe_norm(saved_y_vec[-1], 0.0)},
-            status=status,
-            stats={"num_steps": jnp.asarray(self.num_steps, dtype=jnp.int32)},
+        return execute_stiff_scan(
+            problem.y0,
+            problem.t0,
+            problem.t1,
+            step_vec_fn,
+            dtype=dtype,
+            schedule=StiffScanSchedule(
+                num_steps=self.num_steps,
+                grid=self.grid,
+                geometric_ratio=self.geometric_ratio,
+                save=self.save,
+                checkpoint=self.checkpoint,
+            ),
         )
 
 
 class ARS343(_ImexArkMethodBase):
-    """Ascher, Ruuth & Spiteri (1997, §2.8) 4-stage, 3rd-order L-stable SDIRK-IMEX solver."""
+    """Ascher, Ruuth & Spiteri (1997, §2.8) 4-stage, order-3 (stage order 1) SDIRK-IMEX solver."""
 
     def solve(self, problem: SplitInitialValueProblem) -> Solution:
         """Integrate ``problem`` with ARS(3,4,3).
@@ -460,7 +519,7 @@ class ARS343(_ImexArkMethodBase):
 
 
 class KenCarp3(_ImexArkMethodBase):
-    """Kennedy & Carpenter (2003, Table C.1) 4-stage, 3rd-order L-stable ESDIRK-IMEX solver."""
+    """Kennedy & Carpenter (2003, Table C.1) 4-stage, order-3 (stage order 2) ESDIRK-IMEX solver."""
 
     def solve(self, problem: SplitInitialValueProblem) -> Solution:
         """Integrate ``problem`` with KenCarp3 (``ARK3(2)4L[2]SA``).
@@ -475,7 +534,7 @@ class KenCarp3(_ImexArkMethodBase):
 
 
 class KenCarp4(_ImexArkMethodBase):
-    """Kennedy & Carpenter (2003, Table C.2) 6-stage, 4th-order L-stable ESDIRK-IMEX solver."""
+    """Kennedy & Carpenter (2003, Table C.2) 6-stage, order-4 (stage order 2) ESDIRK-IMEX solver."""
 
     def solve(self, problem: SplitInitialValueProblem) -> Solution:
         """Integrate ``problem`` with KenCarp4 (``ARK4(3)6L[2]SA``).
@@ -490,7 +549,7 @@ class KenCarp4(_ImexArkMethodBase):
 
 
 class SIL3(_ImexArkMethodBase):
-    """Whitaker & Kar (2013) 4-stage FSAL L-stable EDIRK-IMEX solver."""
+    """Whitaker & Kar (2013) 4-stage FSAL L-stable EDIRK-IMEX solver (stage order 1)."""
 
     def solve(self, problem: SplitInitialValueProblem) -> Solution:
         """Integrate ``problem`` with SIL3.
@@ -546,6 +605,7 @@ __all__ = [
     "ImexArkTableau",
     "KenCarp3",
     "KenCarp4",
+    "LinearSolverKind",
     "SplitInitialValueProblem",
     "solve_imex_ode",
 ]
