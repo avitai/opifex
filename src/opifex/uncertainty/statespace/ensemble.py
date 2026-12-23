@@ -29,6 +29,7 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 from jax import core as jax_core
+from jax.scipy.linalg import cho_factor, cho_solve
 from substrax.math import safe_root
 
 
@@ -41,82 +42,67 @@ def _matmul(lhs: jax.Array, rhs: jax.Array) -> jax.Array:
 
 
 @jax.custom_jvp
-def _spd_inv_sqrt(mat: jax.Array) -> jax.Array:
-    """Compute symmetric inverse square root ``mat^{-1/2}`` for SPD ``mat``."""
+def _spd_sqrt(mat: jax.Array) -> jax.Array:
+    """Compute symmetric square root ``mat^{1/2}`` for SPD ``mat``."""
     sym = 0.5 * (mat + mat.T)
     eigvals, eigvecs = jnp.linalg.eigh(sym)
-    inv_sqrt_w = jax.lax.rsqrt(eigvals)
-    return _matmul(eigvecs * inv_sqrt_w[None, :], eigvecs.T)
+    return _matmul(eigvecs * jnp.sqrt(eigvals)[None, :], eigvecs.T)
 
 
-def _spd_inv_sqrt_jvp(
+def _spd_sqrt_jvp(
     primals: tuple[jax.Array], tangents: tuple[jax.Array]
 ) -> tuple[jax.Array, jax.Array]:
-    """Division-free Daleckii-Krein JVP for ``f(lambda) = lambda^{-1/2}``.
+    """Arbitrary-order degenerate-safe Lyapunov JVP for ``S = A^{1/2}``.
 
-    For all ``lambda_i, lambda_j > 0`` (including ``lambda_i == lambda_j``):
-    ``f[lambda_i, lambda_j] = -1 / (sqrt(lambda_i * lambda_j) * (sqrt(lambda_i) + sqrt(lambda_j)))``
-    has no eigenvalue-gap denominator.
+    Solves the symmetric Sylvester/Lyapunov equation ``S (dS) + (dS) S = dA``
+    via :func:`jax.lax.custom_linear_solve` with ``eigh(stop_gradient(sym))``
+    in the inner solver, avoiding ``1 / (lambda_i - lambda_j)`` singularities
+    at all differentiation orders.
     """
     (mat,) = primals
     (dmat,) = tangents
     sym = 0.5 * (mat + mat.T)
     dsym = 0.5 * (dmat + dmat.T)
-    eigvals, eigvecs = jnp.linalg.eigh(sym)
+    sqrt_mat = _spd_sqrt(sym)
+    eigvals, eigvecs = jnp.linalg.eigh(jax.lax.stop_gradient(sym))
     sqrt_w = jnp.sqrt(eigvals)
-    inv_sqrt_w = 1.0 / sqrt_w
-    primal_out = _matmul(eigvecs * inv_sqrt_w[None, :], eigvecs.T)
+    denom = sqrt_w[:, None] + sqrt_w[None, :]
 
-    loewner = -1.0 / ((sqrt_w[:, None] * sqrt_w[None, :]) * (sqrt_w[:, None] + sqrt_w[None, :]))
-    d_eig = _matmul(_matmul(eigvecs.T, dsym), eigvecs)
-    tangent_out = _matmul(_matmul(eigvecs, loewner * d_eig), eigvecs.T)
-    return primal_out, tangent_out
+    def _lyap_mv(h: jax.Array) -> jax.Array:
+        return _matmul(sqrt_mat, h) + _matmul(h, sqrt_mat)
+
+    def _lyap_solve(_: Callable[[jax.Array], jax.Array], rhs: jax.Array) -> jax.Array:
+        return _matmul(
+            _matmul(eigvecs, _matmul(_matmul(eigvecs.T, rhs), eigvecs) / denom), eigvecs.T
+        )
+
+    d_sqrt = jax.lax.custom_linear_solve(_lyap_mv, dsym, solve=_lyap_solve, symmetric=True)
+    return sqrt_mat, d_sqrt
 
 
-_spd_inv_sqrt.defjvp(_spd_inv_sqrt_jvp)
+_spd_sqrt.defjvp(_spd_sqrt_jvp)
 
 
-@jax.custom_jvp
+def _spd_inv_sqrt(mat: jax.Array) -> jax.Array:
+    """Compute symmetric inverse square root ``mat^{-1/2}`` for SPD ``mat``."""
+    sqrt_mat = _spd_sqrt(mat)
+    eye = jnp.eye(mat.shape[0], dtype=mat.dtype)
+    return cho_solve(cho_factor(sqrt_mat, lower=True), eye)
+
+
 def _sakov_oke_phi(gram: jax.Array) -> jax.Array:
     """Compute ``phi(gram)`` for PSD ``gram = C C^T`` with ``phi(s) = 1 / (r * (1 + r))``.
 
-    Here ``r = sqrt(1 + max(s, 0))`` so ``(I + C^T C)^{-1/2} = I - C^T phi(C C^T) C``
-    without ever forming or factorizing the ``M x M`` matrix when ``k < M``.
+    Here ``r = sqrt(1 + s)`` so ``r * (1 + r) = r + 1 + s``, giving
+    ``phi(gram) = (I + gram + (I + gram)^{1/2})^{-1}`` via Cholesky solve on the
+    strictly SPD matrix ``I + gram + R >= 2I``, exact to arbitrary AD order at
+    degenerate spectra without forming the ``M x M`` matrix when ``k < M``.
     """
     sym = 0.5 * (gram + gram.T)
-    eigvals, eigvecs = jnp.linalg.eigh(sym)
-    r = jnp.sqrt(1.0 + jnp.maximum(eigvals, 0.0))
-    phi_w = 1.0 / (r * (1.0 + r))
-    return _matmul(eigvecs * phi_w[None, :], eigvecs.T)
-
-
-def _sakov_oke_phi_jvp(
-    primals: tuple[jax.Array], tangents: tuple[jax.Array]
-) -> tuple[jax.Array, jax.Array]:
-    """Division-free Daleckii-Krein JVP for ``phi(s) = 1 / (r * (1 + r))``, ``r = sqrt(1 + s)``.
-
-    Algebraic cancellation of ``(r_i - r_j)`` gives the smooth divided difference
-    ``phi[s_i, s_j] = -(1 + r_i + r_j) / (r_i * r_j * (1 + r_i) * (1 + r_j) * (r_i + r_j))``,
-    exact at ``s_i == s_j == 0`` (``phi'(0) = -3/8``) with zero division by ``s_i - s_j``.
-    """
-    (gram,) = primals
-    (dgram,) = tangents
-    sym = 0.5 * (gram + gram.T)
-    dsym = 0.5 * (dgram + dgram.T)
-    eigvals, eigvecs = jnp.linalg.eigh(sym)
-    r = jnp.sqrt(1.0 + jnp.maximum(eigvals, 0.0))
-    phi_w = 1.0 / (r * (1.0 + r))
-    primal_out = _matmul(eigvecs * phi_w[None, :], eigvecs.T)
-
-    ri = r[:, None]
-    rj = r[None, :]
-    loewner = -(1.0 + ri + rj) / (ri * rj * (1.0 + ri) * (1.0 + rj) * (ri + rj))
-    d_eig = _matmul(_matmul(eigvecs.T, dsym), eigvecs)
-    tangent_out = _matmul(_matmul(eigvecs, loewner * d_eig), eigvecs.T)
-    return primal_out, tangent_out
-
-
-_sakov_oke_phi.defjvp(_sakov_oke_phi_jvp)
+    eye = jnp.eye(gram.shape[0], dtype=gram.dtype)
+    shifted = eye + sym
+    root = _spd_sqrt(shifted)
+    return cho_solve(cho_factor(shifted + root, lower=True), eye)
 
 
 def _apply_observation_operator(
