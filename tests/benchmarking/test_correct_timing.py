@@ -6,80 +6,9 @@ which one slow call does not move.
 """
 
 import time
-from typing import Any
 
 import jax.numpy as jnp
 import pytest
-from calibrax.profiling import CallTiming
-
-
-class TestGPUAccelerationBenchmarking:
-    """Test gpu_acceleration.py benchmarking correctness."""
-
-    def test_cached_test_operation_uses_block_until_ready(self):
-        """The tester waits for every timed call, so the time is the computation's."""
-        from opifex.core.gpu_acceleration import CachedProgressiveTester
-
-        tester = CachedProgressiveTester()
-
-        success, exec_time, error = tester._actual_test_operation("safe_matmul", 512, "float32")
-
-        assert success, f"Test operation failed: {error}"
-
-        # Execution time should be meaningful (not just dispatch)
-        assert exec_time is not None
-        assert exec_time > 1e-5, (
-            f"Timing too fast ({exec_time:.6f}s). "
-            f"Likely missing block_until_ready in warmup or timing loops."
-        )
-
-    def test_cached_test_operation_reports_calibrax_median_of_blocking_calls(self, monkeypatch):
-        """The time is ``time_calls``'s median with its default, blocking, sync.
-
-        A mean of the samples is moved by one slow call, which a shared CI runner
-        produces at will; the median is calibrax's reported figure for that reason.
-        """
-        from opifex.core import gpu_acceleration
-
-        seen: dict[str, Any] = {}
-
-        def spy(func, *args, **kwargs):
-            seen.update(kwargs)
-            return CallTiming(
-                samples_sec=(0.002, 0.003, 0.030),
-                median_sec=0.003,
-                percentiles_sec={50: 0.003},
-                warmup=kwargs.get("warmup", 0),
-            )
-
-        monkeypatch.setattr(gpu_acceleration, "time_calls", spy)
-        tester = gpu_acceleration.CachedProgressiveTester()
-
-        success, exec_time, error = tester._actual_test_operation("safe_matmul", 64, "float32")
-
-        assert success, error
-        assert exec_time == 0.003
-        assert seen.get("sync") is None, "the default sync waits for each result"
-        assert seen["warmup"] == 3
-        assert seen["iterations"] == 10
-
-    def test_benchmark_with_prefetching_uses_block_until_ready(self):
-        """Test that OptimizedGPUManager benchmarking is correct."""
-        from opifex.core.gpu_acceleration import OptimizedGPUManager
-
-        manager = OptimizedGPUManager()
-
-        test_sizes = [64, 128]
-        results = manager.benchmark_with_prefetching(manager.optimal_matrix_multiply, test_sizes)
-
-        assert 64 in results
-        assert 128 in results
-
-        if results[64]["success"] and results[64]["execution_time"] is not None:
-            exec_time = results[64]["execution_time"]
-            assert exec_time > 1e-5, (
-                f"Timing too fast ({exec_time:.6f}s). Missing block_until_ready in benchmark loop."
-            )
 
 
 class TestBenchmarkPipelineCorrectness:

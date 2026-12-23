@@ -17,7 +17,6 @@ import pytest
 from flax import nnx
 
 from opifex.optimization.meta_optimization import (
-    AdaptiveLearningRateScheduler,
     LearnToOptimize,
     MetaOptimizer,
     MetaOptimizerConfig,
@@ -57,49 +56,6 @@ class TestMetaOptimizerConfig:
                 meta_algorithm="invalid_algorithm",
                 base_optimizer="adam",
             )
-
-
-class TestAdaptiveLearningRateScheduler:
-    """Test adaptive learning rate scheduling algorithms."""
-
-    def test_scheduler_initialization(self):
-        """Test adaptive learning rate scheduler initialization."""
-
-        scheduler = AdaptiveLearningRateScheduler(
-            schedule_type="cosine_annealing",
-            initial_lr=1e-3,
-            final_lr=1e-6,
-            adaptation_period=100,
-            warmup_steps=10,
-        )
-
-        assert scheduler.schedule_type == "cosine_annealing"
-        assert scheduler.initial_lr == 1e-3
-        assert scheduler.final_lr == 1e-6
-        assert scheduler.adaptation_period == 100
-        assert scheduler.warmup_steps == 10
-
-    def test_cosine_annealing_schedule(self):
-        """Test cosine annealing learning rate schedule."""
-
-        scheduler = AdaptiveLearningRateScheduler(
-            schedule_type="cosine_annealing",
-            initial_lr=1e-3,
-            final_lr=1e-6,
-            adaptation_period=100,
-        )
-
-        # Test at beginning
-        lr_0 = scheduler.get_learning_rate(step=0)
-        assert jnp.allclose(lr_0, 1e-3, atol=1e-6)
-
-        # Test at middle
-        lr_mid = scheduler.get_learning_rate(step=50)
-        assert 1e-6 < lr_mid < 1e-3
-
-        # Test at end
-        lr_final = scheduler.get_learning_rate(step=100)
-        assert jnp.allclose(lr_final, 1e-6, atol=1e-7)
 
 
 class TestLearnToOptimize:
@@ -170,7 +126,7 @@ class TestMetaOptimizer:
         assert hasattr(meta_opt, "l2o_engine")
         assert hasattr(meta_opt, "warm_start_strategy")
         assert hasattr(meta_opt, "performance_monitor")
-        assert hasattr(meta_opt, "learning_rate_scheduler")
+        assert hasattr(meta_opt, "learning_rate_schedule")
 
     def test_meta_optimization_step(self):
         """Test meta-optimization step execution."""

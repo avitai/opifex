@@ -17,14 +17,6 @@
       "ANN001": 1,
       "D417": 2
     },
-    "src/opifex/core/gpu_acceleration.py": {
-      "ANN002": 1,
-      "ANN201": 1
-    },
-    "src/opifex/core/optimization/fusion_optimizer.py": {
-      "ANN001": 4,
-      "ANN202": 4
-    },
     "src/opifex/core/physics/autodiff_engine.py": {
       "ANN001": 1,
       "ANN202": 1

@@ -16,7 +16,6 @@ Key Features:
 Classes:
     PhysicsLossConfig: Configuration for physics-informed losses
     PhysicsLossComposer: Hierarchical loss composition system
-    AdaptiveWeightScheduler: Dynamic weight scheduling algorithms
     ConservationLawEnforcer: Conservation law constraint enforcement
     ResidualComputer: Physics equation residual computation
     PhysicsInformedLoss: Integrated physics-informed loss system
@@ -28,6 +27,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import jax
 import jax.numpy as jnp
+import optax
 from jax.typing import ArrayLike
 
 from opifex.core.physics.autodiff_engine import AutoDiffEngine
@@ -201,96 +201,35 @@ class PhysicsLossComposer:
         }
 
 
-class AdaptiveWeightScheduler:
-    """Dynamic weight scheduling for physics-informed losses.
-
-    This class implements various scheduling algorithms for dynamically
-    adjusting physics loss weights during training to improve convergence
-    and balance between data fidelity and physics constraints.
-
-    Attributes:
-        schedule_type: Type of scheduling algorithm
-        initial_physics_weight: Initial physics weight
-        final_physics_weight: Final physics weight
-        transition_epochs: Number of epochs for transition
-        step_milestones: Milestones for step scheduling
-    """
-
-    def __init__(
-        self,
-        schedule_type: str = "exponential",
-        initial_physics_weight: float = 0.01,
-        final_physics_weight: float = 1.0,
-        transition_epochs: int = 1000,
-        step_milestones: list[int] | None = None,
-    ) -> None:
-        """Initialize the adaptive weight scheduler.
-
-        Args:
-            schedule_type: Scheduling algorithm type
-            initial_physics_weight: Initial weight value
-            final_physics_weight: Final weight value
-            transition_epochs: Epochs for complete transition
-            step_milestones: Milestones for step scheduling
-        """
-        self.schedule_type = schedule_type
-        self.initial_physics_weight = initial_physics_weight
-        self.final_physics_weight = final_physics_weight
-        self.transition_epochs = transition_epochs
-        self.step_milestones = step_milestones or []
-
-    def get_weight(self, epoch: int) -> jax.Array:
-        """Get physics weight for given epoch.
-
-        Args:
-            epoch: Current training epoch
-
-        Returns:
-            Physics weight for current epoch
-        """
-        epoch_arr = jnp.array(epoch)
-        transition_epochs = jnp.array(self.transition_epochs)
-
-        # Clamp epoch to transition range
-        t = jnp.clip(epoch_arr / transition_epochs, 0.0, 1.0)
-
-        if self.schedule_type == "linear":
-            weight = (
-                self.initial_physics_weight
-                + (self.final_physics_weight - self.initial_physics_weight) * t
-            )
-        elif self.schedule_type == "exponential":
-            # Exponential schedule: w(t) = w_0 * (w_f/w_0)^t
-            ratio = self.final_physics_weight / self.initial_physics_weight
-            weight = self.initial_physics_weight * (ratio**t)
-        elif self.schedule_type == "step":
-            weight = self._compute_step_schedule(epoch_arr)
-        else:
-            # Default to constant weight
-            weight = jnp.array(self.initial_physics_weight)
-
-        return weight
-
-    def _compute_step_schedule(self, epoch: jax.Array) -> jax.Array:
-        """Compute step-wise weight schedule.
-
-        Args:
-            epoch: Current epoch
-
-        Returns:
-            Current weight based on step schedule
-        """
-        if not self.step_milestones:
-            return jnp.array(self.initial_physics_weight)
-
-        weight = jnp.array(self.initial_physics_weight)
-        total_steps = len(self.step_milestones)
-        weight_increment = (self.final_physics_weight - self.initial_physics_weight) / total_steps
-
-        for milestone in self.step_milestones:
-            weight = jnp.where(epoch >= milestone, weight + weight_increment, weight)
-
-        return weight
+def _build_weight_schedule(
+    schedule_type: str,
+    *,
+    initial_weight: float,
+    final_weight: float = 1.0,
+    transition_epochs: int = 1000,
+    step_milestones: Sequence[int] | None = None,
+) -> optax.Schedule:
+    """Build an ``optax.Schedule`` mapping training epoch to physics loss weight."""
+    if schedule_type == "linear":
+        return optax.linear_schedule(
+            init_value=initial_weight,
+            end_value=final_weight,
+            transition_steps=transition_epochs,
+        )
+    if schedule_type == "exponential" and initial_weight > 0.0:
+        return optax.exponential_decay(
+            init_value=initial_weight,
+            transition_steps=transition_epochs,
+            decay_rate=final_weight / initial_weight,
+            end_value=final_weight,
+        )
+    if schedule_type == "step" and step_milestones:
+        milestones = sorted(step_milestones)
+        n = len(milestones)
+        increment = (final_weight - initial_weight) / n
+        levels = [optax.constant_schedule(initial_weight + increment * i) for i in range(n + 1)]
+        return optax.join_schedules(schedules=levels, boundaries=milestones)
+    return optax.constant_schedule(initial_weight)
 
 
 @runtime_checkable
@@ -885,15 +824,15 @@ class PhysicsInformedLoss:
         self.composer = PhysicsLossComposer(config)
 
         if config.adaptive_weighting:
-            self.weight_scheduler: AdaptiveWeightScheduler | None = AdaptiveWeightScheduler(
-                schedule_type=config.weight_schedule,
-                initial_physics_weight=config.physics_loss_weight,
-                final_physics_weight=1.0,
+            self.weight_schedule: optax.Schedule | None = _build_weight_schedule(
+                config.weight_schedule,
+                initial_weight=config.physics_loss_weight,
+                final_weight=1.0,
                 transition_epochs=1000,
                 step_milestones=config.step_milestones,
             )
         else:
-            self.weight_scheduler: AdaptiveWeightScheduler | None = None
+            self.weight_schedule = None
 
         if config.conservation_weights:
             self.conservation_enforcer: ConservationLawEnforcer | None = ConservationLawEnforcer(
@@ -1123,12 +1062,10 @@ class PhysicsInformedLoss:
 
     def _get_effective_composer(self, epoch: int) -> PhysicsLossComposer:
         """Get effective composer with updated weights for current epoch."""
-        if self.weight_scheduler is None:
+        if self.weight_schedule is None:
             return self.composer
 
-        current_physics_weight = self.weight_scheduler.get_weight(epoch)
-        # Convert JAX array to float for config
-        current_physics_weight_float = float(current_physics_weight)
+        current_physics_weight_float = float(jnp.asarray(self.weight_schedule(epoch)))
 
         # Update config for this computation
         effective_config = PhysicsLossConfig(
@@ -1185,13 +1122,12 @@ class PhysicsInformedLoss:
         Returns:
             Current physics weight
         """
-        if self.weight_scheduler is not None:
-            return self.weight_scheduler.get_weight(self.current_epoch)
+        if self.weight_schedule is not None:
+            return jnp.asarray(self.weight_schedule(self.current_epoch))
         return jnp.array(self.config.physics_loss_weight)
 
 
 __all__ = [
-    "AdaptiveWeightScheduler",
     "ConservationLawEnforcer",
     "PhysicsInformedLoss",
     "PhysicsLossComposer",

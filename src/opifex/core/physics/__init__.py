@@ -34,7 +34,6 @@ from opifex.core.physics.continuity import (
     spatial_divergence,
 )
 from opifex.core.physics.losses import (
-    AdaptiveWeightScheduler,
     ConservationLawEnforcer,
     PhysicsInformedLoss,
     PhysicsLossComposer,
@@ -52,8 +51,6 @@ from opifex.core.physics.quantum_constraints import (
 
 
 __all__ = [
-    # Physics losses
-    "AdaptiveWeightScheduler",
     # Autodiff utilities
     "AutoDiffEngine",
     # Boundary conditions
