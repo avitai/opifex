@@ -52,19 +52,19 @@ schedule + global-norm clip) wrapping the single predictor.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 import jax.numpy as jnp
 import optax
 from datarax.core import batch_ops
-from datarax.core.operator import OperatorModule  # noqa: TC002
+from datarax.core.operator import OperatorModule
 from flax import nnx
-from jaxtyping import Array, Float, Int  # noqa: TC002
+from jaxtyping import Array, Float, Int
 
 from opifex.neural.quantum.hamiltonian.block_predictor import (
-    BlockHamiltonianPredictor,  # noqa: TC001
+    BlockHamiltonianPredictor,
 )
 
 

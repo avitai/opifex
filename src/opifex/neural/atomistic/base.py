@@ -28,14 +28,14 @@ plug into this base via the ``Backbone`` protocol and the family registries in
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from dataclasses import replace
 
 from flax import nnx
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
-from opifex.core.quantum.protocols import Backbone, NeighborList, PropertyHead  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
+from opifex.core.quantum.protocols import Backbone, NeighborList, PropertyHead
 from opifex.neural.atomistic.heads.energy import EnergyHead
 from opifex.neural.atomistic.heads.forces import ENERGY_FN_KEY
 from opifex.neural.atomistic.heads.stress import STRAIN_ENERGY_FN_KEY

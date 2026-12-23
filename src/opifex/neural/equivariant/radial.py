@@ -22,7 +22,7 @@ import math
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 class BesselBasis(nnx.Module):

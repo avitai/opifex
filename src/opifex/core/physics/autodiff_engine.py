@@ -36,7 +36,7 @@ Usage - NNX Models:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence  # noqa: TC003
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 from flax.errors import TraceContextError
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 from substrax.math import promote_dtypes
 
 

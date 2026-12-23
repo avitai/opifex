@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import optax
 import pytest
 from flax import nnx
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 from substrax.optim import create_optimizer, OptimizerConfig
 
 from opifex.core.quantum.molecular_system import MolecularSystem

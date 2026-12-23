@@ -51,9 +51,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
 
 
 logger = logging.getLogger(__name__)

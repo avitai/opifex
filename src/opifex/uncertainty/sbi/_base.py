@@ -21,7 +21,7 @@ log-posterior closure:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — eager per opifex convention
+from collections.abc import Callable
 from typing import Any, ClassVar, TypeVar
 
 import jax

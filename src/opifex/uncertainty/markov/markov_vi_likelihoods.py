@@ -40,8 +40,8 @@ from opifex.uncertainty.markov.markov_vi import (
     MarkovVIGPState,
     predict_markov_vi_gp,
 )
-from opifex.uncertainty.statespace import StateSpaceKernel  # noqa: TC001
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.statespace import StateSpaceKernel
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _MARKOV_VI_PAPER = "Khan & Lin 2017 / Chang+ 2020 (Conjugate-Computation VI on Markov GPs)"

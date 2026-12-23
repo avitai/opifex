@@ -31,7 +31,7 @@ import itertools
 from dataclasses import dataclass
 
 import jax.numpy as jnp
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 # The 27 integer image offsets within one cell of the nearest fractional image.

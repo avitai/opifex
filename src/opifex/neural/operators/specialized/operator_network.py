@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import jax  # noqa: TC002  # Used in runtime method signature (__call__ -> jax.Array)
+import jax  # Used in runtime method signature (__call__ -> jax.Array)
 from flax import nnx
 
 from opifex.neural.operators.deeponet import DeepONet

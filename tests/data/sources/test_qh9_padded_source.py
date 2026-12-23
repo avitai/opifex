@@ -13,7 +13,7 @@ the lazy stacking contract and the per-epoch shuffle.
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path  # noqa: TC003
+from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np

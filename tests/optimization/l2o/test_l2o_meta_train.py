@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002 — pyproject dep kept eager (project convention)
+from flax import nnx
 
 from opifex.optimization.l2o.learned import LearnableSGD, MLPLearnedOptimizer
 from opifex.optimization.l2o.meta_train import (

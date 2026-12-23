@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 from flax import struct
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 @struct.dataclass(frozen=True, kw_only=True)

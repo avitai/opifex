@@ -40,7 +40,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 from flax import struct
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.uncertainty.types import PredictiveDistribution
 

@@ -21,7 +21,8 @@ References:
 
 from __future__ import annotations
 
-from typing import Literal, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -33,10 +34,6 @@ from opifex.uncertainty.scientific.sampling import (
     halton_sequence,
     sobol_sequence,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 SobolSamplingKind = Literal["sobol", "halton", "uniform"]

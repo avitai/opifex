@@ -15,7 +15,7 @@ from calibrax.core.models import (
     Point,
     Run,
 )
-from calibrax.core.result import BenchmarkResult  # noqa: TC002
+from calibrax.core.result import BenchmarkResult
 
 
 def results_to_run(

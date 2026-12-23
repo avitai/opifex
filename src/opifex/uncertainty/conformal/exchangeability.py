@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from opifex.uncertainty.types import MetadataItems  # noqa: TC001
+from opifex.uncertainty.types import MetadataItems
 
 
 @struct.dataclass(slots=True, kw_only=True)

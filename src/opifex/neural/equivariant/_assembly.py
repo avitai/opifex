@@ -11,7 +11,7 @@ array, with ``None`` chunks materialised as zeros).
 from __future__ import annotations
 
 import jax.numpy as jnp
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.neural.equivariant.irreps import Irrep, Irreps, IrrepsArray
 

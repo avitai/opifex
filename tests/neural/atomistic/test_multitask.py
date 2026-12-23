@@ -22,7 +22,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 from flax import nnx
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.quantum.registry import PropertyHeadRegistry

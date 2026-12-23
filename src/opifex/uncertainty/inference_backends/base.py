@@ -22,10 +22,10 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, Protocol, runtime_checkable, TYPE_CHECKING
 
-import jax  # noqa: TC002
+import jax
 from flax import nnx, struct
 
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 if TYPE_CHECKING:

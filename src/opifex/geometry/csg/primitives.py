@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Float  # noqa: TC002
+from jaxtyping import Float
 
 from opifex.geometry.base import Geometry
 from opifex.geometry.csg._sampling import draw_until

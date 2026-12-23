@@ -15,7 +15,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
-from types import ModuleType  # noqa: TC003
+from types import ModuleType
 
 import numpy as np
 import pytest

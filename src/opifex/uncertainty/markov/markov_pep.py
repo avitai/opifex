@@ -69,7 +69,7 @@ from opifex.uncertainty.statespace import (
     kalman_smoother,
     StateSpaceKernel,
 )
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _MARKOV_PEP_SOURCE_PACKAGE = "opifex.uncertainty.markov"

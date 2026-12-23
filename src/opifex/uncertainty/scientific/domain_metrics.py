@@ -18,7 +18,7 @@ from calibrax.metrics.functional.statistical import spearman_rank_correlation
 from flax import struct
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
-from opifex.uncertainty.types import MetadataItems  # noqa: TC001
+from opifex.uncertainty.types import MetadataItems
 
 
 @struct.dataclass(slots=True, kw_only=True)

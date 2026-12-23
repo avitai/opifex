@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 from substrax.math import working_float_dtype
 
-from opifex.uncertainty.types import MetadataItems  # noqa: TC001
+from opifex.uncertainty.types import MetadataItems
 
 
 @jax.tree_util.register_pytree_node_class

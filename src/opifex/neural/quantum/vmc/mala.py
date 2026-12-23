@@ -43,12 +43,12 @@ References:
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float, PRNGKeyArray  # noqa: TC002
+from jaxtyping import Array, Float, PRNGKeyArray
 
 
 logger = logging.getLogger(__name__)

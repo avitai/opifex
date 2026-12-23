@@ -10,7 +10,7 @@ depend on, and that the default ``NeighborList`` adapter delegates to
 from __future__ import annotations
 
 import jax.numpy as jnp
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.quantum.protocols import (

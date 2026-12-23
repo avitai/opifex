@@ -56,7 +56,7 @@ from substrax.rng import require_key
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
 from opifex.uncertainty.adapters.base import compose_method_metadata
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _RFF_SOURCE_PACKAGE = "opifex.uncertainty.gp"

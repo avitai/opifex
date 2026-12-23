@@ -634,7 +634,6 @@ select = [
   "SLF", # flake8-self
   "SIM", # flake8-simplify
   "TID", # flake8-tidy-imports
-  "TCH", # flake8-type-checking
   "ARG", # flake8-unused-arguments
   "PTH", # flake8-use-pathlib
   "ERA", # eradicate
@@ -827,10 +826,6 @@ unfixable = []
   "E501", # Long test descriptions
   "RUF003" # Mathematical symbols
 ]
-
-[tool.ruff.lint.flake8-type-checking]
-# Enforce TYPE_CHECKING imports for better performance
-runtime-evaluated-base-classes = ["pydantic.BaseModel"]
 
 [tool.ruff.lint.isort]
 combine-as-imports = true

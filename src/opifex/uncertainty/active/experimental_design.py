@@ -21,7 +21,7 @@ Implements:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -29,7 +29,7 @@ import jax
 import jax.numpy as jnp
 from substrax.rng import require_key
 
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 # ---------------------------------------------------------------------------

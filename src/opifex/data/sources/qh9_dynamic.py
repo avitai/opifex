@@ -28,11 +28,11 @@ from __future__ import annotations
 import logging
 import random
 import sqlite3
-from pathlib import Path  # noqa: TC003
+from pathlib import Path
 from typing import cast
 
 import numpy as np
-from jaxtyping import Int64  # noqa: TC002
+from jaxtyping import Int64
 
 from opifex.data.sources.qh9_source import _decode_row, QH9Example
 

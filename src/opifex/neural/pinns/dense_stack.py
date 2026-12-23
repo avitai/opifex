@@ -19,7 +19,7 @@ from typing import Any, TYPE_CHECKING
 
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
 from opifex.neural.dtypes import as_compute_array, canonicalize_dtype
 

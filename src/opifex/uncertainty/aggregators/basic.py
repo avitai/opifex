@@ -12,7 +12,7 @@ from calibrax.metrics.functional.calibration import (
     maximum_calibration_error,
     reliability_diagram_bins,
 )
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.uncertainty.aggregators.types import (
     CalibrationMetrics,

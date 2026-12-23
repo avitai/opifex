@@ -9,10 +9,10 @@ component must expose; concrete classes need not subclass them.
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 
 @runtime_checkable

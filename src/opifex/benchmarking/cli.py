@@ -15,7 +15,7 @@ import json
 import sys
 from typing import TYPE_CHECKING
 
-from opifex.benchmarking.benchmark_registry import OperatorBenchmarkRegistry  # noqa: TC001
+from opifex.benchmarking.benchmark_registry import OperatorBenchmarkRegistry
 
 
 if TYPE_CHECKING:

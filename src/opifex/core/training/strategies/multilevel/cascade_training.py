@@ -18,7 +18,7 @@ from typing import Any, Generic, TypeVar
 import jax.numpy as jnp
 from flax import nnx
 
-from opifex.core.training.strategies.multilevel.multilevel_adam import MultilevelAdam  # noqa: TC001
+from opifex.core.training.strategies.multilevel.multilevel_adam import MultilevelAdam
 
 
 # The concrete model type a hierarchy is built from (e.g. MultilevelMLP, a multilevel FNO).

@@ -12,7 +12,7 @@ the AL loop.
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — used at runtime in factory
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import jax  # noqa: TC002
+import jax
 from flax import struct
 
 

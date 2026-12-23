@@ -6,7 +6,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
 
 def default_float_dtype() -> jnp.dtype:

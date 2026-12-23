@@ -42,7 +42,7 @@ from opifex.uncertainty.statespace import (
     kalman_log_likelihood,
     StateSpaceKernel,
 )
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 # Variance floor shared by every Markov predict path: clip marginal latent

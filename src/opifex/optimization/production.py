@@ -12,7 +12,7 @@ k8s HPA / Prometheus).
 from __future__ import annotations
 
 import time
-from collections.abc import Callable  # noqa: TC003 — used in an eager type annotation
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, cast, Protocol

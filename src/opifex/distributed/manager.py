@@ -12,7 +12,7 @@ from typing import Any
 import jax
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
-from opifex.distributed.config import DistributedConfig  # noqa: TC001
+from opifex.distributed.config import DistributedConfig
 
 
 logger = logging.getLogger(__name__)

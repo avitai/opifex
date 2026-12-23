@@ -30,7 +30,7 @@ time; only centres/exponents/coefficients are traced (differentiable forces).
 
 from __future__ import annotations
 
-from collections.abc import Iterator  # noqa: TC003
+from collections.abc import Iterator
 
 import jax
 import jax.numpy as jnp
@@ -44,7 +44,7 @@ from opifex.core.quantum._flat_mmd import (
     nuclear_primitive,
     overlap_primitive,
 )
-from opifex.core.quantum.basis import FlatPrimitives  # noqa: TC001
+from opifex.core.quantum.basis import FlatPrimitives
 
 
 # Default ERI quartet chunk size. Large enough to amortise dispatch on the

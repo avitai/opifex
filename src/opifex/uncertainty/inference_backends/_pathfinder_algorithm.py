@@ -32,7 +32,7 @@ References:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — kept eager per opifex convention
+from collections.abc import Callable
 from typing import NamedTuple
 
 import jax

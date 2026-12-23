@@ -27,18 +27,18 @@ opaque leaf and cannot be batched directly).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence  # noqa: TC003
+from collections.abc import Callable, Sequence
 from typing import cast
 
 import jax
 import jax.numpy as jnp
 import optax
 from flax import nnx, struct
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 from substrax.optim import create_optimizer, OptimizerConfig
 
 from opifex.core.quantum.molecular_system import MolecularSystem
-from opifex.neural.atomistic.base import AtomisticModel  # noqa: TC001
+from opifex.neural.atomistic.base import AtomisticModel
 
 
 @struct.dataclass(frozen=True, kw_only=True)

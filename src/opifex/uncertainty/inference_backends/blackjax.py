@@ -35,14 +35,14 @@ from __future__ import annotations
 
 from typing import Any, TYPE_CHECKING
 
-import jax  # noqa: TC002 — a first-class dependency, imported at runtime by design
+import jax
 from artifex.generative_models.core.sampling import effective_sample_size
 from artifex.generative_models.core.sampling.blackjax_samplers import (
     hmc_sampling,
     mala_sampling,
     nuts_sampling,
 )
-from flax import nnx  # noqa: TC002
+from flax import nnx
 from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.uncertainty._predictive import predictive_from_parameter_samples
@@ -53,7 +53,7 @@ from opifex.uncertainty.inference_backends.base import (
     UnsupportedBackendError,
 )
 from opifex.uncertainty.types import (
-    PredictiveDistribution,  # noqa: TC001 — kept eager per opifex convention
+    PredictiveDistribution,
 )
 
 

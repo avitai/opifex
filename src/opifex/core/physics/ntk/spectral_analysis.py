@@ -21,8 +21,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002
-from jaxtyping import Array, Float  # noqa: TC002
+from flax import nnx
+from jaxtyping import Array, Float
 
 from opifex.core.physics.ntk.wrapper import NTKWrapper
 

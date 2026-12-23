@@ -53,7 +53,7 @@ References:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 from dataclasses import field
 
 import jax
@@ -65,7 +65,7 @@ from opifex.uncertainty._predictive import gaussian_process_predictive
 from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp._validation import nonpositive_message, PositiveScalar
 from opifex.uncertainty.gp.exact import kernel_diagonal, rbf_kernel
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _SVGP_SOURCE_PACKAGE = "opifex.uncertainty.gp"

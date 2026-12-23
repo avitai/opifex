@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from calibrax.core.result import BenchmarkResult  # noqa: TC002
+from calibrax.core.result import BenchmarkResult
 from calibrax.validation.accuracy import AccuracyResult, check_accuracy
 
 from opifex.benchmarking._shared import CHEMICAL_ACCURACY_THRESHOLDS

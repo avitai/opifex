@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Float  # noqa: TC002
+from jaxtyping import Float
 from substrax.math import safe_atan2, safe_norm
 
-from opifex.geometry.manifolds.base import ManifoldPoint, MetricTensor, TangentVector  # noqa: TC001
+from opifex.geometry.manifolds.base import ManifoldPoint, MetricTensor, TangentVector
 
 
 class SphericalManifold:

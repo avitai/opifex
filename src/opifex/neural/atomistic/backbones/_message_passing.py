@@ -37,7 +37,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import jax.numpy as jnp
-from jaxtyping import Array, Bool, Float, Int  # noqa: TC002
+from jaxtyping import Array, Bool, Float, Int
 
 
 _DISTANCE_EPSILON = 1e-12

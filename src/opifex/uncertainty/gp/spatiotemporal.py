@@ -70,7 +70,7 @@ from opifex.uncertainty.statespace.kalman import (
     kalman_log_likelihood,
     kalman_smoother,
 )
-from opifex.uncertainty.statespace.kernels import StateSpaceKernel  # noqa: TC001 — eager
+from opifex.uncertainty.statespace.kernels import StateSpaceKernel
 from opifex.uncertainty.types import PredictiveDistribution
 
 

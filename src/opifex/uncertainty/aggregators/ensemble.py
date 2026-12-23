@@ -16,22 +16,17 @@ from __future__ import annotations
 
 import functools
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
 
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 from jax.core import Tracer
+from jax.typing import ArrayLike
 from substrax.math import working_float_dtype
 from substrax.solver import nan_when_false
 
 from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from jax.typing import ArrayLike
 
 
 def _validate_probability(q: float) -> float:

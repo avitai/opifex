@@ -62,7 +62,7 @@ import blackjax
 import jax
 import jax.numpy as jnp
 from blackjax.mcmc.hmc import (
-    HMCState,  # noqa: TC002 — kept eager (pyproject dep) per opifex convention
+    HMCState,
 )
 from flax import (
     nnx,
@@ -72,7 +72,7 @@ from jax.scipy.special import gammaln
 from jax.scipy.stats import norm as _norm
 from substrax.rng import stream_key
 
-from opifex.discovery.sindy.library import CandidateLibrary  # noqa: TC001
+from opifex.discovery.sindy.library import CandidateLibrary
 from opifex.uncertainty.types import PredictionInterval
 
 

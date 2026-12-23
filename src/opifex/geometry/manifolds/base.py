@@ -10,7 +10,7 @@ from abc import abstractmethod
 from typing import Protocol, runtime_checkable
 
 import jax
-from jaxtyping import Float  # noqa: TC002
+from jaxtyping import Float
 
 
 # Type aliases for geometric objects

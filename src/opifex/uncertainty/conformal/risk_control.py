@@ -44,7 +44,7 @@ from flax import struct
 from substrax.rng import require_key
 from substrax.solver import nan_when_false
 
-from opifex.uncertainty.types import MetadataItems  # noqa: TC001
+from opifex.uncertainty.types import MetadataItems
 
 
 RCPSBound = Literal["hoeffding", "hoeffding_bentkus", "wsr"]

@@ -40,13 +40,13 @@ References:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — kept eager for consistency
+from collections.abc import Callable
 
-import jax  # noqa: TC002 — kept eager for consistency
+import jax
 
 from opifex.uncertainty.adapters.gp import _GPAdapterSpecBase
 from opifex.uncertainty.curvature.laplace import (
-    DiagonalLaplacePosterior,  # noqa: TC001 — kept eager for consistency
+    DiagonalLaplacePosterior,
 )
 from opifex.uncertainty.curvature.luno import linearized_neural_operator_posterior
 from opifex.uncertainty.types import PredictiveDistribution

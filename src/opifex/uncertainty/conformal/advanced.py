@@ -17,12 +17,12 @@ from __future__ import annotations
 import dataclasses as dc
 import math
 from functools import partial
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 from calibrax.statistics import conformal_plus_ranks
 from flax import nnx, struct
+from jax.typing import ArrayLike
 from substrax.math import working_float_dtype
 from substrax.solver import nan_when_false
 
@@ -32,10 +32,6 @@ from opifex.uncertainty.types import (
     PredictionInterval,
     require_fitted_state,
 )
-
-
-if TYPE_CHECKING:
-    from jax.typing import ArrayLike
 
 
 # ---------------------------------------------------------------------------

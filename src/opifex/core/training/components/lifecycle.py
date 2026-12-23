@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flax import nnx  # noqa: TC002
+from flax import nnx
 
 
 class TrainingComponent:

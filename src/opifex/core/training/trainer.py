@@ -40,8 +40,8 @@ from opifex.core.training.optimizers import optimizer_spec
 logger = logging.getLogger(__name__)
 
 
-from opifex.core.training.components.base import TrainingCallback  # noqa: TC001
-from opifex.core.training.config import TrainingConfig  # noqa: TC001
+from opifex.core.training.components.base import TrainingCallback
+from opifex.core.training.config import TrainingConfig
 
 
 if TYPE_CHECKING:

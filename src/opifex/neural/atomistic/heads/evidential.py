@@ -48,9 +48,9 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array  # noqa: TC002
+from jaxtyping import Array
 
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.quantum.registry import register_property_head
 from opifex.neural.dtypes import default_float_dtype
 from opifex.uncertainty.evidential import (

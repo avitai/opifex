@@ -10,8 +10,8 @@ from __future__ import annotations
 from abc import abstractmethod
 from typing import Protocol, runtime_checkable
 
-import jax  # noqa: TC002
-from jaxtyping import Float  # noqa: TC002
+import jax
+from jaxtyping import Float
 
 
 @runtime_checkable

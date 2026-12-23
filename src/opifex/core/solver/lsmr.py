@@ -31,7 +31,7 @@ References:
 
 from __future__ import annotations
 
-from collections.abc import Callable  # noqa: TC003 — imported at runtime by design
+from collections.abc import Callable
 from typing import NamedTuple
 
 import jax

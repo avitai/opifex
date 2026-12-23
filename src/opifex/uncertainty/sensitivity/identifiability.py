@@ -21,20 +21,15 @@ Reference:
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 from jax.core import Tracer
+from jax.typing import ArrayLike
 from substrax.jacobians import materialize_linear_map
 from substrax.math import safe_norm, working_float_dtype
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from jax.typing import ArrayLike
 
 
 @struct.dataclass(slots=True, kw_only=True)

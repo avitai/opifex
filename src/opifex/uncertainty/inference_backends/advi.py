@@ -23,12 +23,12 @@ parameter-moment stand-in otherwise).
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable  # noqa: TC003 — kept eager per opifex convention
+from collections.abc import Callable
 from typing import Literal
 
 import jax
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002
+from flax import nnx
 from substrax.rng import stream_key
 
 from opifex.uncertainty.inference_backends._advi_algorithm import (
@@ -43,7 +43,7 @@ from opifex.uncertainty.inference_backends.base import (
     BackendResult,
 )
 from opifex.uncertainty.types import (
-    PredictiveDistribution,  # noqa: TC001
+    PredictiveDistribution,
 )
 
 

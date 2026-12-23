@@ -21,7 +21,7 @@ from opifex.uncertainty.evidential import (
     nig_to_predictive_distribution,
     NIGParams,
 )
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 class EvidentialAdapter:

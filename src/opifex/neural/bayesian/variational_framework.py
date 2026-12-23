@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping, Sequence  # noqa: TC003 — imported at runtime by design
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import distrax
@@ -16,7 +16,7 @@ import jax
 import jax.flatten_util
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float  # noqa: TC002 — imported at runtime by design
+from jaxtyping import Array, Float
 
 from opifex.uncertainty.kernels.bayesian import diagonal_gaussian_kl
 from opifex.uncertainty.objectives import ObjectiveConfig, UQLossComponents

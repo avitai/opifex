@@ -93,7 +93,7 @@ from opifex.uncertainty.statespace.kalman import (
     kalman_log_likelihood,
     kalman_smoother,
 )
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _QUASISEP_CARMA_SOURCE_PACKAGE = "opifex.uncertainty.gp"

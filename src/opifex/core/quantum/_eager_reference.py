@@ -21,8 +21,8 @@ import numpy as np
 from jax import Array
 
 from opifex.core.quantum.backend import hermite_coulomb, hermite_expansion
-from opifex.core.quantum.basis import AtomicOrbitalBasis  # noqa: TC001
-from opifex.core.quantum.molecular_system import MolecularSystem  # noqa: TC001
+from opifex.core.quantum.basis import AtomicOrbitalBasis
+from opifex.core.quantum.molecular_system import MolecularSystem
 
 
 def _axis_overlap(la: int, lb: int, rab_axis: Array, exp_a: Array, exp_b: Array) -> Array:

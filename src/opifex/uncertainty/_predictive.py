@@ -27,7 +27,7 @@ wrappers).
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable  # noqa: TC003 — kept eager per opifex convention
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp

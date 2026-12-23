@@ -27,8 +27,8 @@ from scipy import stats as scipy_stats
 from substrax.rng import stream_key
 
 from opifex.uncertainty.sbi._base import _SAMPLE_STREAM, _SIMULATE_STREAM
-from opifex.uncertainty.sbi.posterior_estimation import NeuralPosteriorEstimator  # noqa: TC001
-from opifex.uncertainty.sbi.simulators import Simulator  # noqa: TC001
+from opifex.uncertainty.sbi.posterior_estimation import NeuralPosteriorEstimator
+from opifex.uncertainty.sbi.simulators import Simulator
 from opifex.uncertainty.types import (
     metadata_to_dict,
     MetadataItems,

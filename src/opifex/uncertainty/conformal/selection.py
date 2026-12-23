@@ -20,7 +20,7 @@ from __future__ import annotations
 import dataclasses as dc
 import math
 from fractions import Fraction
-from typing import Literal, TYPE_CHECKING
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -30,14 +30,11 @@ from calibrax.statistics import (
     discrete_bh_count_thresholds,
 )
 from flax import struct
+from jax.typing import ArrayLike
 from substrax.math import as_bool_mask, promote_dtypes, working_float_dtype
 from substrax.solver import nan_when_false
 
 from opifex.uncertainty.conformal.scores import ipcw_conformal_quantile
-
-
-if TYPE_CHECKING:
-    from jax.typing import ArrayLike
 
 
 NullProportionRegime = Literal["marginal_null", "joint_iid"]

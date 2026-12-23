@@ -31,7 +31,7 @@ import math
 
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import Array, Float  # noqa: TC002
+from jaxtyping import Array, Float
 
 from opifex.geometry.algebra.wigner import clebsch_gordan_numpy
 from opifex.neural.equivariant.irreps import Irreps, IrrepsArray

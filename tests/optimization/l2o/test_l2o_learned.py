@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from flax import nnx  # noqa: TC002 — kept eager per project convention
+from flax import nnx
 
-from opifex.optimization.l2o.core import Task  # noqa: TC001 — eager type
+from opifex.optimization.l2o.core import Task
 from opifex.optimization.l2o.learned import MLPLearnedOptimizer
-from opifex.optimization.l2o.optimizers import Optimizer  # noqa: TC001 — eager type
+from opifex.optimization.l2o.optimizers import Optimizer
 from opifex.optimization.l2o.tasks import QuadraticTaskFamily
 
 

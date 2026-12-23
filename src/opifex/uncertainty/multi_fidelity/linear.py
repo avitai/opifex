@@ -45,7 +45,7 @@ from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp import kernel_diagonal, rbf_kernel
 from opifex.uncertainty.gp._validation import nonpositive_message
 from opifex.uncertainty.multi_fidelity._validation import validate_target_level
-from opifex.uncertainty.types import PredictiveDistribution  # noqa: TC001 — eager per convention
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _LINEAR_MF_SOURCE_PACKAGE = "opifex.uncertainty.multi_fidelity"
