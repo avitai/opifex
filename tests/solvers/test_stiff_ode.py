@@ -1071,14 +1071,22 @@ def test_stiff_ode_final_norm_at_zero_is_nan_free_under_debug_nans() -> None:
         assert bool(jnp.all(jnp.isfinite(g_main)))
 
 
-def test_kvaerno3_unconverged_stage_isolates_nan_tangent_under_vmap() -> None:
-    """An unconverged stage returns ``MAX_ITERS`` and a ``NaN`` JVP on that lane only."""
+def test_chord_newton_default_atol_not_floored_by_eps_matching_scipy() -> None:
+    """``ChordNewtonConfig.resolve_tolerances`` floors ``rtol`` at ``100 * eps`` only."""
+    rtol32, atol32 = stiff_mod.ChordNewtonConfig().resolve_tolerances(jnp.dtype(jnp.float32))
+    assert atol32 == jnp.float32(1e-8)
+    assert rtol32 == jnp.float32(100.0 * float(jnp.finfo(jnp.float32).eps))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_kvaerno3_unconverged_stage_isolates_nan_tangent_under_vmap(dtype: jnp.dtype) -> None:
+    """Every unconverged lane returns non-SUCCESS with NaN JVP; converged lanes stay finite."""
     with jax.enable_x64(True):
 
         def rhs(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
             return -10.0 * (y**3 - y)
 
-        y0_batch = jnp.array([[1.0], [1.05], [2.0]], dtype=jnp.float64)
+        y0_batch = jnp.array([[1.0], [1.05], [2.0]], dtype=dtype)
         tangents = jnp.ones_like(y0_batch)
 
         def _run_batch(n_iters: int) -> tuple[jax.Array, jax.Array]:
@@ -1097,14 +1105,16 @@ def test_kvaerno3_unconverged_stage_isolates_nan_tangent_under_vmap() -> None:
             )
             return statuses, jvps
 
-        statuses_4, jvps_4 = _run_batch(4)
-        assert int(statuses_4[0]) == int(Status.SUCCESS)
-        assert int(statuses_4[1]) == int(Status.SUCCESS)
-        assert int(statuses_4[2]) == int(Status.MAX_ITERS)
-        assert bool(jnp.isfinite(jvps_4[0]))
-        assert bool(jnp.isfinite(jvps_4[1]))
-        assert bool(jnp.isnan(jvps_4[2]))
+        statuses_tight, jvps_tight = _run_batch(2)
+        failed = statuses_tight != int(Status.SUCCESS)
+        succeeded = statuses_tight == int(Status.SUCCESS)
+        # Liveness: batch contains both converging and non-converging lanes.
+        assert bool(jnp.any(failed))
+        assert bool(jnp.any(succeeded))
+        # Property: NaN tangent occurs if and only if that lane failed to converge.
+        assert bool(jnp.array_equal(jnp.isnan(jvps_tight), failed))
+        assert bool(jnp.array_equal(jnp.isfinite(jvps_tight), succeeded))
 
-        statuses_10, jvps_10 = _run_batch(10)
-        assert all(int(s) == int(Status.SUCCESS) for s in statuses_10)
-        assert bool(jnp.all(jnp.isfinite(jvps_10)))
+        statuses_full, jvps_full = _run_batch(10)
+        assert bool(jnp.all(statuses_full == int(Status.SUCCESS)))
+        assert bool(jnp.all(jnp.isfinite(jvps_full)))

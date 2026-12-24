@@ -319,9 +319,9 @@ class ChordNewtonConfig:
             per lane under :func:`jax.vmap`), following
             :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
         rtol: Optional relative state tolerance (defaults to ``max(1e-6, 100 * eps)``,
-            matching SciPy ``validate_tol``).
-        atol: Optional absolute state tolerance (defaults to ``max(1e-8, 100 * eps)``,
-            matching SciPy ``validate_tol``).
+            matching SciPy ``validate_tol``, ``scipy/integrate/_ivp/common.py:47-51``).
+        atol: Optional absolute state tolerance (defaults to ``1e-8`` with no ``eps``
+            floor, matching SciPy ``validate_tol``, ``scipy/integrate/_ivp/common.py:57-58``).
         kappa: Hairer–Wanner contraction-rate stopping factor (default ``1e-2``).
     """
 
@@ -347,7 +347,7 @@ class ChordNewtonConfig:
             raise ValueError(f"kappa must be positive, got {self.kappa}")
 
     def resolve_tolerances(self, real_dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
-        """Return dtype-scaled ``(eff_rtol, eff_atol)`` floored at SciPy ``100 * eps``."""
+        """Return ``(eff_rtol, eff_atol)`` with only ``rtol`` floored at ``100 * eps``."""
         eps = float(jnp.finfo(real_dtype).eps)
         floor = _SCIPY_TOL_EPS_FLOOR * eps
         eff_rtol = jnp.asarray(
@@ -355,7 +355,7 @@ class ChordNewtonConfig:
             dtype=real_dtype,
         )
         eff_atol = jnp.asarray(
-            max(1e-8, floor) if self.atol is None else self.atol,
+            1e-8 if self.atol is None else self.atol,
             dtype=real_dtype,
         )
         return eff_rtol, eff_atol
@@ -831,7 +831,7 @@ class Kvaerno3(Method[InitialValueProblem]):
         newton_rtol: Optional relative state tolerance for stage convergence (defaults to
             ``max(1e-6, 100 * eps)``, matching SciPy ``validate_tol``).
         newton_atol: Optional absolute state tolerance for stage convergence (defaults to
-            ``max(1e-8, 100 * eps)``, matching SciPy ``validate_tol``).
+            ``1e-8`` with no ``eps`` floor, matching SciPy ``validate_tol``).
         grid: Step spacing schedule, ``"uniform"`` or ``"geometric"``.
         geometric_ratio: Ratio parameter :math:`R > 0` for ``grid="geometric"``.
         save: Trajectory snapshot schedule passed to :func:`~opifex.core.solver.integrate`.
