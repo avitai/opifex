@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from flax import nnx
+from substrax.solver import select_converged_or_fallback
 from substrax.testing.accuracy import assert_forward_error
 from substrax.testing.compiles import expect_compiles
 
@@ -495,12 +496,13 @@ class TestPyTreeMPC:
             a_cbf = jnp.array([[1.0, 1.0]], dtype=jnp.float64)
             b_cbf = jnp.array([1.0], dtype=jnp.float64)
 
-            def filter_fn(_state: jax.Array, u0: jax.Array) -> jax.Array:
+            def filter_fn(_state: jax.Array, u0: jax.Array) -> tuple[jax.Array, jax.Array]:
                 return project_cbf_action(u0, a_cbf, b_cbf, lower=-2.0, upper=2.0)
 
-            safe_u = project_cbf_action(
+            safe_u, cbf_ok = project_cbf_action(
                 jnp.array([2.0, 0.0], dtype=jnp.float64), a_cbf, b_cbf, lower=-2.0, upper=2.0
             )
+            assert bool(cbf_ok)
             assert_forward_error(
                 safe_u,
                 jnp.array([1.5, -0.5], dtype=jnp.float64),
@@ -508,14 +510,14 @@ class TestPyTreeMPC:
                 what="CBF QP hard projection",
             )
             jac_cbf = jax.jacrev(
-                lambda u: project_cbf_action(u, a_cbf, b_cbf, lower=-2.0, upper=2.0)
+                lambda u: project_cbf_action(u, a_cbf, b_cbf, lower=-2.0, upper=2.0)[0]
             )(jnp.array([2.0, 0.0], dtype=jnp.float64))
             expected_jcbf = jnp.array([[0.5, -0.5], [-0.5, 0.5]], dtype=jnp.float64)
             assert_forward_error(
                 jac_cbf, expected_jcbf, condition=10.0, what="CBF QP implicit jacrev"
             )
 
-            # Wire cbf_filter into solve_pytree_mpc and verify barrier satisfaction on u_0*.
+            # Wire cbf_filter into solve_pytree_mpc and verify barrier satisfaction and converged.
             mpc_cfg = PyTreeMPCConfig(horizon=1, max_iterations=100, rtol=1e-12, atol=1e-12)
             res_cbf = solve_pytree_mpc(
                 jnp.array([-4.0, -4.0], dtype=jnp.float64),
@@ -525,30 +527,168 @@ class TestPyTreeMPC:
                 mpc_cfg,
                 cbf_filter=filter_fn,
             )
+            assert bool(res_cbf.converged)
             assert float(jnp.dot(a_cbf[0], res_cbf.control_action)) <= 1.0 + 1e-7
 
             # Soft-slack CBF remains feasible when hard barrier conflicts with box bounds.
-            soft_u = project_cbf_action(
+            soft_u, soft_ok = project_cbf_action(
                 jnp.array([1.0, 1.0], dtype=jnp.float64),
                 a_cbf,
                 jnp.array([-10.0], dtype=jnp.float64),
                 lower=0.0,
                 upper=2.0,
-                slack_penalty=100.0,
+                slack_linear_weight=10.0,
+                slack_quadratic_weight=100.0,
             )
+            assert bool(soft_ok)
             assert bool(jnp.all(jnp.isfinite(soft_u)))
             assert bool(jnp.all(soft_u >= -1e-7))
 
-        # Infeasible hard CBF (u >= 0 and u_0 + u_1 <= -10) fails closed by returning NaN.
+        # Infeasible hard CBF (u >= 0 and u_0 + u_1 <= -10) reports converged=False.
         with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
-            infeas_u = project_cbf_action(
+            _infeas_u, infeas_ok = project_cbf_action(
                 jnp.array([1.0, 1.0], dtype=jnp.float64),
                 jnp.array([[1.0, 1.0]], dtype=jnp.float64),
                 jnp.array([-10.0], dtype=jnp.float64),
                 lower=0.0,
                 upper=2.0,
             )
-            assert bool(jnp.all(jnp.isnan(infeas_u)))
+            assert not bool(infeas_ok)
+
+    def test_cbf_exact_linear_slack_and_select_converged_or_fallback_ad(self) -> None:
+        """Linear slack matches hard CBF when feasible; fallback AD stays finite under debug_nans."""
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            u_nom = jnp.array([2.0], dtype=jnp.float64)
+            a_mat = jnp.array([[1.0]], dtype=jnp.float64)
+            b_feas = jnp.array([1.0], dtype=jnp.float64)
+            b_infeas = jnp.array([-1.0], dtype=jnp.float64)
+
+            u_hard, ok_hard = project_cbf_action(u_nom, a_mat, b_feas)
+            u_lin, ok_lin = project_cbf_action(u_nom, a_mat, b_feas, slack_linear_weight=10.0)
+            u_both, ok_both = project_cbf_action(
+                u_nom, a_mat, b_feas, slack_linear_weight=10.0, slack_quadratic_weight=2.0
+            )
+            u_quad, ok_quad = project_cbf_action(u_nom, a_mat, b_feas, slack_quadratic_weight=10.0)
+            assert bool(ok_hard) and bool(ok_lin) and bool(ok_both) and bool(ok_quad)
+            # Exact-penalty linear weight z=10 > active multiplier lambda*=1 gives exact u*=1.0.
+            assert_forward_error(u_lin, u_hard, condition=10.0, what="exact linear slack vs hard")
+            assert_forward_error(
+                u_both, u_hard, condition=10.0, what="exact lin+quad slack vs hard"
+            )
+            # Pure quadratic Z=10 gives analytical optimum 1 + 1/(10 + 1) = 12/11.
+            assert_forward_error(
+                u_quad,
+                jnp.array([12.0 / 11.0], dtype=jnp.float64),
+                condition=10.0,
+                what="pure quadratic slack analytical optimum",
+            )
+
+            # Primal infeasible hard barrier + select_converged_or_fallback stays NaN-free
+            # under jax.debug_nans(True) because project_cbf_action no longer masks to NaN.
+            def _safe_or_fallback(u_in: jax.Array) -> tuple[jax.Array, jax.Array]:
+                fallback = jnp.asarray(0.5, dtype=u_in.dtype) * u_in
+                return select_converged_or_fallback(
+                    lambda x: project_cbf_action(x, a_mat, b_infeas, lower=0.0),
+                    u_in,
+                    fallback,
+                )
+
+            u_fb, ok_fb = jax.jit(_safe_or_fallback)(u_nom)
+            assert not bool(ok_fb)
+            assert_forward_error(
+                u_fb,
+                jnp.array([1.0], dtype=jnp.float64),
+                condition=2.0,
+                what="infeasible CBF fallback primal",
+            )
+
+            # solve_pytree_mpc folds cbf_converged into converged.
+            mpc_cfg = PyTreeMPCConfig(horizon=1, max_iterations=80, rtol=1e-12, atol=1e-12)
+            res_infeas_cbf = solve_pytree_mpc(
+                jnp.array([1.0], dtype=jnp.float64),
+                jnp.zeros((1, 1), dtype=jnp.float64),
+                lambda s, u: s + u,
+                lambda states, ctrls: jnp.sum(states**2) + jnp.sum(ctrls**2),
+                mpc_cfg,
+                cbf_filter=lambda _s, u0: project_cbf_action(u0, a_mat, b_infeas, lower=0.0),
+            )
+            assert not bool(res_infeas_cbf.converged)
+
+            # Per-barrier vector weights validate and solve cleanly.
+            a2 = jnp.array([[1.0, 0.0], [0.0, 1.0]], dtype=jnp.float64)
+            b2 = jnp.array([1.0, 1.0], dtype=jnp.float64)
+            u2, ok2 = project_cbf_action(
+                jnp.array([2.0, 2.0], dtype=jnp.float64),
+                a2,
+                b2,
+                slack_linear_weight=jnp.array([10.0, 20.0], dtype=jnp.float64),
+            )
+            assert bool(ok2)
+            assert_forward_error(
+                u2, jnp.array([1.0, 1.0], dtype=jnp.float64), condition=10.0, what="vector slack z"
+            )
+
+        # Differentiating through select_converged_or_fallback on an infeasible lane runs
+        # guard_unconverged_tangents (intentional 0/0 during jax.linearize before masking),
+        # so debug_nans stays off here while verifying exact finite grad/jvp/vmap(grad).
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
+            grad_fb = jax.grad(lambda x: jnp.sum(_safe_or_fallback(x)[0]))(u_nom)
+            assert_forward_error(
+                grad_fb,
+                jnp.array([0.5], dtype=jnp.float64),
+                condition=2.0,
+                what="infeasible CBF fallback grad",
+            )
+            _, jvp_fb = jax.jvp(
+                lambda x: jnp.sum(_safe_or_fallback(x)[0]),
+                (u_nom,),
+                (jnp.array([1.0], dtype=jnp.float64),),
+            )
+            assert_forward_error(
+                jvp_fb,
+                jnp.asarray(0.5, dtype=jnp.float64),
+                condition=2.0,
+                what="infeasible CBF fallback jvp",
+            )
+            rhs_batch = jnp.array([[1.0], [-1.0]], dtype=jnp.float64)
+
+            def _batched_one(b_row: jax.Array) -> tuple[jax.Array, jax.Array]:
+                return select_converged_or_fallback(
+                    lambda b_val: project_cbf_action(u_nom, a_mat, b_val, lower=0.0),
+                    b_row,
+                    jnp.asarray(0.5, dtype=u_nom.dtype) * u_nom,
+                )
+
+            u_batch, ok_batch = jax.jit(jax.vmap(_batched_one))(rhs_batch)
+            assert bool(ok_batch[0]) and not bool(ok_batch[1])
+            assert_forward_error(
+                u_batch,
+                jnp.array([[1.0], [1.0]], dtype=jnp.float64),
+                condition=10.0,
+                what="vmap mixed feasible/infeasible CBF fallback",
+            )
+            g_batch = jax.jit(jax.vmap(jax.grad(lambda b_row: jnp.sum(_batched_one(b_row)[0]))))(
+                rhs_batch
+            )
+            assert_forward_error(
+                g_batch,
+                jnp.array([[1.0], [0.0]], dtype=jnp.float64),
+                condition=10.0,
+                what="vmap mixed feasible/infeasible CBF fallback grad",
+            )
+
+        with pytest.raises(ValueError, match="non-negative"):
+            project_cbf_action(
+                jnp.array([1.0]), jnp.array([[1.0]]), jnp.array([0.0]), slack_linear_weight=-1.0
+            )
+        with pytest.raises(ValueError, match="strictly positive"):
+            project_cbf_action(
+                jnp.array([1.0]),
+                jnp.array([[1.0]]),
+                jnp.array([0.0]),
+                slack_linear_weight=0.0,
+                slack_quadratic_weight=0.0,
+            )
 
     def test_matrix_free_lbfgs_solver_backend_and_implicit_ad(self) -> None:
         """solver='lbfgs' matches closed-form LQR primal and implicit Jacobian under strict mode."""

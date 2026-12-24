@@ -22,7 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import core as jax_core
 from jax.flatten_util import ravel_pytree
-from substrax.solver import is_successful, nan_when_false, select_converged_or_fallback
+from substrax.solver import is_successful, select_converged_or_fallback
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import infer_inexact_dtype, lsmr_tangent_solve
@@ -298,12 +298,50 @@ def _resolve_cbf_weight_matrix(
     return w_mat
 
 
+def _validate_slack_weight(
+    name: str,
+    weight: float | jax.Array | None,
+    k: int,
+    dtype: jnp.dtype,
+) -> tuple[jax.Array, np.ndarray | None]:
+    """Broadcast a scalar or ``(k,)`` slack weight and return ``(array, concrete_np)``."""
+    if weight is None:
+        return jnp.zeros((k,), dtype=dtype), np.zeros((k,), dtype=np.float64)
+    arr = jnp.asarray(weight, dtype=dtype)
+    if arr.ndim == 0:
+        arr = jnp.broadcast_to(arr, (k,))
+    elif arr.shape != (k,):
+        raise ValueError(f"{name} must be a scalar or have shape ({k},), got {arr.shape}")
+    if isinstance(weight, jax_core.Tracer) or isinstance(arr, jax_core.Tracer):
+        return arr, None
+    arr_np = np.asarray(arr, dtype=np.float64)
+    if not bool(np.all(np.isfinite(arr_np))) or bool(np.any(arr_np < 0.0)):
+        raise ValueError(f"{name} must be finite and non-negative, got {weight}")
+    return arr, arr_np
+
+
+def _resolve_cbf_slack_weights(
+    slack_linear_weight: float | jax.Array | None,
+    slack_quadratic_weight: float | jax.Array | None,
+    k: int,
+    dtype: jnp.dtype,
+) -> tuple[jax.Array, jax.Array]:
+    """Validate and broadcast linear ``z`` and quadratic ``Z`` CBF slack weights."""
+    z_vec, z_np = _validate_slack_weight("slack_linear_weight", slack_linear_weight, k, dtype)
+    q_vec, q_np = _validate_slack_weight("slack_quadratic_weight", slack_quadratic_weight, k, dtype)
+    if z_np is not None and q_np is not None and bool(np.any((z_np + q_np) <= 0.0)):
+        raise ValueError(
+            "At least one of slack_linear_weight or slack_quadratic_weight must be "
+            "strictly positive for every barrier constraint"
+        )
+    return z_vec, q_vec
+
+
 def _validate_cbf_inputs(
     u_nom: jax.Array,
     a_cbf: jax.Array,
     b_cbf: jax.Array,
     weight_matrix: jax.Array | None,
-    slack_penalty: float | None,
     dtype: jnp.dtype,
 ) -> tuple[int, int, jax.Array]:
     """Validate CBF QP input shapes and return ``(m, k, weight_matrix)``."""
@@ -315,12 +353,10 @@ def _validate_cbf_inputs(
     k = a_cbf.shape[0]
     if b_cbf.ndim != 1 or b_cbf.shape[0] != k:
         raise ValueError(f"cbf_rhs must have shape ({k},), got {b_cbf.shape}")
-    if slack_penalty is not None:
-        _validate_positive_floats((("slack_penalty", slack_penalty),))
     return m, k, _resolve_cbf_weight_matrix(weight_matrix, m, dtype)
 
 
-def project_cbf_action(
+def project_cbf_action(  # noqa: PLR0913
     nominal_action: jax.Array,
     cbf_matrix: jax.Array,
     cbf_rhs: jax.Array,
@@ -328,26 +364,34 @@ def project_cbf_action(
     lower: jax.Array | float | None = None,
     upper: jax.Array | float | None = None,
     weight_matrix: jax.Array | None = None,
-    slack_penalty: float | None = None,
+    slack_linear_weight: float | jax.Array | None = None,
+    slack_quadratic_weight: float | jax.Array | None = None,
     qp_method: PrimalDualQP | None = None,
-) -> jax.Array:
+) -> tuple[jax.Array, jax.Array]:
     r"""Project a nominal control action onto linear Control Barrier Function constraints.
 
-    Solves the differentiable safety-filter QP (Ames et al. 2019):
+    Solves the differentiable safety-filter QP (Ames et al. 2019; acados exact-penalty
+    slack convention ``zl`` / ``Zl``):
 
     .. math::
 
-        \min_{u} \; \frac{1}{2} (u - u_{\text{nom}})^\top W (u - u_{\text{nom}})
-        \quad \text{s.t.} \quad A_{\text{cbf}} u \le b_{\text{cbf}},
+        \min_{u,\, \delta \ge 0} \;
+        \frac{1}{2} (u - u_{\text{nom}})^\top W (u - u_{\text{nom}})
+        + z^\top \delta + \frac{1}{2} \delta^\top \operatorname{diag}(Z) \delta
+        \quad \text{s.t.} \quad A_{\text{cbf}} u - \delta \le b_{\text{cbf}},
         \quad l \le u \le u_{\max},
 
-    via :func:`~opifex.solvers.solve_qp` using non-negative slack variables
-    :math:`A_{\text{cbf}} u + s = b_{\text{cbf}},\, s \ge 0`. When ``slack_penalty``
-    is provided, adds a soft relaxation variable :math:`\delta \ge 0` with quadratic
-    penalty :math:`\frac{p}{2}\|\delta\|_2^2` so the filter remains feasible even when
-    box bounds conflict with the barrier constraint. If the QP fails to converge
-    (e.g. an infeasible hard barrier), the returned action is masked to ``NaN`` rather
-    than emitting an unsafe iterate.
+    via :func:`~opifex.solvers.solve_qp`. When both ``slack_linear_weight`` and
+    ``slack_quadratic_weight`` are ``None``, no relaxation variables ``delta`` are
+    added and the hard barrier :math:`A_{\text{cbf}} u \le b_{\text{cbf}}` is enforced.
+    When either weight is supplied, a non-negative slack vector :math:`\delta \ge 0` is
+    added with linear weight ``z`` and quadratic weight ``Z``; whenever ``z`` exceeds
+    the active barrier multiplier, a feasible barrier is satisfied exactly
+    (:math:`\delta^* = 0`).
+
+    Returns the unmasked primal action paired with the boolean convergence flag so
+    callers can compose directly with :func:`substrax.solver.select_converged_or_fallback`
+    without leaking ``NaN`` reverse-mode gradients on infeasible inputs.
 
     Args:
         nominal_action: 1-D nominal action vector ``u_nom`` of shape ``(m,)``.
@@ -357,19 +401,26 @@ def project_cbf_action(
         upper: Optional scalar or shape-``(m,)`` upper control bound.
         weight_matrix: Optional symmetric positive-definite ``(m, m)`` metric ``W``
             (defaults to identity ``I_m``).
-        slack_penalty: Optional strictly positive penalty on soft barrier relaxation
-            ``delta >= 0``. ``None`` enforces hard barrier satisfaction.
+        slack_linear_weight: Optional non-negative scalar or shape-``(k,)`` linear
+            penalty weight ``z`` on barrier relaxation ``delta >= 0``. ``None`` omits
+            linear slack weighting (hard filter when ``slack_quadratic_weight`` is also
+            ``None``).
+        slack_quadratic_weight: Optional non-negative scalar or shape-``(k,)``
+            quadratic penalty weight ``Z`` on barrier relaxation ``delta >= 0``.
+            ``None`` omits quadratic slack weighting (hard filter when
+            ``slack_linear_weight`` is also ``None``).
         qp_method: Optional configured :class:`~opifex.solvers.PrimalDualQP` solver.
 
     Returns:
-        Safe projected action array of shape ``(m,)`` and matching inexact dtype
-        (``NaN`` if the safety QP does not converge).
+        Tuple ``(action, converged)`` where ``action`` is the unmasked primal action of
+        shape ``(m,)`` and matching inexact dtype, and ``converged`` is a boolean JAX
+        scalar indicating QP convergence.
     """
     dtype = infer_inexact_dtype(nominal_action, cbf_matrix, cbf_rhs, weight_matrix)
     u_nom = jnp.asarray(nominal_action, dtype=dtype)
     a_cbf = jnp.asarray(cbf_matrix, dtype=dtype)
     b_cbf = jnp.asarray(cbf_rhs, dtype=dtype)
-    m, k, w_mat = _validate_cbf_inputs(u_nom, a_cbf, b_cbf, weight_matrix, slack_penalty, dtype)
+    m, k, w_mat = _validate_cbf_inputs(u_nom, a_cbf, b_cbf, weight_matrix, dtype)
 
     inf_val = jnp.asarray(jnp.inf, dtype=dtype)
     lo_u = (
@@ -387,7 +438,7 @@ def project_cbf_action(
     inf_k = jnp.full((k,), inf_val, dtype=dtype)
     eye_k = jnp.eye(k, dtype=dtype)
 
-    if slack_penalty is None:
+    if slack_linear_weight is None and slack_quadratic_weight is None:
         n_tot = m + k
         q_mat = jnp.zeros((n_tot, n_tot), dtype=dtype).at[:m, :m].set(w_mat)
         lin = jnp.concatenate([-(w_mat @ u_nom), zero_k], axis=0)
@@ -395,16 +446,18 @@ def project_cbf_action(
         lo_all = jnp.concatenate([lo_u, zero_k], axis=0)
         hi_all = jnp.concatenate([hi_u, inf_k], axis=0)
     else:
+        z_vec, q_diag = _resolve_cbf_slack_weights(
+            slack_linear_weight, slack_quadratic_weight, k, dtype
+        )
         n_tot = m + 2 * k
-        pen = jnp.asarray(slack_penalty, dtype=dtype)
         q_mat = (
             jnp.zeros((n_tot, n_tot), dtype=dtype)
             .at[:m, :m]
             .set(w_mat)
             .at[m + k :, m + k :]
-            .set(pen * eye_k)
+            .set(jnp.diag(q_diag))
         )
-        lin = jnp.concatenate([-(w_mat @ u_nom), zero_k, zero_k], axis=0)
+        lin = jnp.concatenate([-(w_mat @ u_nom), zero_k, z_vec], axis=0)
         eq_mat = jnp.concatenate([a_cbf, eye_k, -eye_k], axis=1)
         lo_all = jnp.concatenate([lo_u, zero_k, zero_k], axis=0)
         hi_all = jnp.concatenate([hi_u, inf_k, inf_k], axis=0)
@@ -419,7 +472,7 @@ def project_cbf_action(
     )
     resolved_method = PrimalDualQP(kkt_reg=0.0) if qp_method is None else qp_method
     sol = solve_qp(qp, method=resolved_method)
-    return nan_when_false(is_successful(sol.status), sol.fields["primal"][:m])
+    return sol.fields["primal"][:m], is_successful(sol.status)
 
 
 def _select_constraint_evaluator[S, U](
@@ -662,7 +715,7 @@ def solve_pytree_mpc[S, U](  # noqa: PLR0913
     inequality_constraint_fn: Callable[[S, U], Any] | None = None,
     equality_constraint_fn: Callable[[S, U], Any] | None = None,
     fallback_controls: U | None = None,
-    cbf_filter: Callable[[S, Any], Any] | None = None,
+    cbf_filter: Callable[[S, Any], tuple[Any, jax.Array]] | None = None,
 ) -> PyTreeMPCResult:
     """Solve a finite-horizon PyTree-state MPC problem with implicit differentiation.
 
@@ -706,8 +759,10 @@ def solve_pytree_mpc[S, U](  # noqa: PLR0913
             ``(predicted_states_1_to_H, control_sequence) -> c`` enforcing ``c == 0``.
         fallback_controls: Optional safe fallback control sequence PyTree selected via
             :func:`substrax.solver.select_converged_or_fallback` on non-convergence.
-        cbf_filter: Optional safety filter ``(initial_state, first_action) -> safe_action``
-            applied to the receding-horizon action ``u_0*``.
+        cbf_filter: Optional safety filter
+            ``(initial_state, first_action) -> (safe_action, cbf_converged)`` applied to
+            the receding-horizon action ``u_0*``, folding ``cbf_converged`` into
+            ``PyTreeMPCResult.converged``.
 
     Returns:
         :class:`PyTreeMPCResult` containing receding-horizon action ``u_0*``, full optimal
@@ -821,7 +876,8 @@ def solve_pytree_mpc[S, U](  # noqa: PLR0913
     obj_val = _ensure_scalar_cost(cost_fn(future_states, opt_controls))
     first_action = jax.tree.map(lambda leaf: leaf[0], opt_controls)
     if cbf_filter is not None:
-        first_action = cbf_filter(initial_state, first_action)
+        first_action, cbf_converged = cbf_filter(initial_state, first_action)
+        converged = jnp.logical_and(converged, jnp.asarray(cbf_converged, dtype=jnp.bool_))
     return PyTreeMPCResult(
         control_action=first_action,
         control_sequence=opt_controls,
