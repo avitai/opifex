@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `opifex.physics.spectral.etdrk`: preserve complex Kassam-Trefethen contour means and cast
+  all six `ETDRK4Coefficients` fields to `linear_operator.dtype` whenever `linear_operator`
+  is complex (taking `jnp.real` only for real-valued operators, matching FourierFlows.jl
+  `getetdcoeffs`), restoring fourth-order temporal convergence for dispersive equations such
+  as KdV (`L = i k^3`) under `jax.numpy_dtype_promotion("strict")`, `jit`, `vmap`, and
+  `grad` (#148).
+
 ## [0.2.30] - 2026-12-23
 
 ### Breaking

@@ -311,6 +311,32 @@ class TestKdVSpectral:
         # Shape is preserved (amplitude essentially unchanged).
         assert abs(float(final.max()) - float(u0.max())) < 0.05 * float(u0.max())
 
+    def test_fourth_order_temporal_convergence(self) -> None:
+        """KdV (purely imaginary ``L = i k^3``) achieves fourth-order ETDRK4 convergence."""
+        with jax.enable_x64(True):
+            num_points, domain, time_final = 128, 20.0, 0.5
+            u0 = self._soliton(num_points, domain, c=1.0, x0=domain / 2.0).astype(jnp.float64)
+
+            def final(num_steps: int) -> jax.Array:
+                return solve_kdv_spectral(
+                    u0,
+                    domain_extent=domain,
+                    time_final=time_final,
+                    num_steps=num_steps,
+                    num_snapshots=1,
+                )[-1]
+
+            reference = final(12800)
+            step_grid = [400, 800, 1600]
+            errs = [float(jnp.max(jnp.abs(final(n) - reference))) for n in step_grid]
+            assert errs[2] < errs[1] < errs[0]
+            # Roy (2005) 1% rounding-floor admission against 4 * N_finest.
+            f_floor = float(jnp.max(jnp.abs(final(4 * step_grid[-1]) - reference)))
+            for err_n in errs:
+                assert 100 * f_floor < err_n
+            fit = scaling_fit([float(n) for n in step_grid], errs)
+            assert abs((-fit.exponent) - 4.0) < 0.2, f"KdV slope={-fit.exponent:.3f}, errs={errs}"
+
 
 class TestKuramotoSivashinskySpectral:
     """KS is chaotic but stays bounded; the zero-mode fix conserves mass."""
@@ -331,3 +357,28 @@ class TestKuramotoSivashinskySpectral:
         )
         masses = np.asarray(traj.sum(axis=-1))
         assert np.allclose(masses, masses[0], atol=1e-4)
+
+    def test_fourth_order_temporal_convergence(self) -> None:
+        """Kuramoto-Sivashinsky (real ``L = k^2 - k^4``) preserves fourth-order convergence."""
+        with jax.enable_x64(True):
+            num_points, domain, time_final = 128, 32.0 * np.pi, 10.0
+            u0 = (0.1 * _smooth_periodic(num_points, domain, seed=7)).astype(jnp.float64)
+
+            def final(num_steps: int) -> jax.Array:
+                return solve_kuramoto_sivashinsky_spectral(
+                    u0,
+                    domain_extent=domain,
+                    time_final=time_final,
+                    num_steps=num_steps,
+                    num_snapshots=1,
+                )[-1]
+
+            reference = final(2000)
+            step_grid = [12, 24, 48]
+            errs = [float(jnp.max(jnp.abs(final(n) - reference))) for n in step_grid]
+            assert errs[2] < errs[1] < errs[0]
+            f_floor = float(jnp.max(jnp.abs(final(4 * step_grid[-1]) - reference)))
+            for err_n in errs:
+                assert 100 * f_floor < err_n
+            fit = scaling_fit([float(n) for n in step_grid], errs)
+            assert abs((-fit.exponent) - 4.0) < 0.2, f"KS slope={-fit.exponent:.3f}, errs={errs}"
