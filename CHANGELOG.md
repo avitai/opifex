@@ -72,8 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (including `gmres_restart`, `gmres_max_cycles`, `gmres_rtol`, `gmres_preconditioner`,
   and CVODE Newton-weighted absolute GMRES tolerance scaling), real-split `z`-space
   chord-Newton for non-holomorphic complex implicit fields, and shared module-level helpers
-  in `opifex.solvers.stiff_ode` (`ChordNewtonConfig`, `StiffScanSchedule`,
-  `default_chord_newton_tolerances`, `solve_chord_newton_stage` — differentiated via the
+  in `opifex.solvers.stiff_ode` (`CVLS_EPLIN`, `ChordNewtonConfig`, `StiffScanSchedule`,
+  `default_chord_newton_tolerances`, `solve_chord_newton_stage`, differentiated via the
   implicit function theorem through `solve_custom_root_with_aux`, `execute_stiff_scan`,
   `grid_time_at_index`, `validate_stiff_schedule`) enforcing Hairer–Wanner IV.8 / CVODE
   contraction-rate convergence (using iterate weights with the `CRDOWN = 0.3` floor) and
@@ -118,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   distinct `substrax.solver.Status` reporting (`NONFINITE`, `LINEAR_SOLVE_FAILED`,
   `CONVERGENCE_FAILURE`, `MAX_ITERS`) across both main and event-driven paths; raised the
   default `newton_iterations` from `4` to `10` (matching Diffrax and OrdinaryDiffEq.jl).
+  Unconverged chord-Newton stages propagate `NaN` tangents on the failing lane (isolated per
+  lane under `jax.vmap`), following `solve_custom_root_with_aux`.
 - Updated sibling dependency pins to `substrax>=0.1.53,<0.1.54`,
   `calibrax[publication]>=0.1.39,<0.1.40`, `datarax>=0.1.27,<0.1.28`, and
   `avitai-artifex>=0.1.27,<0.1.28`, and upgraded locked `sqlparse` (`0.6.0 -> 0.6.1`).

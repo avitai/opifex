@@ -1069,3 +1069,42 @@ def test_stiff_ode_final_norm_at_zero_is_nan_free_under_debug_nans() -> None:
         assert bool(jnp.isfinite(t_main))
         g_main = jax.grad(loss_main)(y_zero)
         assert bool(jnp.all(jnp.isfinite(g_main)))
+
+
+def test_kvaerno3_unconverged_stage_isolates_nan_tangent_under_vmap() -> None:
+    """An unconverged stage returns ``MAX_ITERS`` and a ``NaN`` JVP on that lane only."""
+    with jax.enable_x64(True):
+
+        def rhs(_t: jax.Array, y: jax.Array, _a: object) -> jax.Array:
+            return -10.0 * (y**3 - y)
+
+        y0_batch = jnp.array([[1.0], [1.05], [2.0]], dtype=jnp.float64)
+        tangents = jnp.ones_like(y0_batch)
+
+        def _run_batch(n_iters: int) -> tuple[jax.Array, jax.Array]:
+            def _single(y0: jax.Array) -> tuple[jax.Array, jax.Array]:
+                sol = solve_stiff_ode(
+                    rhs,
+                    y0,
+                    t0=0.0,
+                    t1=0.04,
+                    method=Kvaerno3(num_steps=4, newton_iterations=n_iters),
+                )
+                return sol.fields["y"][-1, 0], sol.status
+
+            (_, statuses), (jvps, _) = jax.vmap(lambda y0, v: jax.jvp(_single, (y0,), (v,)))(
+                y0_batch, tangents
+            )
+            return statuses, jvps
+
+        statuses_4, jvps_4 = _run_batch(4)
+        assert int(statuses_4[0]) == int(Status.SUCCESS)
+        assert int(statuses_4[1]) == int(Status.SUCCESS)
+        assert int(statuses_4[2]) == int(Status.MAX_ITERS)
+        assert bool(jnp.isfinite(jvps_4[0]))
+        assert bool(jnp.isfinite(jvps_4[1]))
+        assert bool(jnp.isnan(jvps_4[2]))
+
+        statuses_10, jvps_10 = _run_batch(10)
+        assert all(int(s) == int(Status.SUCCESS) for s in statuses_10)
+        assert bool(jnp.all(jnp.isfinite(jvps_10)))
