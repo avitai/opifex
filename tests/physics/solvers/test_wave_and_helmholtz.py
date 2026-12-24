@@ -301,9 +301,20 @@ class TestHelmholtzSolvers:
             res_cbs = float(jnp.linalg.norm(helmholtz_apply(psi_cbs, k_sq, (dx,)) - source))
             res_cslp = float(jnp.linalg.norm(helmholtz_apply(psi_cslp, k_sq, (dx,)) - source))
             # Solver default S1 threshold (rtol = max(32 u, 1e-6), atol = 8 u) plus the
-            # Higham (2002, §24.1, Theorem 24.2) recomputation error of H psi - s via
-            # forward+inverse radix-2 FFT (2 * 4 * log2(n_x) u) and complex multiply/sub (+4 u).
-            recompute_h_factor = (8.0 * math.log2(n_x) + 4.0) * u
+            # Higham (2002, §24.1, Theorem 24.2, eq. 24.5) residual-recomputation bound for
+            # H psi - s: a length-n radix-2 FFT with twiddle-factor error |w_hat - w| <= mu
+            # satisfies ||y_hat - y||_2 <= (eta * log2(n)) / (1 - eta * log2(n)) * ||y||_2
+            # where eta = mu + gamma_4 * (1 + mu) and gamma_4 = 4 u / (1 - 4 u). With
+            # working-precision cos/sin tables on CPU PocketFFT and CUDA cuFFT (mu <= 2 u),
+            # forward + inverse FFT adds 2 * eta * log2(n) / (1 - eta * log2(n)), plus 4 u
+            # for the spectral multiply and complex subtraction. On the ||s|| term,
+            # subtracting s in H psi - s adds u ||s|| and evaluating ||r||_2 adds <= u ||s||,
+            # giving the +2 u term on ||s||.
+            gamma_4 = (4.0 * u) / (1.0 - 4.0 * u)
+            mu_twiddle = 2.0 * u
+            eta_fft = mu_twiddle + gamma_4 * (1.0 + mu_twiddle)
+            fft_rel = (eta_fft * math.log2(n_x)) / (1.0 - eta_fft * math.log2(n_x))
+            recompute_h_factor = 2.0 * fft_rel + 4.0 * u
             default_rtol = max(32.0 * u, 1e-6)
             default_atol = 8.0 * u
             assert res_cbs <= (default_rtol + 2.0 * u) * s_norm + (

@@ -132,9 +132,9 @@ def _cbs_primal_solve(
     """Solve ``(-lap - k^2) psi = source`` via Osnabrugge et al. (2016) Convergent Born Series."""
     c_dtype = source.dtype
     r_dtype = jnp.finfo(c_dtype).dtype
-    u_round = float(jnp.finfo(r_dtype).eps)
-    eff_rtol = max(16.0 * u_round, 1e-6) if rtol is None else rtol
-    eff_atol = 4.0 * u_round if atol is None else atol
+    u_round = 0.5 * float(jnp.finfo(r_dtype).eps)
+    eff_rtol = max(32.0 * u_round, 1e-6) if rtol is None else rtol
+    eff_atol = 8.0 * u_round if atol is None else atol
     one_r = jnp.ones((), dtype=r_dtype)
     zero_r = jnp.zeros((), dtype=r_dtype)
 
@@ -303,7 +303,7 @@ def helmholtz_cslp_solve(
         max_cycles: Optional maximum GMRES restart cycles.
         rtol: Optional relative residual tolerance forwarded to :func:`gmres_tangent_solve`.
         atol: Optional operator-norm backward-error tolerance forwarded to
-            :func:`gmres_tangent_solve` (defaults to ``4 * u``, independent of ``rtol``, so
+            :func:`gmres_tangent_solve` (defaults to ``8 * u``, independent of ``rtol``, so
             the FFT rounding floor is respected in ``complex64``).
 
     Returns:
@@ -317,7 +317,7 @@ def helmholtz_cslp_solve(
 
     c_dtype = _complex_dtype_for(promote_dtypes(source.dtype, jnp.asarray(k_sq).dtype))
     r_dtype = jnp.finfo(c_dtype).dtype
-    u_round = float(jnp.finfo(r_dtype).eps)
+    u_round = 0.5 * float(jnp.finfo(r_dtype).eps)
     src_c = source.astype(c_dtype)
     k2_c = jnp.broadcast_to(jnp.asarray(k_sq, dtype=c_dtype), src_c.shape)
     p_sq_r = _fft_wavenumber_sq(src_c.shape, spacing, r_dtype)
@@ -338,7 +338,7 @@ def helmholtz_cslp_solve(
         """Apply homogeneous CSLP spectral inverse."""
         return jnp.fft.ifftn(jnp.fft.fftn(v) * m_hat)
 
-    eff_atol = 4.0 * u_round if atol is None else atol
+    eff_atol = 8.0 * u_round if atol is None else atol
     return gmres_tangent_solve(
         _helmholtz_mv,
         src_c,
