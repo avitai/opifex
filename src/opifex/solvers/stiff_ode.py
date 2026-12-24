@@ -297,13 +297,13 @@ def _rosenbrock_single_step(
     return y_next
 
 
-# Hairer & Wanner (1996, §IV.8, Radau5) tolerance floor and Newton stopping safety factor
-# (fnewt >= 10 * u / rtol; SciPy validate_tol rtol >= 100 * u), plus CVODE /
+# SciPy validate_tol floor (100 * eps; scipy/integrate/_ivp/common.py:47), Hairer & Wanner
+# (1996, §IV.8, Radau5) Newton stopping safety factor (fnewt >= 10 * u / rtol), and CVODE /
 # OrdinaryDiffEq.jl contraction-rate damping factor CRDOWN = 0.3 and CVLS_EPLIN = 0.05.
-_SCIPY_TOL_U_FLOOR: Final[float] = 100.0
+_SCIPY_TOL_EPS_FLOOR: Final[float] = 100.0
 _RADAU_FNEWT_U_FACTOR: Final[float] = 10.0
 _CVODE_CRDOWN: Final[float] = 0.3
-_CVLS_EPLIN: Final[float] = 0.05
+CVLS_EPLIN: Final[float] = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,8 +315,13 @@ class ChordNewtonConfig:
 
     Attributes:
         max_iterations: Static maximum chord-Newton iterations per implicit stage.
-        rtol: Optional relative state tolerance (defaults to ``max(1e-6, 10 * eps)``).
-        atol: Optional absolute state tolerance (defaults to ``max(1e-8, 10 * eps)``).
+            Unconverged stages propagate ``NaN`` tangents on the failing lane (isolated
+            per lane under :func:`jax.vmap`), following
+            :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
+        rtol: Optional relative state tolerance (defaults to ``max(1e-6, 100 * eps)``,
+            matching SciPy ``validate_tol``).
+        atol: Optional absolute state tolerance (defaults to ``max(1e-8, 100 * eps)``,
+            matching SciPy ``validate_tol``).
         kappa: Hairer–Wanner contraction-rate stopping factor (default ``1e-2``).
     """
 
@@ -342,9 +347,9 @@ class ChordNewtonConfig:
             raise ValueError(f"kappa must be positive, got {self.kappa}")
 
     def resolve_tolerances(self, real_dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
-        """Return dtype-scaled ``(eff_rtol, eff_atol)`` floored at SciPy ``100 * u``."""
-        unit_roundoff = 0.5 * float(jnp.finfo(real_dtype).eps)
-        floor = _SCIPY_TOL_U_FLOOR * unit_roundoff
+        """Return dtype-scaled ``(eff_rtol, eff_atol)`` floored at SciPy ``100 * eps``."""
+        eps = float(jnp.finfo(real_dtype).eps)
+        floor = _SCIPY_TOL_EPS_FLOOR * eps
         eff_rtol = jnp.asarray(
             max(1e-6, floor) if self.rtol is None else self.rtol,
             dtype=real_dtype,
@@ -354,6 +359,15 @@ class ChordNewtonConfig:
             dtype=real_dtype,
         )
         return eff_rtol, eff_atol
+
+    def effective_kappa(self, real_dtype: jnp.dtype) -> jax.Array:
+        """Return Radau5-floored stopping factor ``max(kappa, 10 * u / rtol)``."""
+        rtol, _ = self.resolve_tolerances(real_dtype)
+        unit_roundoff = jnp.asarray(0.5 * float(jnp.finfo(real_dtype).eps), dtype=real_dtype)
+        return jnp.maximum(
+            jnp.asarray(self.kappa, dtype=real_dtype),
+            jnp.asarray(_RADAU_FNEWT_U_FACTOR, dtype=real_dtype) * unit_roundoff / rtol,
+        )
 
 
 def default_chord_newton_tolerances(
@@ -443,20 +457,14 @@ def solve_chord_newton_stage(
     """
     real_dtype = jnp.finfo(y_k.dtype).dtype
     rtol, atol = config.resolve_tolerances(real_dtype)
-    unit_roundoff = jnp.asarray(0.5 * float(jnp.finfo(real_dtype).eps), dtype=real_dtype)
     one_r, zero_r, two_r = (
         jnp.ones((), dtype=real_dtype),
         jnp.zeros((), dtype=real_dtype),
         jnp.asarray(2.0, dtype=real_dtype),
     )
     crdown = jnp.asarray(_CVODE_CRDOWN, dtype=real_dtype)
-    # Hairer & Wanner (1996, §IV.8, Radau5): floor kappa at 10 * u / rtol so the Newton
-    # target kappa * rtol stays strictly above the IEEE-754 1-ULP grid spacing in float32.
-    kappa_r = jnp.maximum(
-        jnp.asarray(config.kappa, dtype=real_dtype),
-        jnp.asarray(_RADAU_FNEWT_U_FACTOR, dtype=real_dtype) * unit_roundoff / rtol,
-    )
-    lin_skip_tol = jnp.asarray(_CVLS_EPLIN, dtype=real_dtype) * kappa_r
+    kappa_r = config.effective_kappa(real_dtype)
+    lin_skip_tol = jnp.asarray(CVLS_EPLIN, dtype=real_dtype) * kappa_r
     inf_r = jnp.asarray(jnp.inf, dtype=real_dtype)
 
     def _scan_step(
@@ -817,10 +825,13 @@ class Kvaerno3(Method[InitialValueProblem]):
         num_steps: Static number of time steps across :math:`[t_0, t_1]`.
         newton_iterations: Static maximum :math:`z`-space chord-Newton iterations per
             implicit stage reusing the step's LU factorization (default ``10``).
+            Unconverged stages propagate ``NaN`` tangents on the failing lane (isolated
+            per lane under :func:`jax.vmap`), following
+            :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
         newton_rtol: Optional relative state tolerance for stage convergence (defaults to
-            ``max(1e-6, 10 * eps)``).
+            ``max(1e-6, 100 * eps)``, matching SciPy ``validate_tol``).
         newton_atol: Optional absolute state tolerance for stage convergence (defaults to
-            ``max(1e-8, 10 * eps)``).
+            ``max(1e-8, 100 * eps)``, matching SciPy ``validate_tol``).
         grid: Step spacing schedule, ``"uniform"`` or ``"geometric"``.
         geometric_ratio: Ratio parameter :math:`R > 0` for ``grid="geometric"``.
         save: Trajectory snapshot schedule passed to :func:`~opifex.core.solver.integrate`.
@@ -1221,6 +1232,7 @@ def solve_event_stiff_ode(
 
 
 __all__ = [
+    "CVLS_EPLIN",
     "ChordNewtonConfig",
     "EventSchedule",
     "GridKind",

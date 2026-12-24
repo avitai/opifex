@@ -75,8 +75,8 @@ from opifex.core.solver.integrate import FINAL_STATE, Snapshots
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
 from opifex.solvers.stiff_ode import (
-    _CVLS_EPLIN,
     ChordNewtonConfig,
+    CVLS_EPLIN,
     execute_stiff_scan,
     GridKind,
     solve_chord_newton_stage,
@@ -319,13 +319,12 @@ def _make_stage_linear_solver(
     real_dim: int,
     real_dtype: jnp.dtype,
     linear_options: _ImexLinearOptions,
-    kappa: float,
+    kappa_r: jax.Array,
 ) -> Callable[[float, jax.Array, jax.Array, jax.Array], jax.Array]:
     """Build a per-stage solver for ``(I - dt * a_ii * J) delta = residual`` in real view."""
     if linear_options.linear_solver == "gmres":
         min_gmres_rtol = jnp.asarray(default_krylov_rtol(real_dtype), dtype=real_dtype)
-        lin_abs_tol = jnp.asarray(_CVLS_EPLIN * kappa, dtype=real_dtype)
-        max_gmres_rtol = jnp.asarray(0.5, dtype=real_dtype)
+        lin_abs_tol = jnp.asarray(CVLS_EPLIN, dtype=real_dtype) * kappa_r
         one_r = jnp.ones((), dtype=real_dtype)
 
         def _solve_gmres(
@@ -338,28 +337,41 @@ def _make_stage_linear_solver(
             precond_fn = linear_options.preconditioner
             right_precond = None if precond_fn is None else (lambda v: precond_fn(dt_diag, v))
             if linear_options.rtol is not None:
-                eff_rtol: float | jax.Array = linear_options.rtol
-            else:
-                # CVODE (cvLsSolve, CVLS_EPLIN = 0.05) and OrdinaryDiffEq.jl absolute linear
-                # tolerance in Newton weights, expressed in unscaled 2-norm without similarity
-                # scaling A: ||A dz - r||_2 <= 0.05 * kappa * min(scale_curr) * sqrt(n)
-                # guarantees ||(A dz - r) / scale_curr||_RMS <= 0.05 * kappa while preserving
-                # A's exact spectrum and preconditioner compatibility.
-                r_norm = jnp.linalg.norm(rhs_real).astype(real_dtype)
-                sqrt_n = jnp.asarray(math.sqrt(scale_curr.size), dtype=real_dtype)
-                abs_tol = lin_abs_tol * jnp.min(scale_curr) * sqrt_n
-                safe_r_norm = jnp.where(r_norm > 0.0, r_norm, one_r)
-                eff_rtol = jnp.minimum(
-                    max_gmres_rtol,
-                    jnp.maximum(abs_tol / safe_r_norm, min_gmres_rtol),
+                return gmres_tangent_solve(
+                    lambda v: v - dt_diag * lin_im_real(v),
+                    rhs_real,
+                    restart=linear_options.restart,
+                    max_cycles=linear_options.max_cycles,
+                    rtol=linear_options.rtol,
+                    right_preconditioner=right_precond,
                 )
-            return gmres_tangent_solve(
-                lambda v: v - dt_diag * lin_im_real(v),
+            # CVODE (cvLsSolve, CVLS_EPLIN = 0.05) and OrdinaryDiffEq.jl absolute linear
+            # tolerance in Newton weights, expressed in unscaled 2-norm without similarity
+            # scaling A: ||A dz - r||_2 <= 0.05 * kappa_r * min(scale_curr) * sqrt(n)
+            # guarantees ||(A dz - r) / scale_curr||_RMS <= 0.05 * kappa_r while preserving
+            # A's exact spectrum and preconditioner compatibility. Following CVODE SpgmrSolve,
+            # return x = 0 immediately when ||r||_2 <= abs_tol.
+            r_norm = jnp.linalg.norm(rhs_real).astype(real_dtype)
+            sqrt_n = jnp.asarray(math.sqrt(scale_curr.size), dtype=real_dtype)
+            abs_tol = lin_abs_tol * jnp.min(scale_curr) * sqrt_n
+
+            def _run_gmres(b: jax.Array) -> jax.Array:
+                safe_r_norm = jnp.where(r_norm > 0.0, r_norm, one_r)
+                eff_rtol = jnp.maximum(abs_tol / safe_r_norm, min_gmres_rtol)
+                return gmres_tangent_solve(
+                    lambda v: v - dt_diag * lin_im_real(v),
+                    b,
+                    restart=linear_options.restart,
+                    max_cycles=linear_options.max_cycles,
+                    rtol=eff_rtol,
+                    right_preconditioner=right_precond,
+                )
+
+            return jax.lax.cond(
+                r_norm <= abs_tol,
+                jnp.zeros_like,
+                _run_gmres,
                 rhs_real,
-                restart=linear_options.restart,
-                max_cycles=linear_options.max_cycles,
-                rtol=eff_rtol,
-                right_preconditioner=right_precond,
             )
 
         return _solve_gmres
@@ -466,7 +478,7 @@ def _imex_single_step(
         real_dim=y_real.shape[0],
         real_dtype=real_dtype,
         linear_options=linear_options,
-        kappa=newton_config.kappa,
+        kappa_r=newton_config.effective_kappa(real_dtype),
     )
 
     step_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
@@ -531,7 +543,11 @@ def _imex_single_step(
 class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
     """Shared base configuration and scan driver for IMEX-ARK methods.
 
-    Default ``newton_iterations=10`` matches Diffrax and OrdinaryDiffEq.jl.
+    Default ``newton_iterations=10`` matches Diffrax and OrdinaryDiffEq.jl; default
+    ``newton_rtol`` and ``newton_atol`` are floored at ``100 * eps`` (SciPy ``validate_tol``).
+    Unconverged chord-Newton stages propagate ``NaN`` tangents on the failing lane
+    (isolated per lane under :func:`jax.vmap`), following
+    :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
     """
 
     num_steps: int = struct.field(pytree_node=False, default=128)
