@@ -1235,21 +1235,17 @@ def test_embedded_error_estimate_scales_as_h_to_the_p(
         ]
         assert all(math.isfinite(v) and v > 0.0 for v in norms)
         assert norms[3] < norms[2] < norms[1] < norms[0]
-        # Pairwise halving orders r_k = log2(e(N_k) / e(2 N_k)) approach p at O(h), so
-        # |r_last - p| is bounded by Richardson's successive-difference estimate 2 * |r_last - r_prev|
-        # (plus the rounding bar from 4 * N_finest per Roy 2005).
+        # Pairwise halving orders r_k = log2(e(N_k) / e(2 N_k)) approach p at O(h).
+        # Verify asymptotic-range contraction first (Roache 1998, V&V in CSE) so an erratic
+        # run cannot widen its own bound, then check Richardson's successive-difference bound
+        # 2 * |r_last - r_prev| plus the float64 unit-roundoff propagation term.
         rates = [math.log2(norms[k] / norms[k + 1]) for k in range(len(norms) - 1)]
-        f_round = float(
-            solve_stiff_ode(
-                smooth_rhs,
-                y0,
-                t0=0.0,
-                t1=1.0,
-                method=factory(num_steps=4 * step_counts[-1], grid="uniform", rtol=rtol, atol=atol),
-            ).stats["max_error_norm"]
+        assert abs(rates[-1] - rates[-2]) < abs(rates[-2] - rates[-3]), (
+            f"{factory.__name__}: pairwise orders not contracting asymptotically: rates={rates}"
         )
-        round_bar = (f_round / norms[-2] + f_round / norms[-1]) / math.log(2.0)
-        derived_bound = 2.0 * abs(rates[-1] - rates[-2]) + round_bar
+        u_f64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        round_term = u_f64 * (1.0 / norms[-2] + 1.0 / norms[-1]) / math.log(2.0)
+        derived_bound = 2.0 * abs(rates[-1] - rates[-2]) + round_term
         assert abs(rates[-1] - expected_order) <= derived_bound, (
             f"{factory.__name__}: rates={rates}, expected={expected_order}, "
             f"derived_bound={derived_bound:.4f}, norms={norms}"
