@@ -20,6 +20,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   zero extra factorizations or RHS evaluations and reports the running maximum in
   `Solution.stats["max_error_norm"]` behind `jax.lax.stop_gradient`, documenting that
   fixed-grid stepping carries no adaptive accuracy control (#149).
+- `opifex.core.solver.termination` (re-exported from `opifex.core.solver`): added a shared
+  solver termination and noise-handling module providing `stationarity_threshold`,
+  `is_stationary` (`||rho(x_k)||_inf <= atol + rtol * ||rho(x_0)||_inf`, `RegularizedOptimization.jl`
+  convention), `update_no_progress_count`, `is_no_progress_stalled`, `termination_status`
+  (`DEFAULT_MAX_NO_PROGRESS = 10`, alpaqa `panoc.hpp:52`), `sufficient_decrease_cushion`
+  (Hamaguchi, Marumo & Takeda 2026, arXiv:2603.10642v2, Eqs. (2), (3), (13), optional traced
+  `eps_f=None` by default), and loop-free pure-JAX `ecnoise` (Moré & Wild 2011,
+  doi:10.1137/100786125; `POptUS/CNoise` reference).
+
+### Changed
+
+- `opifex.solvers.proximal_gradient`, `opifex.solvers.panoc`,
+  `opifex.optimization.second_order.lbfgs`, and `opifex.optimization.control.pytree_mpc`:
+  unified `ProximalGradient`, `PANOCPlus`, and `LBFGSSolver` onto the shared termination module
+  with traced scalar tolerances (`tol`/`atol`, `rtol`, `eps_f`), unit-step KKT residual guard
+  on `ProximalGradient`, and `config.rtol`/`config.eps_f` forwarding in `solve_pytree_mpc`.
+  Removed ad-hoc `STALLED_SUCCESS` heuristics (`4*eps`, `2*eps`, `_STALL_FLOOR_MAX_RATIO`,
+  `_BACKTRACK_ROUNDOFF_CUSHION`, and L-BFGS `64*eps` ULP stall) so iterate stagnation always
+  reports `Status.STALLED` rather than success.
 
 ### Fixed
 

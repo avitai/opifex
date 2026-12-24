@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import functools
-from typing import TYPE_CHECKING
+from collections.abc import Callable  # noqa: TC003
 
 import jax
 import jax.numpy as jnp
@@ -14,10 +14,6 @@ from substrax.testing import TraceCounter
 from substrax.testing.accuracy import assert_forward_error
 from tests.core.solver._import_isolation import assert_allowed_imports
 from tests.unrolled_differentiation_support import unrolled_fd_defect_check
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 import opifex.optimization.second_order.lbfgs as lbfgs_mod
 from opifex.core.solver import (
@@ -77,7 +73,7 @@ class TestLBFGSSolver:
             solve(prob, LBFGSSolver(memory_size=0))
         with pytest.raises(ValueError, match="max_iterations"):
             solve(prob, LBFGSSolver(max_iterations=0))
-        with pytest.raises(ValueError, match="rtol and atol"):
+        with pytest.raises(ValueError, match="rtol"):
             solve(prob, LBFGSSolver(rtol=0.0))
         with pytest.raises(ValueError, match="gtol"):
             solve(prob, LBFGSSolver(gtol=0.0))
@@ -306,27 +302,37 @@ class TestLBFGSSolver:
         assert int(sol_nan.status) == int(Status.NONFINITE)
         assert int(sol_nan.stats["num_iterations"]) == 0
 
-    def test_ulp_stalled_success_shift_invariance_and_mixed_vmap_eval_count(self) -> None:
-        """ULP stalls succeed cleanly, shifted non-stationary stalls fail, and vmap avoids re-evals."""
+    def test_stalled_termination_shift_invariance_and_mixed_vmap_eval_count(self) -> None:
+        """Unreachable float32 tolerances report STALLED; achievable rtol succeeds; vmap avoids re-evals."""
         from substrax.solver import is_successful
 
         target = jnp.array([1.5, -2.0], dtype=jnp.float32)
 
-        # Float32 ULP-floor escape (positive control): smooth anisotropic quartic with tight
-        # rtol/atol reduces gradient >10 orders of magnitude before steepest-descent line search
-        # stalls at the float32 ULP floor -> must report Status.STALLED_SUCCESS with valid IFT.
-        tight_f32 = LBFGSSolver(memory_size=5, max_iterations=40, rtol=1e-12, atol=1e-12)
-        sol_ulp = tight_f32.minimise(
-            lambda x: (
+        def aniso_quartic(x: jax.Array) -> jax.Array:
+            return (
                 jnp.float32(0.5e7) * x[0] ** 2
                 + jnp.float32(0.5) * x[1] ** 2
                 + jnp.float32(0.25) * x[1] ** 4
-            ),
+            )
+
+        # Unreachable float32 tolerance reports Status.STALLED (never STALLED_SUCCESS).
+        tight_f32 = LBFGSSolver(memory_size=5, max_iterations=40, rtol=1e-12, atol=1e-12)
+        sol_stall = tight_f32.minimise(
+            aniso_quartic,
             jnp.array([5e-6, 100.0], dtype=jnp.float32),
         )
-        assert bool(is_successful(sol_ulp.status))
-        assert int(sol_ulp.status) == int(Status.STALLED_SUCCESS)
-        assert float(jnp.max(jnp.abs(sol_ulp.fields["params"]))) < 1e-3
+        assert not bool(is_successful(sol_stall.status))
+        assert int(sol_stall.status) == int(Status.STALLED)
+
+        # Float32-achievable rtol (grad0_inf ~ 1e6 => threshold ~ 1e-4 > 6.3e-5 floor) succeeds.
+        achievable_f32 = LBFGSSolver(memory_size=5, max_iterations=40, rtol=1e-10, atol=1e-5)
+        sol_ok = achievable_f32.minimise(
+            aniso_quartic,
+            jnp.array([5e-6, 100.0], dtype=jnp.float32),
+        )
+        assert bool(is_successful(sol_ok.status))
+        assert int(sol_ok.status) == int(Status.SUCCESS)
+        assert float(jnp.max(jnp.abs(sol_ok.fields["params"]))) < 1e-3
 
         # Negative control (shift invariance): a genuine non-stationary stall with a large
         # constant offset (+1e8) must still report Status.STALLED and poison IFT tangents.

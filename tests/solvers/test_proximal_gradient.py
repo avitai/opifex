@@ -261,6 +261,7 @@ def test_fractional_logit_matches_cyclic_cd_oracle_and_kkt(
     w_cd, b_cd = _cyclic_cd_fractional_logit(x_np, y_np, l1_strength=l1, l2_strength=l2)
 
     with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
         x_j = jnp.asarray(x_np, dtype=jnp.float64)
         y_j = jnp.asarray(y_np, dtype=jnp.float64)
         sol = fit_fractional_logit(
@@ -269,6 +270,7 @@ def test_fractional_logit_matches_cyclic_cd_oracle_and_kkt(
             l1_strength=l1,
             l2_strength=l2,
             tol=0.0,
+            rtol=16.0 * u_64,
             max_iterations=2000,
         )
         assert bool(is_successful(sol.status))
@@ -331,13 +333,14 @@ def test_backtracking_and_pytree_params_match_fixed_lipschitz() -> None:
         x_aug = jnp.concatenate([x_j, jnp.ones((24, 1), dtype=jnp.float64)], axis=1)
         lip = (jnp.linalg.norm(x_aug, ord=2) ** 2) / (4.0 * 24.0)
 
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
         sol_fixed = proximal_gradient(
             smooth,
             prox,
             init,
             args=(x_j, y_j),
             lipschitz=lip,
-            method=ProximalGradient(tol=0.0, max_iterations=1500),
+            method=ProximalGradient(tol=0.0, rtol=16.0 * u_64, max_iterations=1500),
         )
         sol_bt = proximal_gradient(
             smooth,
@@ -345,7 +348,9 @@ def test_backtracking_and_pytree_params_match_fixed_lipschitz() -> None:
             init,
             args=(x_j, y_j),
             lipschitz=None,
-            method=ProximalGradient(tol=0.0, max_iterations=1500),
+            method=ProximalGradient(
+                tol=0.0, rtol=16.0 * u_64, eps_f=2.0 * u_64, max_iterations=1500
+            ),
         )
         assert bool(is_successful(sol_fixed.status))
         assert bool(is_successful(sol_bt.status))
@@ -380,11 +385,13 @@ def test_correlated_stress_problem_converges_within_default_budget() -> None:
     y_np = 1.0 / (1.0 + np.exp(-(1.5 * x_np[:, 0] - 1.0 * x_np[:, 5] + 0.3)))
 
     with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
         sol = fit_fractional_logit(
             jnp.asarray(x_np, dtype=jnp.float64),
             jnp.asarray(y_np, dtype=jnp.float64),
             l1_strength=0.02,
             tol=0.0,
+            rtol=16.0 * u_64,
         )
         assert bool(is_successful(sol.status))
         w_sol, b_sol = sol.fields["params"]
@@ -408,8 +415,12 @@ def test_implicit_adjoint_matches_closed_form_active_set_kkt_derivatives() -> No
         y_j = jnp.asarray(y_np, dtype=jnp.float64)
         a_j = jnp.asarray(alpha, dtype=jnp.float64)
 
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+
         def solve_vec(y_in: jax.Array, a_in: jax.Array) -> jax.Array:
-            sol = fit_fractional_logit(x_j, y_in, l1_strength=a_in, tol=0.0, max_iterations=2000)
+            sol = fit_fractional_logit(
+                x_j, y_in, l1_strength=a_in, tol=0.0, rtol=16.0 * u_64, max_iterations=2000
+            )
             w_s, b_s = sol.fields["params"]
             return jnp.concatenate([w_s, jnp.asarray([b_s])])
 
@@ -469,7 +480,9 @@ def test_implicit_adjoint_matches_closed_form_active_set_kkt_derivatives() -> No
                 (wb_star[:-1], wb_star[-1]),
                 args=(x_j, y_in),
                 lipschitz=None,
-                method=ProximalGradient(tol=0.0, max_iterations=2000),
+                method=ProximalGradient(
+                    tol=0.0, rtol=16.0 * u_64, eps_f=2.0 * u_64, max_iterations=2000
+                ),
             )
             w_s, b_s = sol.fields["params"]
             return jnp.concatenate([w_s, jnp.asarray([b_s])])
@@ -496,6 +509,7 @@ def test_recursive_checkpoint_adjoint_matches_implicit_adjoint() -> None:
     y_np = 1.0 / (1.0 + np.exp(-(1.4 * x_np[:, 1] - 0.7 * x_np[:, 3])))
 
     with jax.enable_x64(True):
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
         x_j = jnp.asarray(x_np, dtype=jnp.float64)
         y_j = jnp.asarray(y_np, dtype=jnp.float64)
 
@@ -503,12 +517,20 @@ def test_recursive_checkpoint_adjoint_matches_implicit_adjoint() -> None:
             y_in: jax.Array, adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint
         ) -> jax.Array:
             sol = fit_fractional_logit(
-                x_j, y_in, l1_strength=0.08, tol=0.0, max_iterations=1000, adjoint=adjoint
+                x_j,
+                y_in,
+                l1_strength=0.08,
+                tol=0.0,
+                rtol=16.0 * u_64,
+                max_iterations=1000,
+                adjoint=adjoint,
             )
             w_s, b_s = sol.fields["params"]
             return jnp.sum(w_s * w_s) + b_s * b_s
 
-        sol_ref = fit_fractional_logit(x_j, y_j, l1_strength=0.08, tol=0.0, max_iterations=1000)
+        sol_ref = fit_fractional_logit(
+            x_j, y_j, l1_strength=0.08, tol=0.0, rtol=16.0 * u_64, max_iterations=1000
+        )
         w_ref, b_ref = sol_ref.fields["params"]
         _, cond_h, _ = _fractional_logit_kkt_ratios(
             x_np, y_np, np.asarray(w_ref), float(b_ref), l1_strength=0.08
@@ -562,8 +584,14 @@ def test_float32_dtype_preservation_under_x64_and_oracle_accuracy() -> None:
         x64 = jnp.asarray(x_np, dtype=jnp.float64)
         y64 = jnp.asarray(y_np, dtype=jnp.float64)
 
-        sol32 = fit_fractional_logit(x32, y32, l1_strength=0.08, tol=0.0, max_iterations=1000)
-        sol64 = fit_fractional_logit(x64, y64, l1_strength=0.08, tol=0.0, max_iterations=1000)
+        u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+        u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+        sol32 = fit_fractional_logit(
+            x32, y32, l1_strength=0.08, tol=0.0, rtol=16.0 * u_32, max_iterations=1000
+        )
+        sol64 = fit_fractional_logit(
+            x64, y64, l1_strength=0.08, tol=0.0, rtol=16.0 * u_64, max_iterations=1000
+        )
         w32, b32 = sol32.fields["params"]
         w64, b64 = sol64.fields["params"]
 
@@ -582,16 +610,18 @@ def test_float32_dtype_preservation_under_x64_and_oracle_accuracy() -> None:
         )
 
         # Gradient dtype & accuracy against float64 oracle.
-        def grad_y(x_in: jax.Array, y_in: jax.Array) -> jax.Array:
+        def grad_y(x_in: jax.Array, y_in: jax.Array, rtol_val: float) -> jax.Array:
             def scalar(yi: jax.Array) -> jax.Array:
-                s = fit_fractional_logit(x_in, yi, l1_strength=0.08, tol=0.0, max_iterations=1000)
+                s = fit_fractional_logit(
+                    x_in, yi, l1_strength=0.08, tol=0.0, rtol=rtol_val, max_iterations=1000
+                )
                 ws, bs = s.fields["params"]
                 return jnp.sum(ws * ws) + bs * bs
 
             return jax.grad(scalar)(y_in)
 
-        g32 = grad_y(x32, y32)
-        g64 = grad_y(x64, y64)
+        g32 = grad_y(x32, y32, 16.0 * u_32)
+        g64 = grad_y(x64, y64, 16.0 * u_64)
         assert g32.dtype == jnp.float32
         accuracy.assert_forward_error(
             g32, g64, condition=cond1 * cond1, what="float32 vs float64 implicit gradient"
@@ -606,10 +636,14 @@ def test_jit_single_trace_and_vmap_batching() -> None:
 
     counter = TraceCounter()
 
+    u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+
     @jax.jit
     @counter.wrap
     def batched_solve(xb: jax.Array, yb: jax.Array) -> tuple[jax.Array, jax.Array]:
-        sol = jax.vmap(lambda xi, yi: fit_fractional_logit(xi, yi, l1_strength=0.08))(xb, yb)
+        sol = jax.vmap(
+            lambda xi, yi: fit_fractional_logit(xi, yi, l1_strength=0.08, rtol=16.0 * u_32)
+        )(xb, yb)
         w_b, _ = sol.fields["params"]
         return w_b, sol.status
 
@@ -689,10 +723,10 @@ def test_single_gradient_per_iteration_and_exact_kkt_stopping(accelerated: bool)
         assert eval_counter[0] == 2
 
 
-def test_float32_high_lipschitz_reaches_stalled_success_with_finite_grads() -> None:
-    """High-Lipschitz ``float32`` solves certify ``STALLED_SUCCESS`` instead of ``MAX_ITERS``."""
+def test_float32_high_lipschitz_succeeds_via_rtol_and_never_fakes_stalled_success() -> None:
+    """High-Lipschitz ``float32`` solves reach ``SUCCESS`` via ``rtol`` and never fake ``STALLED_SUCCESS``."""
     rng = np.random.default_rng(101)
-    # 1. float32 Lasso with L ~ 50 and default tol=1e-10.
+    # 1. float32 Lasso with L ~ 50 and float32-achievable rtol.
     a_np = rng.normal(size=(30, 10)).astype(np.float32) * 1.3
     x_true = np.array([1.5, -1.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
     b_np = a_np @ x_true + 0.05 * rng.normal(size=30).astype(np.float32)
@@ -707,7 +741,7 @@ def test_float32_high_lipschitz_reaches_stalled_success_with_finite_grads() -> N
             jnp.zeros(10, dtype=jnp.float32),
             args=b_in,
             lipschitz=lip32,
-            method=ProximalGradient(tol=1e-10, max_iterations=2000),
+            method=ProximalGradient(tol=1e-10, rtol=1e-5, max_iterations=2000),
         )
         return sol.fields["params"]
 
@@ -717,21 +751,33 @@ def test_float32_high_lipschitz_reaches_stalled_success_with_finite_grads() -> N
         jnp.zeros(10, dtype=jnp.float32),
         args=b32,
         lipschitz=lip32,
-        method=ProximalGradient(tol=1e-10, max_iterations=2000),
+        method=ProximalGradient(tol=1e-10, rtol=1e-5, max_iterations=2000),
     )
-    assert bool(is_successful(sol_lasso.status))
+    assert int(sol_lasso.status) == int(Status.SUCCESS)
     assert int(sol_lasso.stats["num_iterations"]) < 2000
     assert bool(jnp.all(jnp.isfinite(jax.jacrev(lasso_sol)(b32))))
 
-    # 2. float32 fractional logit with scaled features (L ~ 300) and default tol=1e-10.
+    # Without rtol, unreachable float32 tol=1e-10 never claims STALLED_SUCCESS.
+    sol_lasso_no_rtol = proximal_gradient(
+        lambda w, d: 0.5 * jnp.sum((a32 @ w - d) ** 2),
+        lambda w, step, _d: prox_l1(w, step * 0.5),
+        jnp.zeros(10, dtype=jnp.float32),
+        args=b32,
+        lipschitz=lip32,
+        method=ProximalGradient(tol=1e-10, rtol=None, max_iterations=2000),
+    )
+    assert not bool(is_successful(sol_lasso_no_rtol.status))
+
+    # 2. float32 fractional logit with scaled features (L ~ 300) and rtol=1e-5.
     x_fl = (rng.normal(size=(30, 12)) * 25.0).astype(np.float32)
     y_fl = (1.0 / (1.0 + np.exp(-0.04 * x_fl[:, 0]))).astype(np.float32)
     sol_fl = fit_fractional_logit(
         jnp.asarray(x_fl, dtype=jnp.float32),
         jnp.asarray(y_fl, dtype=jnp.float32),
         l1_strength=0.1,
+        rtol=1e-5,
     )
-    assert bool(is_successful(sol_fl.status))
+    assert int(sol_fl.status) == int(Status.SUCCESS)
     assert int(sol_fl.stats["num_iterations"]) < 2000
 
 
@@ -741,6 +787,8 @@ def test_backtracking_implicit_adjoint_uses_adapted_step_and_second_order() -> N
     h_scale = jnp.asarray(1e7, dtype=jnp.float32)
     c32 = jnp.array([2.0, -3.0, 1.5, -2.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=jnp.float32)
 
+    u_32 = 0.5 * float(jnp.finfo(jnp.float32).eps)
+
     def solve_stiff(c_in: jax.Array, lip: float | None) -> jax.Array:
         return proximal_gradient(
             lambda x, d: 0.5 * h_scale * jnp.sum((x - d) ** 2),
@@ -748,7 +796,7 @@ def test_backtracking_implicit_adjoint_uses_adapted_step_and_second_order() -> N
             jnp.zeros(10, dtype=jnp.float32),
             args=c_in,
             lipschitz=lip,
-            method=ProximalGradient(tol=1e-4, max_iterations=500),
+            method=ProximalGradient(tol=1e-4, rtol=16.0 * u_32, max_iterations=500),
         ).fields["params"]
 
     g_bt_rev = jax.jacrev(lambda d: solve_stiff(d, None))(c32)
@@ -775,7 +823,9 @@ def test_backtracking_implicit_adjoint_uses_adapted_step_and_second_order() -> N
                 jnp.zeros(2, dtype=jnp.float64),
                 args=c_in,
                 lipschitz=None,
-                method=ProximalGradient(tol=1e-12, max_iterations=500),
+                method=ProximalGradient(
+                    tol=1e-12, eps_f=float(jnp.finfo(jnp.float64).eps), max_iterations=500
+                ),
             ).fields["params"]
             return 0.5 * jnp.sum(x * x)
 

@@ -33,7 +33,6 @@ from flax import struct
 from jax.flatten_util import ravel_pytree
 from substrax.control_flow.unvmap import unvmap_any
 from substrax.math import safe_sqrt
-from substrax.solver import Status
 
 from opifex.core.solver.adjoint import (
     DirectAdjoint,
@@ -48,11 +47,19 @@ from opifex.core.solver.implicit import (
 )
 from opifex.core.solver.problem import Method, solve
 from opifex.core.solver.solution import Solution
+from opifex.core.solver.termination import (
+    DEFAULT_MAX_NO_PROGRESS,
+    is_no_progress_stalled,
+    stationarity_threshold,
+    termination_status,
+    update_no_progress_count,
+    validate_max_no_progress,
+    validate_traced_tolerance,
+)
 from opifex.optimization.second_order._zoom_linesearch import run_zoom_linesearch
 from opifex.optimization.second_order.config import LBFGSConfig
 from opifex.optimization.second_order.wrappers import (
     _call_objective,
-    _cauchy_termination,
     OptimizationProblem,
 )
 
@@ -77,12 +84,11 @@ class _LBFGSCarry(struct.PyTreeNode):
     rho_mem: jax.Array
     mem_count: jax.Array
     step_count: jax.Array
+    no_progress_count: jax.Array
     initialized: jax.Array
     gtol_eff: jax.Array
-    grad0_inf: jax.Array
     converged: jax.Array
     stalled: jax.Array
-    stalled_success: jax.Array
     reset_available: jax.Array
     has_nonfinite: jax.Array
 
@@ -183,45 +189,11 @@ def _update_lbfgs_history(
 
 def _lbfgs_final_status(final: _LBFGSCarry) -> jax.Array:
     """Map final L-BFGS carry flags to an ``int32`` :class:`Status` code."""
-    return jnp.where(
-        final.has_nonfinite,
-        jnp.asarray(int(Status.NONFINITE), dtype=jnp.int32),
-        jnp.where(
-            final.converged,
-            jnp.asarray(int(Status.SUCCESS), dtype=jnp.int32),
-            jnp.where(
-                final.stalled_success,
-                jnp.asarray(int(Status.STALLED_SUCCESS), dtype=jnp.int32),
-                jnp.where(
-                    final.stalled,
-                    jnp.asarray(int(Status.STALLED), dtype=jnp.int32),
-                    jnp.asarray(int(Status.MAX_ITERS), dtype=jnp.int32),
-                ),
-            ),
-        ),
+    return termination_status(
+        has_nonfinite=final.has_nonfinite,
+        converged=final.converged,
+        stalled=final.stalled,
     )
-
-
-def _ulp_stall_is_successful(
-    cur_grad_inf: jax.Array,
-    grad0_inf: jax.Array,
-    step_gtol: jax.Array,
-    step_count: jax.Array,
-    *,
-    has_explicit_gtol: bool,
-) -> jax.Array:
-    """Check whether a steepest-descent line-search stall sits at the gradient ULP floor.
-
-    Shift-invariant and dimensionally consistent with ``grad``: never scales by
-    objective magnitude ``|f|``, and requires at least one completed outer step
-    (``step_count > 0``) so an unmoved step-0 stall cannot claim ``STALLED_SUCCESS``.
-    """
-    moved = step_count > 0
-    if has_explicit_gtol:
-        return moved & (cur_grad_inf <= step_gtol)
-    dtype = cur_grad_inf.dtype
-    ulp_bound = jnp.asarray(64.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * grad0_inf
-    return moved & ((cur_grad_inf <= step_gtol) | (cur_grad_inf <= ulp_bound))
 
 
 def _run_lbfgs_loop(
@@ -234,7 +206,6 @@ def _run_lbfgs_loop(
     dim = theta0.shape[0]
     zero = jnp.zeros((), dtype=dtype)
     val_and_grad = jax.value_and_grad(loss_vec_fn)
-    has_explicit_gtol = solver.gtol is not None
     init_gtol = jnp.asarray(
         solver.gtol if solver.gtol is not None else solver.atol,
         dtype=dtype,
@@ -246,7 +217,6 @@ def _run_lbfgs_loop(
             (carry.step_count < solver.max_iterations)
             & (~carry.converged)
             & (~carry.stalled)
-            & (~carry.stalled_success)
             & (~carry.has_nonfinite)
         )
 
@@ -267,20 +237,16 @@ def _run_lbfgs_loop(
         safe_val = jnp.where(init_nonfinite, zero, cur_val)
         safe_grad = jnp.where(init_nonfinite, jnp.zeros_like(cur_grad), cur_grad)
         cur_grad_inf = jnp.max(jnp.abs(safe_grad)) if dim > 0 else zero
-        next_grad0_inf = jnp.where(is_step0, cur_grad_inf, carry.grad0_inf)
         if solver.gtol is not None:
-            step_gtol = jnp.asarray(solver.gtol, dtype=dtype)
-            init_converged = is_step0 & (~init_nonfinite) & (cur_grad_inf <= step_gtol)
-        else:
-            step_gtol = jnp.where(
-                is_step0,
-                jnp.maximum(
-                    jnp.asarray(solver.atol, dtype=dtype),
-                    jnp.asarray(solver.rtol, dtype=dtype) * cur_grad_inf,
-                ),
-                carry.gtol_eff,
+            step0_thresh = stationarity_threshold(
+                atol=solver.gtol, initial_residual=cur_grad_inf, rtol=None
             )
-            init_converged = is_step0 & (~init_nonfinite) & (cur_grad_inf == zero)
+        else:
+            step0_thresh = stationarity_threshold(
+                atol=solver.atol, initial_residual=cur_grad_inf, rtol=solver.rtol
+            )
+        step_gtol = jnp.where(is_step0, step0_thresh, carry.gtol_eff)
+        init_converged = is_step0 & (~init_nonfinite) & (cur_grad_inf <= step_gtol)
 
         skip_ls = init_nonfinite | init_converged
         active_grad = jnp.where(skip_ls, jnp.zeros_like(safe_grad), safe_grad)
@@ -304,6 +270,7 @@ def _run_lbfgs_loop(
             active_grad,
             max_linesearch_steps=solver.max_linesearch_steps,
             adjoint=solver.adjoint,
+            eps_f=solver.eps_f,
         )
         ls_accepted = grad_zero | ((dec_err <= zero) & (alpha > zero))
 
@@ -316,26 +283,16 @@ def _run_lbfgs_loop(
 
         eff_step = cand_theta - carry.theta
         cand_grad_inf = jnp.max(jnp.abs(cand_grad)) if dim > 0 else zero
-        if has_explicit_gtol:
-            converged_step = cand_grad_inf <= step_gtol
-        else:
-            cauchy_ok = _cauchy_termination(
-                solver.rtol, solver.atol, cand_theta, eff_step, cand_val, cand_val - safe_val
-            )
-            converged_step = (cand_grad_inf <= step_gtol) | jnp.where(
-                is_step0, jnp.asarray(False), cauchy_ok
-            )
+        converged_step = cand_grad_inf <= step_gtol
         terminate = init_converged | ((~step_nonfinite) & ls_accepted & converged_step)
 
         ls_rejected = (~skip_ls) & (~step_nonfinite) & (~ls_accepted)
-        stalled_any = ls_rejected & (~carry.reset_available)
-        ulp_ok = _ulp_stall_is_successful(
-            cur_grad_inf,
-            next_grad0_inf,
-            step_gtol,
-            carry.step_count,
-            has_explicit_gtol=has_explicit_gtol,
+        ls_stalled = ls_rejected & (~carry.reset_available)
+        active_prog = (~skip_ls) & (~step_nonfinite) & (~terminate)
+        no_prog_next = update_no_progress_count(
+            carry.theta, cand_theta, carry.no_progress_count, active=active_prog
         )
+        no_prog_stalled = active_prog & is_no_progress_stalled(no_prog_next, solver.max_no_progress)
         next_s, next_y, next_rho, next_count = _update_lbfgs_history(
             carry,
             eff_step,
@@ -353,12 +310,11 @@ def _run_lbfgs_loop(
             rho_mem=next_rho,
             mem_count=next_count,
             step_count=carry.step_count + jnp.where(skip_ls, jnp.int32(0), jnp.int32(1)),
+            no_progress_count=no_prog_next,
             initialized=jnp.asarray(True, dtype=jnp.bool_),
             gtol_eff=step_gtol,
-            grad0_inf=next_grad0_inf,
             converged=terminate,
-            stalled=stalled_any & (~ulp_ok),
-            stalled_success=stalled_any & ulp_ok,
+            stalled=ls_stalled | no_prog_stalled,
             reset_available=jnp.where(ls_rejected, jnp.asarray(False), jnp.asarray(True)),
             has_nonfinite=carry.has_nonfinite | step_nonfinite,
         )
@@ -372,12 +328,11 @@ def _run_lbfgs_loop(
         rho_mem=jnp.zeros((solver.memory_size,), dtype=dtype),
         mem_count=jnp.int32(0),
         step_count=jnp.int32(0),
+        no_progress_count=jnp.int32(0),
         initialized=jnp.asarray(False, dtype=jnp.bool_),
         gtol_eff=init_gtol,
-        grad0_inf=zero,
         converged=jnp.asarray(dim == 0, dtype=jnp.bool_),
         stalled=jnp.asarray(False, dtype=jnp.bool_),
-        stalled_success=jnp.asarray(False, dtype=jnp.bool_),
         reset_available=jnp.asarray(True, dtype=jnp.bool_),
         has_nonfinite=jnp.asarray(False, dtype=jnp.bool_),
     )
@@ -389,18 +344,27 @@ class LBFGSSolver(Method[OptimizationProblem]):
     """Pure-JAX matrix-free limited-memory BFGS minimizer with Strong Wolfe zoom line search.
 
     Maintains ``memory_size`` curvature pairs in ``O(m N)`` memory via Nocedal & Wright
-    (2006, Algorithm 7.4) two-loop recursion. Under ``adjoint=ImplicitAdjoint(...)``
-    (defaulting to matrix-free :func:`~opifex.core.solver.lsmr_tangent_solve`), differentiates
-    through ``theta*`` implicitly via :func:`~opifex.core.solver.solve_custom_root_with_aux`
-    and guards unconverged tangents to ``NaN``. Under :class:`RecursiveCheckpointAdjoint` or
+    (2006, Algorithm 7.4) two-loop recursion. Tolerances (``atol``, ``rtol``, ``gtol``,
+    ``eps_f``) are traced pytree leaves so varying them compiles once. Under
+    ``adjoint=ImplicitAdjoint(...)`` (defaulting to matrix-free
+    :func:`~opifex.core.solver.lsmr_tangent_solve`), differentiates through ``theta*``
+    implicitly via :func:`~opifex.core.solver.solve_custom_root_with_aux` and guards
+    unconverged tangents to ``NaN``. Under :class:`RecursiveCheckpointAdjoint` or
     :class:`DirectAdjoint`, differentiates through the executed finite iterations.
 
     Attributes:
         memory_size: Number of curvature pairs ``(s_k, y_k)`` retained in the ring buffer.
         max_iterations: Maximum number of L-BFGS outer iterations.
-        rtol: Relative iterate/objective/gradient convergence tolerance.
-        atol: Absolute iterate/objective/gradient convergence tolerance.
-        gtol: Optional explicit gradient infinity-norm ceiling overriding ``(rtol, atol)``.
+        rtol: Optional traced relative stationarity tolerance scaling ``||grad(x_0)||_inf``
+            (``None`` disables the relative term).
+        atol: Traced absolute stationarity tolerance.
+        gtol: Optional traced explicit gradient infinity-norm ceiling overriding
+            ``(rtol, atol)``.
+        eps_f: Optional traced objective noise bound in ``[0, 1)`` for the
+            Hamaguchi-Marumo-Takeda (2026) sufficient-decrease cushion (``None`` disables
+            noise relaxation).
+        max_no_progress: Maximum consecutive bitwise-unchanged iterates before reporting
+            :attr:`~substrax.solver.Status.STALLED` (default ``10``).
         max_linesearch_steps: Maximum Strong Wolfe zoom line-search steps per outer step.
         adjoint: Differentiation strategy (:class:`ImplicitAdjoint`,
             :class:`RecursiveCheckpointAdjoint`, or :class:`DirectAdjoint`).
@@ -408,17 +372,19 @@ class LBFGSSolver(Method[OptimizationProblem]):
 
     memory_size: int = struct.field(pytree_node=False, default=10)
     max_iterations: int = struct.field(pytree_node=False, default=100)
-    rtol: float = struct.field(pytree_node=False, default=1e-6)
-    atol: float = struct.field(pytree_node=False, default=1e-6)
-    gtol: float | None = struct.field(pytree_node=False, default=None)
+    rtol: float | jax.Array | None = 1e-6
+    atol: float | jax.Array = 1e-6
+    gtol: float | jax.Array | None = None
+    eps_f: float | jax.Array | None = None
+    max_no_progress: int = struct.field(pytree_node=False, default=DEFAULT_MAX_NO_PROGRESS)
     max_linesearch_steps: int = struct.field(pytree_node=False, default=20)
     adjoint: LBFGSAdjoint = struct.field(pytree_node=False, default_factory=_default_lbfgs_adjoint)
 
     def _validate(self) -> None:
-        """Validate static L-BFGS hyperparameters before tracing.
+        """Validate static and concrete L-BFGS hyperparameters before tracing.
 
         Raises:
-            ValueError: When memory size, iteration budgets, or tolerances are non-positive.
+            ValueError: When memory size, iteration budgets, or tolerances are invalid.
             TypeError: When ``adjoint`` is not ``ImplicitAdjoint``,
                 ``RecursiveCheckpointAdjoint``, or ``DirectAdjoint``.
         """
@@ -431,10 +397,14 @@ class LBFGSSolver(Method[OptimizationProblem]):
             or self.max_linesearch_steps < 1
         ):
             raise ValueError("max_iterations and max_linesearch_steps must be at least 1.")
-        if self.rtol <= 0.0 or self.atol <= 0.0:
-            raise ValueError("rtol and atol must be strictly positive.")
-        if self.gtol is not None and self.gtol <= 0.0:
-            raise ValueError("gtol must be strictly positive when provided.")
+        validate_traced_tolerance("atol", self.atol, allow_zero=True)
+        if self.rtol is not None:
+            validate_traced_tolerance("rtol", self.rtol, allow_zero=False)
+        if self.gtol is not None:
+            validate_traced_tolerance("gtol", self.gtol, allow_zero=False)
+        if self.eps_f is not None:
+            validate_traced_tolerance("eps_f", self.eps_f, allow_zero=True, upper_bound=1.0)
+        validate_max_no_progress(self.max_no_progress)
         if not isinstance(
             self.adjoint, (ImplicitAdjoint, RecursiveCheckpointAdjoint, DirectAdjoint)
         ):
