@@ -1071,7 +1071,7 @@ def test_stiff_ode_final_norm_at_zero_is_nan_free_under_debug_nans() -> None:
         assert bool(jnp.all(jnp.isfinite(g_main)))
 
 
-def test_chord_newton_default_atol_not_floored_by_eps_matching_scipy() -> None:
+def test_chord_newton_default_atol_floored_by_dtype_and_explicit_atol_preserved() -> None:
     """Default ``atol`` is ``max(1e-8, 100 * eps)`` while explicit ``atol`` is never floored."""
     eps32 = float(jnp.finfo(jnp.float32).eps)
     rtol32, atol32 = stiff_mod.ChordNewtonConfig().resolve_tolerances(jnp.dtype(jnp.float32))
