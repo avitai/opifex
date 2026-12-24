@@ -1319,3 +1319,133 @@ def test_embedded_error_norm_stop_gradient_jit_vmap_and_checkpoint(factory: type
         assert vmapped_errs.shape == (3,)
         assert bool(jnp.all(jnp.isfinite(vmapped_errs)))
         assert float(vmapped_errs[2]) > float(vmapped_errs[0]) > 0.0
+
+
+@pytest.mark.parametrize(
+    ("dtype", "real_dtype"),
+    [
+        pytest.param(jnp.complex64, jnp.float32, id="complex64"),
+        pytest.param(jnp.complex128, jnp.float64, id="complex128"),
+    ],
+)
+def test_weighted_rms_error_norm_complex_matches_scipy_and_is_real(
+    dtype: DTypeLike,
+    real_dtype: DTypeLike,
+) -> None:
+    """Complex states produce a real weighted RMS norm matching SciPy's ``solve_ivp`` formula."""
+    with jax.enable_x64(dtype == jnp.complex128), jax.numpy_dtype_promotion("strict"):
+        err_np = np.array([3.0e-5 - 4.0e-5j, -1.0e-5 + 2.0e-5j, 0.0 + 5.0e-5j], dtype=np.complex128)
+        y_prev_np = np.array([1.0 + 0.5j, -0.25 + 1.5j, 0.2 - 0.1j], dtype=np.complex128)
+        y_next_np = np.array([0.8 + 0.6j, -0.3 + 1.4j, 0.25 - 0.05j], dtype=np.complex128)
+        rtol, atol = 1e-6, 1e-9
+
+        # SciPy reference: scipy/integrate/_ivp/rk.py:146 and _ivp/common.py:63-65.
+        scale_ref = atol + np.maximum(np.abs(y_prev_np), np.abs(y_next_np)) * rtol
+        expected = float(np.linalg.norm(err_np / scale_ref) / math.sqrt(err_np.size))
+
+        err = jnp.asarray(err_np, dtype=dtype)
+        y_prev = jnp.asarray(y_prev_np, dtype=dtype)
+        y_next = jnp.asarray(y_next_np, dtype=dtype)
+
+        norm_val = jax.jit(
+            lambda e, yp, yn: stiff_mod.weighted_rms_error_norm(e, yp, yn, rtol=rtol, atol=atol)
+        )(err, y_prev, y_next)
+        assert norm_val.dtype == jnp.dtype(real_dtype)
+        assert norm_val.shape == ()
+        u_real = 0.5 * float(jnp.finfo(real_dtype).eps)
+        # Forward rounding across abs, scale, division, mean of squares, and sqrt is O(10 u).
+        assert abs(float(norm_val) - expected) <= 30.0 * u_real * expected
+
+        # Non-finite complex input maps to real +inf without NaN.
+        nan_norm = stiff_mod.weighted_rms_error_norm(
+            err.at[0].set(jnp.asarray(complex(float("nan"), 1.0), dtype=dtype)),
+            y_prev,
+            y_next,
+            rtol=rtol,
+            atol=atol,
+        )
+        assert nan_norm.dtype == jnp.dtype(real_dtype)
+        assert bool(jnp.isposinf(nan_norm))
+
+        # stop_gradient gives zero real/complex gradient through complex inputs.
+        g_err = jax.grad(
+            lambda e: stiff_mod.weighted_rms_error_norm(e, y_prev, y_next, rtol=rtol, atol=atol)
+        )(err)
+        assert bool(jnp.array_equal(g_err, jnp.zeros_like(err)))
+
+
+@pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
+def test_complex_stiff_ode_preserves_real_time_grid_and_real_max_error_norm(factory: type) -> None:
+    """Complex ODEs keep real ``fields['t']`` and real ``max_error_norm`` under strict promotion."""
+    with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
+        lam = jnp.asarray(-1.0 + 2.0j, dtype=jnp.complex128)
+        y0 = jnp.array([1.0 + 0.5j], dtype=jnp.complex128)
+
+        def linear_complex_rhs(_t: jax.Array, y: jax.Array, _a: None) -> jax.Array:
+            return lam * y
+
+        def nonauto_complex_rhs(t: jax.Array, y: jax.Array, _a: None) -> jax.Array:
+            assert t.dtype == jnp.float64
+            return lam * y + jnp.sin(t).astype(jnp.complex128)
+
+        save = Snapshots(count=4, include_initial=True)
+        sol_plain = jax.jit(
+            lambda y_in: solve_stiff_ode(
+                linear_complex_rhs,
+                y_in,
+                t0=0.0,
+                t1=1.0,
+                method=factory(num_steps=64, save=save),
+            )
+        )(y0)
+        assert sol_plain.fields["t"].dtype == jnp.float64
+        expected_ts = jnp.linspace(0.0, 1.0, 5, dtype=jnp.float64)
+        assert bool(jnp.array_equal(sol_plain.fields["t"], expected_ts))
+        assert "max_error_norm" not in sol_plain.stats
+        y_exact = y0 * jnp.exp(lam)
+        # 64 steps of a >=3rd-order method with |h*lam| < 0.04 achieves < 1e-5 global error.
+        assert float(jnp.abs(sol_plain.fields["y"][-1, 0] - y_exact[0])) < 1e-5
+
+        sol_err = jax.jit(
+            lambda y_in: solve_stiff_ode(
+                nonauto_complex_rhs,
+                y_in,
+                t0=0.0,
+                t1=1.0,
+                method=factory(num_steps=64, rtol=1e-6, atol=1e-9),
+            )
+        )(y0)
+        assert sol_err.fields["t"].dtype == jnp.float64
+        assert int(sol_err.status) == int(Status.SUCCESS)
+        err_norm = sol_err.stats["max_error_norm"]
+        assert err_norm.dtype == jnp.float64
+        assert math.isfinite(float(err_norm))
+        assert float(err_norm) > 0.0
+
+        g_y0 = jax.jit(
+            jax.grad(
+                lambda y_in: solve_stiff_ode(
+                    linear_complex_rhs,
+                    y_in,
+                    t0=0.0,
+                    t1=1.0,
+                    method=factory(num_steps=64, rtol=1e-6, atol=1e-9),
+                ).stats["max_error_norm"]
+            )
+        )(y0)
+        assert bool(jnp.array_equal(g_y0, jnp.zeros_like(y0)))
+
+        # Event-driven driver also keeps real time grid and real max_error_norm for complex y0.
+        sol_evt = jax.jit(
+            lambda y_in: stiff_mod.solve_event_stiff_ode(
+                linear_complex_rhs,
+                y_in,
+                t0=0.0,
+                save_ts=jnp.array([0.5, 1.0], dtype=jnp.float64),
+                method=factory(num_steps=16, rtol=1e-6, atol=1e-9),
+            )
+        )(y0)
+        assert sol_evt.fields["t"].dtype == jnp.float64
+        assert sol_evt.stats["max_error_norm"].dtype == jnp.float64
+        assert math.isfinite(float(sol_evt.stats["max_error_norm"]))
+        assert float(sol_evt.stats["max_error_norm"]) > 0.0
