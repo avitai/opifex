@@ -32,6 +32,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from opifex.core.quadrature import gauss_legendre_nodes_weights
 from opifex.core.quantum.molecular_system import MolecularSystem
 
 
@@ -101,7 +102,7 @@ def _radial_quadrature(n_radial: int, radius_scale: float) -> tuple[np.ndarray, 
 
 def _angular_quadrature(n_theta: int, n_phi: int) -> tuple[np.ndarray, np.ndarray]:
     """Product angular grid: Gauss-Legendre in cos(theta), uniform in phi."""
-    cos_theta, theta_weights = np.polynomial.legendre.leggauss(n_theta)
+    cos_theta, theta_weights = gauss_legendre_nodes_weights(n_theta)
     sin_theta = np.sqrt(1.0 - cos_theta**2)
     phi = np.linspace(0.0, 2.0 * np.pi, n_phi, endpoint=False)
     phi_weight = 2.0 * np.pi / n_phi
