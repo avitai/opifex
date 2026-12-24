@@ -41,11 +41,13 @@ from substrax.math import promote_dtypes, working_float_dtype
 
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp import kernel_diagonal, rbf_kernel
 from opifex.uncertainty.gp._validation import nonpositive_message
 from opifex.uncertainty.multi_fidelity._validation import validate_target_level
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import (
+    compose_method_metadata,
+    PredictiveDistribution,
+)
 
 
 _LINEAR_MF_SOURCE_PACKAGE = "opifex.uncertainty.multi_fidelity"

@@ -33,8 +33,7 @@ import jax
 import jax.numpy as jnp
 
 from opifex.core.capabilities import DefaultStrategy
-from opifex.uncertainty.adapters.base import compose_method_metadata
-from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
+from opifex.uncertainty.types import compose_method_metadata, MetadataItems, PredictiveDistribution
 
 
 def gaussian_process_predictive(

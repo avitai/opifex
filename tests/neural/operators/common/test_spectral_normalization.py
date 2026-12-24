@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import pytest
 from flax import nnx
 
-from opifex.neural.operators.specialized.spectral_normalization import (
+from opifex.neural.operators.common.spectral_normalization import (
     AdaptiveSpectralNorm,
     PowerIteration,
     spectral_norm_summary,

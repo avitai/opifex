@@ -458,14 +458,6 @@ src/opifex/neural/operators/specialized/mgno.py
 src/opifex/neural/operators/specialized/operator_network.py
     DOC106: Method `OperatorNetwork.__call__`: The option `--arg-type-hints-in-signature` is `True` but there are no argument type hints in the signature
 --------------------
-src/opifex/neural/operators/specialized/spectral_normalization.py
-    DOC501: Method `SpectralNorm.__call__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `SpectralNorm.__call__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
-    DOC501: Method `AdaptiveSpectralNorm.__call__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `AdaptiveSpectralNorm.__call__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
-    DOC501: Method `SpectralMultiHeadAttention.__init__` has raise statements, but the docstring does not have a "Raises" section
-    DOC503: Method `SpectralMultiHeadAttention.__init__` exceptions in the "Raises" section in the docstring do not match those in the function body. Raised exceptions in the docstring: []. Raised exceptions in the body: ['ValueError'].
---------------------
 src/opifex/neural/operators/specialized/transolver.py
     DOC101: Method `PhysicsAttention.__init__`: Docstring contains fewer arguments than in function signature.
     DOC103: Method `PhysicsAttention.__init__`: Docstring arguments are different from function arguments. (Or could be other formatting issues: https://jsh9.github.io/pydoclint/violation_codes.html#notes-on-doc103 ). Arguments in the function signature but not in the docstring: [compute_dtype: Any, param_dtype: Any].

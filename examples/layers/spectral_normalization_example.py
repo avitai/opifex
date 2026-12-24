@@ -61,7 +61,7 @@ from flax import nnx
 from substrax.artifacts import resolve_output_dir
 
 # %%
-from opifex.neural.operators.specialized.spectral_normalization import SpectralLinear
+from opifex.neural.operators.common.spectral_normalization import SpectralLinear
 
 
 # %% [markdown]

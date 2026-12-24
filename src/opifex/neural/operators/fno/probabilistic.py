@@ -53,9 +53,8 @@ from flax import nnx
 
 from opifex.core.capabilities import DefaultStrategy
 from opifex.neural.operators.fno.base import FourierNeuralOperator
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.likelihoods import heteroscedastic_gaussian_log_likelihood
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import compose_method_metadata, PredictiveDistribution
 
 
 _PNO_SOURCE_PACKAGE = "opifex.neural.operators.fno.probabilistic"

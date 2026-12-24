@@ -56,7 +56,6 @@ import jax.numpy as jnp
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._gauss_hermite import gauss_hermite_rule
 from opifex.uncertainty._predictive import gaussian_process_predictive
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.markov._likelihood_support import (
     gaussian_expected_log_density,
     interpolate_smoothed_state,
@@ -69,7 +68,10 @@ from opifex.uncertainty.statespace import (
     kalman_smoother,
     StateSpaceKernel,
 )
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import (
+    compose_method_metadata,
+    PredictiveDistribution,
+)
 
 
 _MARKOV_PEP_SOURCE_PACKAGE = "opifex.uncertainty.markov"

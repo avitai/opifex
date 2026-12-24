@@ -34,6 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `opifex` import architecture: broke the three sibling package import cycles and added an
+  `acyclic_siblings` contract for `opifex` in `pyproject.toml` (#154):
+  - moved `spectral_normalization` from `opifex.neural.operators.specialized` to
+    `opifex.neural.operators.common.spectral_normalization` (breaking `fno <-> specialized`);
+  - moved `_constraints` from `opifex.neural.quantum.dft._constraints` to
+    `opifex.neural.quantum._xc_constraints` (breaking `neural_xc <-> dft`);
+  - moved `compose_method_metadata` from `opifex.uncertainty.adapters.base` to
+    `opifex.uncertainty.types` (breaking `adapters <-> _predictive / gp`).
 - `opifex.solvers.proximal_gradient`, `opifex.solvers.panoc`,
   `opifex.optimization.second_order.lbfgs`, `opifex.optimization.second_order.wrappers`,
   `opifex.optimization.variational.assimilation`, and `opifex.optimization.control.pytree_mpc`:

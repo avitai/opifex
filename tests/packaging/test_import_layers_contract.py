@@ -8,6 +8,10 @@ import re
 import tomllib
 from pathlib import Path
 
+import grimp
+from importlinter import configuration as importlinter_configuration
+from importlinter.contracts.acyclic_siblings import AcyclicSiblingsContract
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT = REPO_ROOT / "src" / "opifex"
@@ -42,3 +46,29 @@ def test_every_top_level_module_is_layered() -> None:
 def test_the_contract_names_nothing_that_does_not_exist() -> None:
     stale = _layered_names() - _top_level_modules()
     assert not stale, f"layers contract names modules that do not exist: {sorted(stale)}"
+
+
+def test_acyclic_siblings_contract_declared_and_rejects_planted_cycle() -> None:
+    """``acyclic_siblings`` covers ``opifex`` and fails on a planted sibling cycle."""
+    contracts = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["tool"]["importlinter"][
+        "contracts"
+    ]
+    acyclic = [c for c in contracts if c["type"] == "acyclic_siblings"]
+    assert len(acyclic) == 1
+    assert acyclic[0]["ancestors"] == ["opifex"]
+
+    # Positive control: a planted cycle pkg.a <-> pkg.b must fail the contract.
+    importlinter_configuration.configure()
+    graph = grimp.ImportGraph()
+    graph.add_module("pkg")
+    graph.add_module("pkg.a")
+    graph.add_module("pkg.b")
+    graph.add_import(importer="pkg.a", imported="pkg.b")
+    graph.add_import(importer="pkg.b", imported="pkg.a")
+    contract = AcyclicSiblingsContract(
+        name="planted cycle control",
+        session_options={"root_package": "pkg"},
+        contract_options={"ancestors": ["pkg"]},
+    )
+    check = contract.check(graph, verbose=False)
+    assert not check.kept
