@@ -1127,3 +1127,125 @@ def test_kvaerno3_unconverged_stage_isolates_nan_tangent_under_vmap(dtype: jnp.d
         statuses_full, jvps_full = _run_batch(10)
         assert bool(jnp.all(statuses_full == int(Status.SUCCESS)))
         assert bool(jnp.all(jnp.isfinite(jvps_full)))
+
+
+@pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
+def test_embedded_error_norm_flags_robertson_uniform_vs_geometric(factory: type) -> None:
+    """Robertson uniform 64-step reports ``max_error_norm >> 1``; geometric grid is small."""
+    with jax.enable_x64(True):
+        rates = jnp.array([0.04, 3.0e7, 1.0e4], dtype=jnp.float64)
+        y0 = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
+
+        sol_uniform = solve_stiff_ode(
+            _robertson_rhs,
+            y0,
+            t0=0.0,
+            t1=40.0,
+            args=rates,
+            method=factory(num_steps=64, grid="uniform"),
+        )
+        assert "max_error_norm" in sol_uniform.stats
+        uniform_err = float(sol_uniform.stats["max_error_norm"])
+        assert not math.isnan(uniform_err)
+        assert uniform_err > 100.0
+
+        sol_geom = solve_stiff_ode(
+            _robertson_rhs,
+            y0,
+            t0=0.0,
+            t1=40.0,
+            args=rates,
+            method=factory(num_steps=256, grid="geometric", geometric_ratio=1e6),
+        )
+        assert int(sol_geom.status) == int(Status.SUCCESS)
+        geom_err = float(sol_geom.stats["max_error_norm"])
+        assert math.isfinite(geom_err)
+        assert geom_err < 1.0
+
+
+@pytest.mark.parametrize(
+    ("factory", "expected_order"),
+    [
+        pytest.param(Ros34PW2, 3.0, id="Ros34PW2-order3"),
+        pytest.param(Kvaerno3, 3.0, id="Kvaerno3-order3"),
+        pytest.param(Rodas4, 4.0, id="Rodas4-order4"),
+    ],
+)
+def test_embedded_error_estimate_scales_as_h_to_the_p(
+    factory: type,
+    expected_order: float,
+) -> None:
+    """Per-step embedded error norm scales as ``h^p`` (p=3 for 3(2), p=4 for 4(3)) on smooth ODE."""
+    with jax.enable_x64(True):
+
+        def smooth_rhs(t: jax.Array, y: jax.Array, _a: None) -> jax.Array:
+            return -y + jnp.sin(t)
+
+        y0 = jnp.array([1.0], dtype=jnp.float64)
+        step_counts = [8, 16, 32, 64]
+        norms = [
+            float(
+                solve_stiff_ode(
+                    smooth_rhs,
+                    y0,
+                    t0=0.0,
+                    t1=1.0,
+                    method=factory(num_steps=n, grid="uniform"),
+                ).stats["max_error_norm"]
+            )
+            for n in step_counts
+        ]
+        assert all(math.isfinite(v) and v > 0.0 for v in norms)
+        assert norms[3] < norms[2] < norms[1] < norms[0]
+        fit = scaling_fit([float(n) for n in step_counts], norms)
+        assert abs((-fit.exponent) - expected_order) < 0.2, (
+            f"{factory.__name__}: slope={-fit.exponent:.3f}, expected={expected_order}, norms={norms}"
+        )
+
+
+@pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
+def test_embedded_error_norm_stop_gradient_jit_vmap_and_checkpoint(factory: type) -> None:
+    """``max_error_norm`` has zero gradient and traces under ``jit``, ``vmap``, and ``checkpoint``."""
+    with jax.enable_x64(True):
+
+        def linear_rhs(_t: jax.Array, y: jax.Array, rate: jax.Array) -> jax.Array:
+            return -rate * y
+
+        y0 = jnp.array([1.0, 2.0], dtype=jnp.float64)
+        rate = jnp.array(2.5, dtype=jnp.float64)
+        method_ckpt = factory(num_steps=16, checkpoint=True)
+        method_nockpt = factory(num_steps=16, checkpoint=False)
+
+        def err_only(y_in: jax.Array, r_in: jax.Array) -> jax.Array:
+            return solve_stiff_ode(
+                linear_rhs, y_in, t0=0.0, t1=1.0, args=r_in, method=method_ckpt
+            ).stats["max_error_norm"]
+
+        g_y0, g_r = jax.jit(jax.grad(err_only, argnums=(0, 1)))(y0, rate)
+        assert bool(jnp.array_equal(g_y0, jnp.zeros_like(y0)))
+        assert bool(jnp.array_equal(g_r, jnp.zeros_like(rate)))
+
+        # Checkpoint vs non-checkpoint parity and vmap over batch of rates.
+        sol_c = jax.jit(
+            lambda y_in, r_in: solve_stiff_ode(
+                linear_rhs, y_in, t0=0.0, t1=1.0, args=r_in, method=method_ckpt
+            )
+        )(y0, rate)
+        sol_nc = jax.jit(
+            lambda y_in, r_in: solve_stiff_ode(
+                linear_rhs, y_in, t0=0.0, t1=1.0, args=r_in, method=method_nockpt
+            )
+        )(y0, rate)
+        assert float(sol_c.stats["max_error_norm"]) == float(sol_nc.stats["max_error_norm"])
+
+        rates_batch = jnp.array([1.0, 2.5, 5.0], dtype=jnp.float64)
+        vmapped_errs = jax.jit(
+            jax.vmap(
+                lambda r_in: solve_stiff_ode(
+                    linear_rhs, y0, t0=0.0, t1=1.0, args=r_in, method=method_ckpt
+                ).stats["max_error_norm"]
+            )
+        )(rates_batch)
+        assert vmapped_errs.shape == (3,)
+        assert bool(jnp.all(jnp.isfinite(vmapped_errs)))
+        assert float(vmapped_errs[2]) > float(vmapped_errs[0]) > 0.0
