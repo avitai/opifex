@@ -21,7 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from opifex.neural.quantum.dft._constraints import (
+from opifex.neural.quantum._xc_constraints import (
     constrained_xc_energy_density,
     lieb_oxford_bounded_enhancement,
     lieb_oxford_lower_bound_density,

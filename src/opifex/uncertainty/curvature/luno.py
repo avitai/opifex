@@ -52,11 +52,13 @@ import jax.numpy as jnp
 
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.curvature.laplace import (
     DiagonalLaplacePosterior,
 )
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import (
+    compose_method_metadata,
+    PredictiveDistribution,
+)
 
 
 _LUNO_SOURCE_PACKAGE = "opifex.uncertainty.curvature"

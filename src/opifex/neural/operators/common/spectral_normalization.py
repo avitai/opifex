@@ -245,7 +245,7 @@ class SpectralNorm(nnx.Module):
             rngs=rngs,
         )
 
-    def __call__(self, x: jax.Array, **kwargs) -> jax.Array:
+    def __call__(self, x: jax.Array, **kwargs: Any) -> jax.Array:
         """Apply spectral normalization and forward pass.
 
         Args:
@@ -254,6 +254,9 @@ class SpectralNorm(nnx.Module):
 
         Returns:
             Output tensor from the spectrally normalized layer
+
+        Raises:
+            ValueError: If the wrapped layer lacks a ``kernel`` or ``weight`` parameter.
         """
         # Get the weight parameter
         if hasattr(self.layer, "kernel"):
@@ -443,7 +446,7 @@ class AdaptiveSpectralNorm(nnx.Module):
             rngs=rngs,
         )
 
-    def __call__(self, x: jax.Array, **kwargs) -> jax.Array:
+    def __call__(self, x: jax.Array, **kwargs: Any) -> jax.Array:
         """Apply adaptive spectral normalization and forward pass.
 
         Args:
@@ -452,6 +455,9 @@ class AdaptiveSpectralNorm(nnx.Module):
 
         Returns:
             Output tensor from the adaptively normalized layer
+
+        Raises:
+            ValueError: If the wrapped layer lacks a ``kernel`` or ``weight`` parameter.
         """
         # Get the weight parameter
         if hasattr(self.layer, "kernel"):
@@ -501,6 +507,9 @@ class SpectralMultiHeadAttention(nnx.Module):
             power_iterations: Number of power iteration steps
             eps: Small epsilon for numerical stability
             rngs: Random number generators
+
+        Raises:
+            ValueError: If ``qkv_features`` is not divisible by ``num_heads``.
         """
         if qkv_features is None:
             qkv_features = in_features

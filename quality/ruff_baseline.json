@@ -194,9 +194,6 @@
       "ANN003": 1,
       "ANN202": 6
     },
-    "src/opifex/neural/operators/specialized/spectral_normalization.py": {
-      "ANN003": 2
-    },
     "src/opifex/neural/operators/specialized/transolver.py": {
       "D417": 1
     },

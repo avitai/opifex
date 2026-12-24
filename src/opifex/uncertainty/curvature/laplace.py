@@ -44,9 +44,8 @@ from flax import nnx, struct
 from substrax.rng import SAMPLE_STREAM, stream_key
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.curvature.fisher import empirical_fisher_diagonal
-from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
+from opifex.uncertainty.types import compose_method_metadata, MetadataItems, PredictiveDistribution
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

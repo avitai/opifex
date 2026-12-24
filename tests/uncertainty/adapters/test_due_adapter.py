@@ -10,7 +10,7 @@ extractor + :class:`SVGPState` (the GP posterior over the FEATURES) and reuses
 opifex's :func:`opifex.uncertainty.gp.predict_svgp` (Titsias-collapsed SVGP)
 for the predictive. The spectral-normalization / bi-Lipschitz
 feature training is upstream
-(``opifex.neural.operators.specialized.spectral_normalization``); this adapter
+(``opifex.neural.operators.common.spectral_normalization``); this adapter
 does not train features — it evaluates the fitted deep-kernel + SVGP at
 predict time.
 

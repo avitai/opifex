@@ -41,7 +41,6 @@ import jax.numpy as jnp
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._gauss_hermite import ConditionalMomentsFn, predictive_moments
 from opifex.uncertainty._predictive import gaussian_process_predictive
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp.exact import rbf_kernel
 from opifex.uncertainty.gp.laplace import (
     fit_laplace_gp,
@@ -49,7 +48,10 @@ from opifex.uncertainty.gp.laplace import (
     LikelihoodComponentsFn,
     predict_laplace_latent_moments,
 )
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import (
+    compose_method_metadata,
+    PredictiveDistribution,
+)
 
 
 _LAPLACE_LIK_SOURCE_PACKAGE = "opifex.uncertainty.gp"

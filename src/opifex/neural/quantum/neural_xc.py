@@ -14,7 +14,7 @@ with :math:`\varepsilon_x^{\text{unif}}=-C_x\rho^{1/3}` and a Lieb-Oxford-bounde
 enhancement factor :math:`F_{xc}\in[0, 1+\kappa]`. The exact constraints
 (uniform coordinate scaling, the uniform-electron-gas limit, the Lieb-Oxford
 bound and exchange spin scaling) are enforced by
-:mod:`opifex.neural.quantum.dft._constraints`; see that module for the formulas
+:mod:`opifex.neural.quantum._xc_constraints`; see that module for the formulas
 and references.
 
 The functional derivative (the XC potential) is the GGA pair
@@ -40,7 +40,7 @@ from flax import nnx
 from opifex.neural.operators.physics.attention import (
     precision_preserving_dot_product_attention,
 )
-from opifex.neural.quantum.dft._constraints import constrained_xc_energy_density
+from opifex.neural.quantum._xc_constraints import constrained_xc_energy_density
 
 
 class DensityFeatureExtractor(nnx.Module):

@@ -44,7 +44,6 @@ from flax import struct
 from opifex.core.capabilities import DefaultStrategy
 from opifex.core.solver.implicit import infer_inexact_dtype
 from opifex.uncertainty._predictive import gaussian_process_predictive
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp import (
     ExactGPState,
     fit_exact_gp,
@@ -54,7 +53,7 @@ from opifex.uncertainty.gp import (
 )
 from opifex.uncertainty.gp._validation import nonpositive_message, PositiveScalar
 from opifex.uncertainty.multi_fidelity._validation import validate_target_level
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import compose_method_metadata, PredictiveDistribution
 
 
 _NONLINEAR_MF_SOURCE_PACKAGE = "opifex.uncertainty.multi_fidelity"

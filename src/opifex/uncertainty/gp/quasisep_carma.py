@@ -86,14 +86,16 @@ from flax import struct
 
 from opifex.core.capabilities import DefaultStrategy
 from opifex.uncertainty._predictive import gaussian_process_predictive
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp.kernels import _carma_acvf, _carma_roots
 from opifex.uncertainty.statespace.kalman import (
     kalman_filter,
     kalman_log_likelihood,
     kalman_smoother,
 )
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import (
+    compose_method_metadata,
+    PredictiveDistribution,
+)
 
 
 _QUASISEP_CARMA_SOURCE_PACKAGE = "opifex.uncertainty.gp"

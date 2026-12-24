@@ -59,7 +59,7 @@ predictive of Titsias 2009) over the
 features — it does NOT reimplement GP math. The adapter does NOT train the
 feature extractor either: the spectral-normalization / bi-Lipschitz feature
 training is upstream
-(:mod:`opifex.neural.operators.specialized.spectral_normalization` —
+(:mod:`opifex.neural.operators.common.spectral_normalization` —
 ``SpectralNorm`` / ``SpectralLinear``). The wrapped state carries the frozen
 feature map and the fitted :class:`opifex.uncertainty.gp.SVGPState` over the
 features; ``predict_distribution`` re-tags the SVGP predictive's provenance to
@@ -74,7 +74,7 @@ References for the DUE predictive:
   (Titsias 2009 collapsed SVGP).
 * Spectral-normalization / bi-Lipschitz feature primitives (upstream, used
   at TRAIN time):
-  :mod:`opifex.neural.operators.specialized.spectral_normalization`.
+  :mod:`opifex.neural.operators.common.spectral_normalization`.
 
 The :class:`SNGPAdapter` wraps an ALREADY-FITTED Spectral-normalized
 Neural Gaussian Process last layer (Liu et al. 2020, arXiv:2006.10108). A
@@ -113,9 +113,8 @@ from flax import nnx, struct
 from substrax.rng import DROPOUT_STREAM, stream_key
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.gp.svgp import predict_svgp, SVGPState
-from opifex.uncertainty.types import MetadataItems, PredictiveDistribution
+from opifex.uncertainty.types import compose_method_metadata, MetadataItems, PredictiveDistribution
 
 
 if TYPE_CHECKING:
@@ -604,7 +603,7 @@ class DUEState:
 
     The feature extractor is trained UPSTREAM (the spectral-normalization /
     bi-Lipschitz training lives in
-    :mod:`opifex.neural.operators.specialized.spectral_normalization`); this
+    :mod:`opifex.neural.operators.common.spectral_normalization`); this
     state carries the already-fitted ``feature_fn`` (static) and the
     already-fitted :class:`opifex.uncertainty.gp.SVGPState` over the features
     (a nested pytree leaf carrier, NOT static).
@@ -942,7 +941,7 @@ class DUEAdapter:
     **Scope (bounded honestly).** This adapter does NOT train the feature
     extractor. The spectral-normalization / bi-Lipschitz feature training that
     makes the deep kernel distance-aware is upstream
-    (:mod:`opifex.neural.operators.specialized.spectral_normalization` —
+    (:mod:`opifex.neural.operators.common.spectral_normalization` —
     ``SpectralNorm`` / ``SpectralLinear``); the caller fits the feature map +
     SVGP and passes both through :class:`DUEState`.
 

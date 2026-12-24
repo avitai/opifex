@@ -360,6 +360,11 @@ layers = [
 name = "opifex is layered from applications down to the core"
 type = "layers"
 
+[[tool.importlinter.contracts]]
+ancestors = ["opifex"]
+name = "sibling packages under opifex have no import cycles"
+type = "acyclic_siblings"
+
 [tool.interrogate]
 fail-under = 95
 
@@ -892,7 +897,6 @@ max-complexity = 10 # Rule 2 (SRP): functions above this must be decomposed
 "src/opifex/neural/operators/physics/informed.py" = ["ANN001", "ANN202"]
 "src/opifex/neural/operators/specialized/lno.py" = ["D417"]
 "src/opifex/neural/operators/specialized/operator_network.py" = ["ANN001", "ANN002", "ANN003", "ANN202"]
-"src/opifex/neural/operators/specialized/spectral_normalization.py" = ["ANN003"]
 "src/opifex/neural/operators/specialized/transolver.py" = ["D417"]
 "src/opifex/neural/pinns/domain_decomposition/cpinn.py" = ["ANN001", "ANN202"]
 "src/opifex/neural/pinns/domain_decomposition/fbpinn.py" = ["ANN003"]

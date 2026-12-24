@@ -92,6 +92,23 @@ def metadata_to_dict(items: MetadataItems) -> dict[str, Any]:
     return dict(items)
 
 
+def compose_method_metadata(
+    *, method: str, source_package: str, extra: MetadataItems = ()
+) -> MetadataItems:
+    """Compose the standard UQ provenance metadata tuple.
+
+    Single source of truth used across uncertainty subpackages (GP, Markov,
+    curvature, adapters, multi-fidelity, predictive factories) to attach
+    ``method`` and ``source_package`` provenance to predictive artefacts.
+    """
+    base: list[tuple[str, Any]] = [
+        ("method", method),
+        ("source_package", source_package),
+    ]
+    base.extend(extra)
+    return tuple(base)
+
+
 class PredictiveMode(StrEnum):
     """Predictive-sampling mode for ``predict_distribution`` callers.
 

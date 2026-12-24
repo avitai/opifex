@@ -62,17 +62,6 @@ from opifex.neural.operators.specialized.mgno import (
 )
 from opifex.neural.operators.specialized.operator_network import OperatorNetwork
 
-# NEW: Spectral Normalization Layers
-from opifex.neural.operators.specialized.spectral_normalization import (
-    AdaptiveSpectralNorm,
-    PowerIteration,
-    spectral_norm_summary,
-    SpectralLinear,
-    SpectralMultiHeadAttention,
-    SpectralNorm,
-    SpectralNormalizedConv,
-)
-
 # U-shaped Neural Operator
 from opifex.neural.operators.specialized.uno import (
     create_uno,
@@ -87,7 +76,6 @@ from opifex.neural.operators.specialized.wavelet import WaveletNeuralOperator
 
 
 __all__ = [
-    "AdaptiveSpectralNorm",
     "BayesianLinear",
     "BayesianSpectralConvolution",
     "DiscreteContinuousConv2d",
@@ -103,12 +91,7 @@ __all__ = [
     "MultipoleGraphNeuralOperator",
     "OperatorNetwork",
     "PeriodicContinuation",
-    "PowerIteration",
     "SmoothContinuation",
-    "SpectralLinear",
-    "SpectralMultiHeadAttention",
-    "SpectralNorm",
-    "SpectralNormalizedConv",
     "SymmetricContinuation",
     "UNeuralOperator",
     "UncertaintyQuantificationNeuralOperator",
@@ -124,5 +107,4 @@ __all__ = [
     "create_plasma_mgno",
     "create_uno",
     "regular_grid",
-    "spectral_norm_summary",
 ]

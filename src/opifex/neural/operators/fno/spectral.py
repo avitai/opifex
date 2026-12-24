@@ -11,7 +11,7 @@ import jax
 from flax import nnx
 
 # Import spectral normalization components from the correct location
-from opifex.neural.operators.specialized.spectral_normalization import SpectralLinear
+from opifex.neural.operators.common.spectral_normalization import SpectralLinear
 
 
 class SpectralNeuralOperator(nnx.Module):

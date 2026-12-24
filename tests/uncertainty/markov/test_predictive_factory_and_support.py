@@ -26,13 +26,12 @@ from opifex.uncertainty._predictive import (
     replace_predictive_metadata,
     sample_based_predictive,
 )
-from opifex.uncertainty.adapters.base import compose_method_metadata
 from opifex.uncertainty.markov._likelihood_support import (
     interpolate_smoothed_state,
     latent_variance,
 )
 from opifex.uncertainty.statespace import matern32_kernel
-from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import compose_method_metadata, PredictiveDistribution
 
 
 # -----------------------------------------------------------------------------
