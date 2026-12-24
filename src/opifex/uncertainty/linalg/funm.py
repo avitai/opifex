@@ -32,48 +32,16 @@ References:
 """
 
 import functools
-import math
 from collections.abc import Callable
 from typing import cast
 
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
-import numpy as np
 
-from opifex.core.quadrature import gauss_kronrod_nodes_weights
+from opifex.core.quadrature import gauss_kronrod_nodes_weights, gauss_order_for_unit_roundoff
 from opifex.linalg import safe_eigh
 from opifex.uncertainty.linalg.krylov import arnoldi_hessenberg, lanczos_tridiag
-
-
-_BERNSTEIN_RHO_TWO_TO_ONE = 3.0 + 2.0 * math.sqrt(2.0)
-
-
-@functools.lru_cache(maxsize=8)
-def _gauss_order_for_unit_roundoff(unit_roundoff_val: float) -> int:
-    """Derive base Gauss-Legendre order ``n`` from Trefethen ATAP Theorem 19.3 on ``[1, 2]``.
-
-    For ``f'(x) = 1/x`` on a 2:1 pole-adjacent interval ``[1, 2]`` (affine-mapped to
-    ``[-1, 1]`` as ``g(t) = 1 / (3 + t)`` with pole at ``t = -3`` and critical Bernstein
-    ellipse parameter ``rho_max = 3 + 2 sqrt(2)``), Trefethen (*Approximation Theory and
-    Approximation Practice*, Theorem 19.3) bounds the Gauss-Legendre error by
-
-        ``|I - G_n| <= (64 / (15 * (1 - rho^-2))) * M(rho) * rho^(-2n)``
-
-    for every ``1 < rho < rho_max``, where ``M(rho) = max_{z in E_rho} |1 / (3 + z)|
-    = 1 / (3 - (rho + rho^-1) / 2)`` and ``I = log(2)``. Returning the smallest ``n`` whose
-    minimized relative bound is ``<= u`` yields ``n = 3`` (bfloat16), ``4`` (float16),
-    ``6`` (float32), and ``12`` (float64), guaranteeing that the embedded Gauss rule ``G_n``
-    in the ``(G_n, K_{2n+1})`` Gauss-Kronrod pair reaches dtype precision on 2:1 pairs so
-    ``|Q_K - Q_G|`` does not falsely reject ``Q_K``.
-    """
-    rhos = np.linspace(1.1, _BERNSTEIN_RHO_TWO_TO_ONE - 1e-4, 2000)
-    m_rho = 1.0 / (3.0 - 0.5 * (rhos + 1.0 / rhos))
-    prefactor = (64.0 / (15.0 * (1.0 - rhos**-2))) * m_rho / math.log(2.0)
-    for n in range(1, 32):
-        if float(np.min(prefactor * (rhos ** (-2 * n)))) <= unit_roundoff_val:
-            return n
-    return 32
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
@@ -150,7 +118,7 @@ def _loewner_kernel(
     ``f[a, b] = integral_0^1 f'(a + s(b - a)) ds`` via a cached ``float64`` Gauss-Kronrod
     ``(G_n, K_{2n+1})`` rule on ``jax.grad(matfun)``, with ``n`` derived from ``dtype``'s
     unit roundoff via Trefethen (ATAP, Theorem 19.3) on ``1/x`` over ``[1, 2]``
-    (``n = 3, 4, 6, 12`` for ``bfloat16, float16, float32, float64``). Per pair, selects
+    (``n = 2, 3, 5, 11`` for ``bfloat16, float16, float32, float64``). Per pair, selects
     the candidate with the smaller a-posteriori error estimate (QUADPACK; Piessens et al.
     1983): the quotient rounding estimate ``e_d = u * (|f(a)| + |f(b)|) / |a - b|`` versus
     the embedded Gauss-Kronrod error estimate ``e_q = |Q_K - Q_G|``, returning ``Q_K`` on
@@ -180,16 +148,20 @@ def _loewner_kernel(
     div_diff = f_diff / safe_diff
     e_d = u * (jnp.abs(f_vals[:, None]) + jnp.abs(f_vals[None, :])) / jnp.abs(safe_diff)
 
-    n_gauss = _gauss_order_for_unit_roundoff(u_val)
+    n_gauss = gauss_order_for_unit_roundoff(u_val)
     xk_np, wk_np, wge_np = gauss_kronrod_nodes_weights(n_gauss)
     s_nodes = jnp.asarray(0.5 * (xk_np + 1.0), dtype=dtype)
     w_kronrod = jnp.asarray(0.5 * wk_np, dtype=dtype)
     w_err = jnp.asarray(0.5 * (wk_np - wge_np), dtype=dtype)
+    w_stacked = jnp.stack([w_kronrod, w_err], axis=-1)
     scalar_grad = jax.grad(lambda s: jnp.sum(matfun(s)))
     pts = a[..., None] + (b - a)[..., None] * s_nodes[None, None, :]
     f_prime = jax.vmap(jax.vmap(jax.vmap(scalar_grad)))(pts)
-    q_kronrod = jnp.sum(f_prime * w_kronrod[None, None, :], axis=-1)
-    e_q = jnp.abs(jnp.sum(f_prime * w_err[None, None, :], axis=-1))
+    # Single fused reduction over the node axis keeps XLA from materializing the full
+    # (m, m, 2n + 1) node array between Q_K and |Q_K - Q_G|.
+    reduced = jnp.sum(f_prime[..., None] * w_stacked[None, None, :, :], axis=2)
+    q_kronrod = reduced[..., 0]
+    e_q = jnp.abs(reduced[..., 1])
     return jnp.where(nonzero & (e_d < e_q), div_diff, q_kronrod)
 
 

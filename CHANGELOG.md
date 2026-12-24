@@ -103,14 +103,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Daleckii-Krein divided-difference `custom_jvp` on `dense_funm_sym_eigh` using closed-form
   kernels for `jnp.log`, `jnp.sqrt`, and `jnp.exp` (overflow-free
   `exp(hi) * (-expm1(-delta)) / delta`) plus a cached `float64` Gauss-Kronrod
-  `(G_n, K_{2n+1})` a-posteriori selector (`opifex.core.quadrature`, shared across `funm`,
-  `vpinn`, `uncertainty.likelihoods`, and `neural.quantum.dft.grid`, with `n` derived from
-  the dtype's unit roundoff via Trefethen ATAP Theorem 19.3 on `[1, 2]`: `n = 3, 4, 6, 12`
-  for `bfloat16, float16, float32, float64`, choosing between direct divided differences and
-  `K_{2n+1}` by comparing `e_d = u (|f(a)| + |f(b)|) / |a - b|` against `|Q_K - Q_G|`) for
-  general scalar functions (#153), CUDA-compatible `dense_funm_pade_exp`, CPU-only
-  `dense_funm_schur`, direct column-0 Krylov lifting, and two-pass ICGS Arnoldi
-  orthogonalization.
+  `(G_n, K_{2n+1})` a-posteriori selector (`opifex.core.quadrature`, exporting
+  `gauss_order_for_unit_roundoff` and shared across `funm`, `vpinn`,
+  `uncertainty.likelihoods`, and `neural.quantum.dft.grid`, with `n` derived from
+  the dtype's unit roundoff via Trefethen ATAP Theorem 19.3 on `[1, 2]`: `n = 2, 3, 5, 11`
+  for `bfloat16, float16, float32, float64`, reducing `K_{2n+1}` and `|Q_K - Q_G|` in a
+  single fused pass to avoid materializing the `(m, m, 2n + 1)` node array and choosing
+  between direct divided differences and `K_{2n+1}` by comparing
+  `e_d = u (|f(a)| + |f(b)|) / |a - b|` against `|Q_K - Q_G|`) for general scalar
+  functions (#153), CUDA-compatible `dense_funm_pade_exp`, CPU-only `dense_funm_schur`,
+  direct column-0 Krylov lifting, and two-pass ICGS Arnoldi orthogonalization.
 
 ### Changed
 
