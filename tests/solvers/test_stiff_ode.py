@@ -1130,11 +1130,46 @@ def test_kvaerno3_unconverged_stage_isolates_nan_tangent_under_vmap(dtype: jnp.d
 
 
 @pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
+def test_embedded_error_norm_omitted_by_default_and_validates_tolerances(factory: type) -> None:
+    """Default ``rtol=None, atol=None`` omits ``max_error_norm``; invalid tolerances raise."""
+    with jax.enable_x64(True):
+
+        def linear_rhs(_t: jax.Array, y: jax.Array, _a: None) -> jax.Array:
+            return -y
+
+        y0 = jnp.array([1.0], dtype=jnp.float64)
+        sol = solve_stiff_ode(linear_rhs, y0, t0=0.0, t1=1.0, method=factory(num_steps=8))
+        assert "max_error_norm" not in sol.stats
+
+        with pytest.raises(ValueError, match="both be set or both be None"):
+            solve_stiff_ode(linear_rhs, y0, t0=0.0, t1=1.0, method=factory(num_steps=8, rtol=1e-4))
+        with pytest.raises(ValueError, match="both be set or both be None"):
+            solve_stiff_ode(linear_rhs, y0, t0=0.0, t1=1.0, method=factory(num_steps=8, atol=1e-6))
+        with pytest.raises(ValueError, match="finite and strictly positive"):
+            solve_stiff_ode(
+                linear_rhs, y0, t0=0.0, t1=1.0, method=factory(num_steps=8, rtol=-1e-4, atol=1e-6)
+            )
+        with pytest.raises(ValueError, match="finite and strictly positive"):
+            solve_stiff_ode(
+                linear_rhs,
+                y0,
+                t0=0.0,
+                t1=1.0,
+                method=factory(num_steps=8, rtol=1e-4, atol=float("inf")),
+            )
+        with pytest.raises(TypeError, match="not bool"):
+            solve_stiff_ode(
+                linear_rhs, y0, t0=0.0, t1=1.0, method=factory(num_steps=8, rtol=True, atol=1e-6)
+            )
+
+
+@pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
 def test_embedded_error_norm_flags_robertson_uniform_vs_geometric(factory: type) -> None:
-    """Robertson uniform 64-step reports ``max_error_norm >> 1``; geometric grid is small."""
+    """Robertson uniform 64-step fails the Hairer-Wanner acceptance test (``> 1``); geometric passes."""
     with jax.enable_x64(True):
         rates = jnp.array([0.04, 3.0e7, 1.0e4], dtype=jnp.float64)
         y0 = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
+        rtol, atol = 1e-4, 1e-6
 
         sol_uniform = solve_stiff_ode(
             _robertson_rhs,
@@ -1142,12 +1177,12 @@ def test_embedded_error_norm_flags_robertson_uniform_vs_geometric(factory: type)
             t0=0.0,
             t1=40.0,
             args=rates,
-            method=factory(num_steps=64, grid="uniform"),
+            method=factory(num_steps=64, grid="uniform", rtol=rtol, atol=atol),
         )
         assert "max_error_norm" in sol_uniform.stats
         uniform_err = float(sol_uniform.stats["max_error_norm"])
         assert not math.isnan(uniform_err)
-        assert uniform_err > 100.0
+        assert uniform_err > 1.0
 
         sol_geom = solve_stiff_ode(
             _robertson_rhs,
@@ -1155,7 +1190,9 @@ def test_embedded_error_norm_flags_robertson_uniform_vs_geometric(factory: type)
             t0=0.0,
             t1=40.0,
             args=rates,
-            method=factory(num_steps=256, grid="geometric", geometric_ratio=1e6),
+            method=factory(
+                num_steps=256, grid="geometric", geometric_ratio=1e6, rtol=rtol, atol=atol
+            ),
         )
         assert int(sol_geom.status) == int(Status.SUCCESS)
         geom_err = float(sol_geom.stats["max_error_norm"])
@@ -1182,6 +1219,7 @@ def test_embedded_error_estimate_scales_as_h_to_the_p(
             return -y + jnp.sin(t)
 
         y0 = jnp.array([1.0], dtype=jnp.float64)
+        rtol, atol = 1e-4, 1e-6
         step_counts = [8, 16, 32, 64]
         norms = [
             float(
@@ -1190,22 +1228,37 @@ def test_embedded_error_estimate_scales_as_h_to_the_p(
                     y0,
                     t0=0.0,
                     t1=1.0,
-                    method=factory(num_steps=n, grid="uniform"),
+                    method=factory(num_steps=n, grid="uniform", rtol=rtol, atol=atol),
                 ).stats["max_error_norm"]
             )
             for n in step_counts
         ]
         assert all(math.isfinite(v) and v > 0.0 for v in norms)
         assert norms[3] < norms[2] < norms[1] < norms[0]
-        fit = scaling_fit([float(n) for n in step_counts], norms)
-        assert abs((-fit.exponent) - expected_order) < 0.2, (
-            f"{factory.__name__}: slope={-fit.exponent:.3f}, expected={expected_order}, norms={norms}"
+        # Pairwise halving orders r_k = log2(e(N_k) / e(2 N_k)) approach p at O(h), so
+        # |r_last - p| is bounded by Richardson's successive-difference estimate 2 * |r_last - r_prev|
+        # (plus the rounding bar from 4 * N_finest per Roy 2005).
+        rates = [math.log2(norms[k] / norms[k + 1]) for k in range(len(norms) - 1)]
+        f_round = float(
+            solve_stiff_ode(
+                smooth_rhs,
+                y0,
+                t0=0.0,
+                t1=1.0,
+                method=factory(num_steps=4 * step_counts[-1], grid="uniform", rtol=rtol, atol=atol),
+            ).stats["max_error_norm"]
+        )
+        round_bar = (f_round / norms[-2] + f_round / norms[-1]) / math.log(2.0)
+        derived_bound = 2.0 * abs(rates[-1] - rates[-2]) + round_bar
+        assert abs(rates[-1] - expected_order) <= derived_bound, (
+            f"{factory.__name__}: rates={rates}, expected={expected_order}, "
+            f"derived_bound={derived_bound:.4f}, norms={norms}"
         )
 
 
 @pytest.mark.parametrize("factory", ALL_STIFF_FACTORIES)
 def test_embedded_error_norm_stop_gradient_jit_vmap_and_checkpoint(factory: type) -> None:
-    """``max_error_norm`` has zero gradient and traces under ``jit``, ``vmap``, and ``checkpoint``."""
+    """``max_error_norm`` has zero gradient, leaves state gradients bitwise identical, and traces."""
     with jax.enable_x64(True):
 
         def linear_rhs(_t: jax.Array, y: jax.Array, rate: jax.Array) -> jax.Array:
@@ -1213,8 +1266,10 @@ def test_embedded_error_norm_stop_gradient_jit_vmap_and_checkpoint(factory: type
 
         y0 = jnp.array([1.0, 2.0], dtype=jnp.float64)
         rate = jnp.array(2.5, dtype=jnp.float64)
-        method_ckpt = factory(num_steps=16, checkpoint=True)
-        method_nockpt = factory(num_steps=16, checkpoint=False)
+        rtol, atol = 1e-4, 1e-6
+        method_plain = factory(num_steps=16, checkpoint=True)
+        method_ckpt = factory(num_steps=16, checkpoint=True, rtol=rtol, atol=atol)
+        method_nockpt = factory(num_steps=16, checkpoint=False, rtol=rtol, atol=atol)
 
         def err_only(y_in: jax.Array, r_in: jax.Array) -> jax.Array:
             return solve_stiff_ode(
@@ -1224,6 +1279,25 @@ def test_embedded_error_norm_stop_gradient_jit_vmap_and_checkpoint(factory: type
         g_y0, g_r = jax.jit(jax.grad(err_only, argnums=(0, 1)))(y0, rate)
         assert bool(jnp.array_equal(g_y0, jnp.zeros_like(y0)))
         assert bool(jnp.array_equal(g_r, jnp.zeros_like(rate)))
+
+        # State gradients with rtol/atol enabled are bitwise identical to rtol=None, atol=None.
+        def final_sum(
+            y_in: jax.Array, r_in: jax.Array, method_obj: Rodas4 | Ros34PW2 | Kvaerno3
+        ) -> jax.Array:
+            return jnp.sum(
+                solve_stiff_ode(
+                    linear_rhs, y_in, t0=0.0, t1=1.0, args=r_in, method=method_obj
+                ).fields["y"][-1]
+            )
+
+        gp_y0, gp_r = jax.jit(
+            jax.grad(lambda y_in, r_in: final_sum(y_in, r_in, method_plain), argnums=(0, 1))
+        )(y0, rate)
+        ge_y0, ge_r = jax.jit(
+            jax.grad(lambda y_in, r_in: final_sum(y_in, r_in, method_ckpt), argnums=(0, 1))
+        )(y0, rate)
+        assert bool(jnp.array_equal(gp_y0, ge_y0))
+        assert bool(jnp.array_equal(gp_r, ge_r))
 
         # Checkpoint vs non-checkpoint parity and vmap over batch of rates.
         sol_c = jax.jit(

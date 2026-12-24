@@ -37,6 +37,7 @@ from substrax.solver import is_successful, nan_when_false, Status
 from opifex.core.solver.adjoint import DirectAdjoint, ForwardMode, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import infer_inexact_dtype
 from opifex.core.solver.solution import Solution
+from opifex.solvers._error_norm import weighted_rms_error_norm
 
 
 # Tsitouras (2011, Table 1) 7-stage FSAL 5(4) explicit Runge-Kutta tableau.
@@ -292,14 +293,8 @@ def _i_controller_adapt_step(
 ) -> tuple[Array, Array]:
     """Compute step acceptance and Hairer-Nørsett-Wanner (§II.4, Eq. 4.13) step factor."""
     dtype = y_c.dtype
-    nan_cand = ~jnp.all(jnp.isfinite(y_cand)) | ~jnp.all(jnp.isfinite(y_err))
-    safe_cand = jnp.where(nan_cand, y_c, y_cand)
-    scale = jnp.asarray(atol, dtype=dtype) + jnp.asarray(rtol, dtype=dtype) * jnp.maximum(
-        jnp.abs(y_c), jnp.abs(safe_cand)
-    )
-    ratio = jnp.where(nan_cand, jnp.inf, y_err / scale)
-    scaled_err = jnp.sqrt(jnp.mean(ratio * ratio))
-    accept = (~nan_cand) & ((scaled_err <= 1.0) | at_dtmin)
+    scaled_err = weighted_rms_error_norm(y_err, y_c, y_cand, rtol=rtol, atol=atol)
+    accept = jnp.isfinite(scaled_err) & ((scaled_err <= 1.0) | at_dtmin)
 
     inv_err = jax.lax.stop_gradient(1.0 / jnp.maximum(scaled_err, jnp.asarray(1e-10, dtype=dtype)))
     # Hairer, Nørsett & Wanner (2008, §II.4, Eq. 4.13) deadbeat I-controller:
