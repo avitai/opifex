@@ -463,7 +463,7 @@ def _adapt_panoc_gamma(
 
     def _violated(f_bar: jax.Array, res: jax.Array, gamma: jax.Array) -> jax.Array:
         # IEEE-754 Lipschitz backtracking tolerance following ProximalAlgorithms.jl
-        # (src/algorithms/panocplus.jl:179-180, MIT).
+        # (src/algorithms/panocplus.jl:217-218 at 84b85b548, MIT).
         tol_f = ten * eps_arr * (one + jnp.abs(f_bar))
         rhs = (
             f_x - jnp.dot(grad_x, res) + (one_minus_beta * half / gamma) * jnp.dot(res, res) + tol_f
@@ -511,7 +511,7 @@ def _panoc_linesearch(
     sigma_fbe = jnp.asarray(0.01 * opts.beta, dtype=dtype)
     res_sq = jnp.dot(carry.res, carry.res)
     # IEEE-754 FBE line-search tolerance following ProximalAlgorithms.jl
-    # (src/algorithms/panocplus.jl:217-218, MIT).
+    # (src/algorithms/panocplus.jl:179-180 at 84b85b548, MIT).
     target_fbe = (
         carry.fbe
         - (sigma_fbe * half / safe_gamma) * res_sq

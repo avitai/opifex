@@ -304,7 +304,7 @@ def _backtrack_step(
         diff = x_cand - y_k
         f_cand = smooth_vec(x_cand)
         # Floating-point quadratic-upper-bound tolerance following ProximalAlgorithms.jl
-        # (src/utilities/fb_tools.jl:40,49, MIT): 10 * eps(R) * (1 + |f_cand|).
+        # (src/utilities/fb_tools.jl:45,54 at 84b85b548, MIT): 10 * eps(R) * (1 + |f_cand|).
         bt_tol = jnp.asarray(10.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * (
             jnp.ones((), dtype=dtype) + jnp.abs(f_cand)
         )
