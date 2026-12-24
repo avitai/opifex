@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `opifex.optimization.control.pytree_mpc.project_cbf_action` (breaking): replaced
+  `slack_penalty` with linear and quadratic slack weights `slack_linear_weight` and
+  `slack_quadratic_weight` (both `None` by default for the hard barrier), and changed
+  the return value to `(action, converged)` with an unmasked primal iterate for direct
+  composition with `substrax.solver.select_converged_or_fallback`. Updated
+  `solve_pytree_mpc`'s `cbf_filter` callback to return `(safe_action, cbf_converged)`
+  and fold `cbf_converged` into `PyTreeMPCResult.converged`.
 - `opifex` import architecture: broke the three sibling package import cycles and added an
   `acyclic_siblings` contract for `opifex` in `pyproject.toml` (#154):
   - moved `spectral_normalization` from `opifex.neural.operators.specialized` to
