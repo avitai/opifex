@@ -8,11 +8,11 @@ imaginary axis. Written before the implementation was trusted: the ground truth 
 the analytic propagator, not the code.
 """
 
-import decimal
-from decimal import Decimal
+from typing import Any
 
 import jax
 import jax.numpy as jnp
+import mpmath
 import numpy as np
 from substrax.testing import TraceCounter
 from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
@@ -25,116 +25,71 @@ from opifex.physics.spectral.semilinear import (
 )
 
 
-def _dec_sin_cos(y: Decimal) -> tuple[Decimal, Decimal]:
-    """Evaluate ``(sin(y), cos(y))`` via range-reduced Taylor series at active Decimal precision."""
-
-    # Compute pi to active precision via Machin's formula: pi/4 = 4*atan(1/5) - atan(1/239).
-    def _atan_inv(inv_x: int) -> Decimal:
-        x_sq = Decimal(inv_x * inv_x)
-        term = Decimal(1) / Decimal(inv_x)
-        total = term
-        k = 1
-        while True:
-            term = -term / x_sq
-            delta = term / Decimal(2 * k + 1)
-            if delta == 0:
-                break
-            total += delta
-            k += 1
-        return total
-
-    two_pi = Decimal(8) * (Decimal(4) * _atan_inv(5) - _atan_inv(239))
-    y_red = y % two_pi
-    y_sq = y_red * y_red
-    sin_term = y_red
-    cos_term = Decimal(1)
-    sin_sum = sin_term
-    cos_sum = cos_term
-    k = 1
-    while True:
-        cos_term = -cos_term * y_sq / Decimal((2 * k - 1) * (2 * k))
-        sin_term = -sin_term * y_sq / Decimal((2 * k) * (2 * k + 1))
-        if cos_term == 0 and sin_term == 0:
-            break
-        cos_sum += cos_term
-        sin_sum += sin_term
-        k += 1
-    return sin_sum, cos_sum
-
-
-def _dec_complex_exp(re: Decimal, im: Decimal) -> tuple[Decimal, Decimal]:
-    """Return ``exp(re + i im)`` as a ``(real, imag)`` pair at active Decimal precision."""
-    mag = re.exp()
-    if im == 0:
-        return mag, Decimal(0)
-    sin_y, cos_y = _dec_sin_cos(im)
-    return mag * cos_y, mag * sin_y
-
-
-def _dec_cmul(a: tuple[Decimal, Decimal], b: tuple[Decimal, Decimal]) -> tuple[Decimal, Decimal]:
-    return a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]
-
-
-def _dec_cdiv(a: tuple[Decimal, Decimal], b: tuple[Decimal, Decimal]) -> tuple[Decimal, Decimal]:
-    denom = b[0] * b[0] + b[1] * b[1]
-    return (a[0] * b[0] + a[1] * b[1]) / denom, (a[1] * b[0] - a[0] * b[1]) / denom
-
-
-def _dec_cadd(a: tuple[Decimal, Decimal], b: tuple[Decimal, Decimal]) -> tuple[Decimal, Decimal]:
-    return a[0] + b[0], a[1] + b[1]
-
-
-def _dec_csub(a: tuple[Decimal, Decimal], b: tuple[Decimal, Decimal]) -> tuple[Decimal, Decimal]:
-    return a[0] - b[0], a[1] - b[1]
+def _mp_etdrk4_phi_tuple(z: Any, dt_m: Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+    """Closed-form ETDRK4 coefficients at active ``mpmath`` precision for nonzero ``z``."""
+    e_full = mpmath.exp(z)
+    e_half = mpmath.exp(z / 2)
+    z2 = z * z
+    z3 = z2 * z
+    q = dt_m * (e_half - 1) / z
+    f1 = dt_m * (-4 - z + e_full * (4 - 3 * z + z2)) / z3
+    f2 = dt_m * (2 + z + e_full * (-2 + z)) / z3
+    f3 = dt_m * (-4 - 3 * z - z2 + e_full * (4 - z)) / z3
+    return e_full, e_half, q, f1, f2, f3
 
 
 def _closed_form_etdrk4_coeffs(
     linear_np: np.ndarray,
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate exact closed-form ETDRK4 coefficients at 60-digit precision for nonzero ``L``."""
+    """Evaluate exact closed-form ETDRK4 coefficients at 60-digit ``mpmath`` precision."""
     is_complex = np.iscomplexobj(linear_np)
     out_dtype = np.complex128 if is_complex else np.float64
     res = [np.empty(linear_np.shape, dtype=out_dtype) for _ in range(6)]
-    with decimal.localcontext(prec=60):
-        dt_d = Decimal.from_float(float(dt))
-        one = (Decimal(1), Decimal(0))
-        two = (Decimal(2), Decimal(0))
-        three = (Decimal(3), Decimal(0))
-        four = (Decimal(4), Decimal(0))
-        dt_c = (dt_d, Decimal(0))
+    with mpmath.workdps(60):
+        dt_m = mpmath.mpf(float(dt))
         for idx, val in np.ndenumerate(linear_np):
-            z = (
-                dt_d * Decimal.from_float(float(np.real(val))),
-                dt_d * Decimal.from_float(float(np.imag(val))),
-            )
-            z_half = (z[0] / Decimal(2), z[1] / Decimal(2))
-            e_full = _dec_complex_exp(z[0], z[1])
-            e_half = _dec_complex_exp(z_half[0], z_half[1])
-            z2 = _dec_cmul(z, z)
-            z3 = _dec_cmul(z2, z)
-            q = _dec_cmul(dt_c, _dec_cdiv(_dec_csub(e_half, one), z))
-            p1 = _dec_cadd(_dec_csub(four, _dec_cmul(three, z)), z2)
-            f1 = _dec_cmul(
-                dt_c,
-                _dec_cdiv(_dec_cadd((-four[0] - z[0], -z[1]), _dec_cmul(e_full, p1)), z3),
-            )
-            p2 = (-two[0] + z[0], z[1])
-            f2 = _dec_cmul(
-                dt_c,
-                _dec_cdiv(_dec_cadd((two[0] + z[0], z[1]), _dec_cmul(e_full, p2)), z3),
-            )
-            p3 = (four[0] - z[0], -z[1])
-            num3_lead = (-four[0] - Decimal(3) * z[0] - z2[0], -Decimal(3) * z[1] - z2[1])
-            f3 = _dec_cmul(
-                dt_c,
-                _dec_cdiv(_dec_cadd(num3_lead, _dec_cmul(e_full, p3)), z3),
-            )
-            for out_arr, cval in zip(res, (e_full, e_half, q, f1, f2, f3), strict=True):
+            z = dt_m * mpmath.mpc(float(np.real(val)), float(np.imag(val)))
+            vals = _mp_etdrk4_phi_tuple(z, dt_m)
+            for out_arr, cval in zip(res, vals, strict=True):
                 out_arr[idx] = (
-                    complex(float(cval[0]), float(cval[1])) if is_complex else float(cval[0])
+                    complex(float(cval.real), float(cval.imag)) if is_complex else float(cval.real)
                 )
     return tuple(res)  # type: ignore[return-value]
+
+
+def _closed_form_etdrk4_scalar_loss_grads(
+    linear_np: np.ndarray,
+    dt: float,
+    weights_np: np.ndarray,
+) -> tuple[float, float, float]:
+    """Compute exact 60-digit directional derivatives of the scalar loss via ``mpmath.diff``."""
+    with mpmath.workdps(60):
+        lin_m = [mpmath.mpc(float(np.real(v)), float(np.imag(v))) for v in linear_np]
+        w_m = [mpmath.mpf(float(w)) for w in weights_np]
+        dt_m = mpmath.mpf(float(dt))
+
+        def _loss_mp(lin_vals: list[Any], step_val: Any) -> Any:
+            acc = mpmath.mpf(0)
+            for lam, w in zip(lin_vals, w_m, strict=True):
+                total = sum(_mp_etdrk4_phi_tuple(step_val * lam, step_val), mpmath.mpc(0))
+                acc += w * (total.real + mpmath.mpf("0.5") * total.imag)
+            return acc
+
+        d_dt = float(mpmath.diff(lambda s: _loss_mp(lin_m, s), dt_m))
+        d_re = float(
+            mpmath.diff(
+                lambda eps: _loss_mp([lam + eps for lam in lin_m], dt_m),
+                mpmath.mpf(0),
+            )
+        )
+        d_im = float(
+            mpmath.diff(
+                lambda eps: _loss_mp([lam + mpmath.mpc(0, eps) for lam in lin_m], dt_m),
+                mpmath.mpf(0),
+            )
+        )
+        return d_dt, d_re, d_im
 
 
 def _zero_nonlinear(u_hat: jax.Array) -> jax.Array:
@@ -314,13 +269,41 @@ class TestETDRK4ComplexAndRealCoefficients:
                     what=f"complex128 {name} on L=i*k^3",
                 )
 
-        # Complex64 preserves complex64 dtype across all six fields and stays accurate.
-        linear_64 = jnp.asarray(linear_np, dtype=jnp.complex64)
-        coeffs_64 = etdrk4_coefficients(linear_64, jnp.float32(dt))
-        for name in ("exp_full", "exp_half", "coef_q", "coef_f1", "coef_f2", "coef_f3"):
-            arr64 = getattr(coeffs_64, name)
-            assert arr64.dtype == jnp.complex64, f"{name} expected complex64, got {arr64.dtype}"
-            assert bool(jnp.all(jnp.isfinite(arr64)))
+            # Complex64 preserves complex64 dtype and matches the 60-digit reference to
+            # problem-conditioned single-precision LAPACK accuracy.
+            linear_64 = jnp.asarray(linear_np, dtype=jnp.complex64)
+            dt_32 = jnp.float32(dt)
+            coeffs_64 = etdrk4_coefficients(linear_64, dt_32)
+            refs_c64 = _closed_form_etdrk4_coeffs(
+                np.asarray(linear_64, dtype=np.complex128), float(dt_32)
+            )
+            for name, ref, qcond in zip(names, refs_c64, quad_conds, strict=True):
+                arr64 = getattr(coeffs_64, name)
+                assert arr64.dtype == jnp.complex64, f"{name} expected complex64, got {arr64.dtype}"
+                assert bool(jnp.all(jnp.isfinite(arr64)))
+
+                def _real_pair_64(
+                    inputs: tuple[jax.Array, jax.Array, jax.Array],
+                    attr: str = name,
+                ) -> tuple[jax.Array, jax.Array]:
+                    re, im, step = inputs
+                    out = getattr(etdrk4_coefficients(jax.lax.complex(re, im), step), attr)
+                    return jnp.real(out), jnp.imag(out)
+
+                cond_re, cond_im = mixed_condition_number(
+                    _real_pair_64,
+                    (
+                        jnp.real(linear_64).astype(jnp.float64),
+                        jnp.imag(linear_64).astype(jnp.float64),
+                        jnp.float64(float(dt_32)),
+                    ),
+                )
+                assert_forward_error(
+                    (jnp.real(arr64), jnp.imag(arr64)),
+                    (np.real(ref), np.imag(ref)),
+                    condition=(max(float(cond_re), qcond, 1.0), max(float(cond_im), qcond, 1.0)),
+                    what=f"complex64 {name} on L=i*k^3",
+                )
 
     def test_real_operator_control_remains_real_and_matches_closed_form(self) -> None:
         """Real ``L = -k^2`` keeps real-valued coefficients matching 60-digit closed forms."""
@@ -349,6 +332,32 @@ class TestETDRK4ComplexAndRealCoefficients:
                     ref,
                     condition=max(float(cond), qcond, 1.0),
                     what=f"real float64 {name} on L=-k^2",
+                )
+
+            # Float32 real L retains float32 dtype and matches the 60-digit reference.
+            linear_32 = jnp.asarray(linear_np, dtype=jnp.float32)
+            dt_32 = jnp.float32(dt)
+            coeffs_32 = etdrk4_coefficients(linear_32, dt_32)
+            refs_32 = _closed_form_etdrk4_coeffs(
+                np.asarray(linear_32, dtype=np.float64), float(dt_32)
+            )
+            for name, ref, qcond in zip(
+                ("exp_full", "exp_half", "coef_q", "coef_f1", "coef_f2", "coef_f3"),
+                refs_32,
+                quad_conds,
+                strict=True,
+            ):
+                arr32 = getattr(coeffs_32, name)
+                assert arr32.dtype == jnp.float32, f"{name} expected float32, got {arr32.dtype}"
+                cond32 = mixed_condition_number(
+                    lambda pair, attr=name: getattr(etdrk4_coefficients(pair[0], pair[1]), attr),
+                    (linear_32.astype(jnp.float64), jnp.float64(float(dt_32))),
+                )
+                assert_forward_error(
+                    arr32,
+                    ref,
+                    condition=max(float(cond32), qcond, 1.0),
+                    what=f"real float32 {name} on L=-k^2",
                 )
 
     def test_complex_coefficients_jit_vmap_grad_and_trace_count(self) -> None:
@@ -409,48 +418,60 @@ class TestETDRK4ComplexAndRealCoefficients:
                         what=f"vmap(dt) {attr}[{idx}]",
                     )
 
-            # grad w.r.t. dt and complex L against central finite differences.
-            weights = jnp.asarray(np.linspace(0.5, 1.5, len(modes)), dtype=jnp.float64)
+            # grad w.r.t. dt and complex L against 60-digit mpmath.diff closed-form derivatives.
+            weights_np = np.linspace(0.5, 1.5, len(modes), dtype=np.float64)
+            weights = jnp.asarray(weights_np, dtype=jnp.float64)
+            linear_np = 1j * (modes**3)
+            ref_d_dt, ref_d_re, ref_d_im = _closed_form_etdrk4_scalar_loss_grads(
+                linear_np, float(dt), weights_np
+            )
+            max_qcond = max(_contour_quadrature_condition(linear_np, float(dt)))
 
             def scalar_loss(lin: jax.Array, step: jax.Array) -> jax.Array:
                 c = etdrk4_coefficients(lin, step)
                 total = c.exp_full + c.exp_half + c.coef_q + c.coef_f1 + c.coef_f2 + c.coef_f3
                 return jnp.sum(weights * (jnp.real(total) + 0.5 * jnp.imag(total)))
 
+            def _grad_dt_map(inputs: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+                re, im, step = inputs
+                return jax.grad(scalar_loss, argnums=1)(jax.lax.complex(re, im), step)
+
             g_dt = jax.grad(scalar_loss, argnums=1)(linear_128, dt)
-            h = 1e-6
-            fd_dt = float(
-                (scalar_loss(linear_128, dt + h) - scalar_loss(linear_128, dt - h)) / (2.0 * h)
+            cond_g_dt = mixed_condition_number(
+                _grad_dt_map,
+                (jnp.real(linear_128), jnp.imag(linear_128), dt),
             )
-            fd_dt_half = float(
-                (scalar_loss(linear_128, dt + 0.5 * h) - scalar_loss(linear_128, dt - 0.5 * h)) / h
+            assert_forward_error(
+                g_dt,
+                ref_d_dt,
+                condition=max(float(cond_g_dt), max_qcond, 1.0),
+                what="ETDRK4 grad w.r.t. dt against 60-digit mpmath.diff",
             )
-            trunc_dt = abs(fd_dt - fd_dt_half)
-            assert abs(float(g_dt) - fd_dt_half) <= 10.0 * max(trunc_dt, 1e-13 * abs(fd_dt_half))
 
             g_lin = jax.grad(scalar_loss, argnums=0)(linear_128, dt)
             # JAX returns the conjugate Wirtinger gradient (dL/dx - i dL/dy), so the
             # real directional derivative along dL = dx + i dy is Re(sum(g_lin * dL)).
-            for label, direction in (
-                ("real_dir", jnp.ones_like(linear_128)),
-                ("imag_dir", 1j * jnp.ones_like(linear_128)),
+            for label, direction, ref_dir in (
+                ("real_dir", jnp.ones_like(linear_128), ref_d_re),
+                ("imag_dir", 1j * jnp.ones_like(linear_128), ref_d_im),
             ):
-                ad_dir = float(jnp.real(jnp.sum(g_lin * direction)))
-                fd_dir = float(
-                    (
-                        scalar_loss(linear_128 + h * direction, dt)
-                        - scalar_loss(linear_128 - h * direction, dt)
-                    )
-                    / (2.0 * h)
+
+                def _grad_dir_map(
+                    inputs: tuple[jax.Array, jax.Array, jax.Array],
+                    vec: jax.Array = direction,
+                ) -> jax.Array:
+                    re, im, step = inputs
+                    g = jax.grad(scalar_loss, argnums=0)(jax.lax.complex(re, im), step)
+                    return jnp.real(jnp.sum(g * vec))
+
+                ad_dir = jnp.real(jnp.sum(g_lin * direction))
+                cond_dir = mixed_condition_number(
+                    _grad_dir_map,
+                    (jnp.real(linear_128), jnp.imag(linear_128), dt),
                 )
-                fd_dir_half = float(
-                    (
-                        scalar_loss(linear_128 + 0.5 * h * direction, dt)
-                        - scalar_loss(linear_128 - 0.5 * h * direction, dt)
-                    )
-                    / h
+                assert_forward_error(
+                    ad_dir,
+                    ref_dir,
+                    condition=max(float(cond_dir), max_qcond, 1.0),
+                    what=f"ETDRK4 grad along {label} against 60-digit mpmath.diff",
                 )
-                trunc_dir = abs(fd_dir - fd_dir_half)
-                assert abs(ad_dir - fd_dir_half) <= 10.0 * max(
-                    trunc_dir, 1e-13 * abs(fd_dir_half)
-                ), f"{label}: ad={ad_dir}, fd={fd_dir_half}"
