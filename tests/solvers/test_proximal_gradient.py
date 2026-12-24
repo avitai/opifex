@@ -348,9 +348,7 @@ def test_backtracking_and_pytree_params_match_fixed_lipschitz() -> None:
             init,
             args=(x_j, y_j),
             lipschitz=None,
-            method=ProximalGradient(
-                tol=0.0, rtol=16.0 * u_64, eps_f=2.0 * u_64, max_iterations=1500
-            ),
+            method=ProximalGradient(tol=0.0, rtol=16.0 * u_64, max_iterations=1500),
         )
         assert bool(is_successful(sol_fixed.status))
         assert bool(is_successful(sol_bt.status))
@@ -480,9 +478,7 @@ def test_implicit_adjoint_matches_closed_form_active_set_kkt_derivatives() -> No
                 (wb_star[:-1], wb_star[-1]),
                 args=(x_j, y_in),
                 lipschitz=None,
-                method=ProximalGradient(
-                    tol=0.0, rtol=16.0 * u_64, eps_f=2.0 * u_64, max_iterations=2000
-                ),
+                method=ProximalGradient(tol=0.0, rtol=16.0 * u_64, max_iterations=2000),
             )
             w_s, b_s = sol.fields["params"]
             return jnp.concatenate([w_s, jnp.asarray([b_s])])
@@ -823,9 +819,7 @@ def test_backtracking_implicit_adjoint_uses_adapted_step_and_second_order() -> N
                 jnp.zeros(2, dtype=jnp.float64),
                 args=c_in,
                 lipschitz=None,
-                method=ProximalGradient(
-                    tol=1e-12, eps_f=float(jnp.finfo(jnp.float64).eps), max_iterations=500
-                ),
+                method=ProximalGradient(tol=1e-12, max_iterations=500),
             ).fields["params"]
             return 0.5 * jnp.sum(x * x)
 

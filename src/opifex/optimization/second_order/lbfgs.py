@@ -344,9 +344,12 @@ class LBFGSSolver(Method[OptimizationProblem]):
     """Pure-JAX matrix-free limited-memory BFGS minimizer with Strong Wolfe zoom line search.
 
     Maintains ``memory_size`` curvature pairs in ``O(m N)`` memory via Nocedal & Wright
-    (2006, Algorithm 7.4) two-loop recursion. Tolerances (``atol``, ``rtol``, ``gtol``,
-    ``eps_f``) are traced pytree leaves so varying them compiles once. Under
-    ``adjoint=ImplicitAdjoint(...)`` (defaulting to matrix-free
+    (2006, Algorithm 7.4) two-loop recursion. Stopping uses the shared gradient
+    infinity-norm stationarity rule (matching ``jaxopt``'s L-BFGS criterion and
+    ``RegularizedOptimization.jl`` ``R2_alg.jl:391-393``) with uniform default
+    ``rtol=None`` and consecutive no-progress stagnation detection. Tolerances
+    (``atol``, ``rtol``, ``gtol``, ``eps_f``) are traced pytree leaves so varying them
+    compiles once. Under ``adjoint=ImplicitAdjoint(...)`` (defaulting to matrix-free
     :func:`~opifex.core.solver.lsmr_tangent_solve`), differentiates through ``theta*``
     implicitly via :func:`~opifex.core.solver.solve_custom_root_with_aux` and guards
     unconverged tangents to ``NaN``. Under :class:`RecursiveCheckpointAdjoint` or
@@ -372,7 +375,7 @@ class LBFGSSolver(Method[OptimizationProblem]):
 
     memory_size: int = struct.field(pytree_node=False, default=10)
     max_iterations: int = struct.field(pytree_node=False, default=100)
-    rtol: float | jax.Array | None = 1e-6
+    rtol: float | jax.Array | None = None
     atol: float | jax.Array = 1e-6
     gtol: float | jax.Array | None = None
     eps_f: float | jax.Array | None = None
@@ -503,7 +506,7 @@ def create_lbfgs_solver(
     return LBFGSSolver(
         memory_size=cfg.memory_size,
         max_iterations=cfg.max_iterations,
-        rtol=cfg.tolerance,
+        rtol=None,
         atol=cfg.tolerance,
         max_linesearch_steps=cfg.max_linesearch_steps,
         adjoint=_default_lbfgs_adjoint() if adjoint is None else adjoint,

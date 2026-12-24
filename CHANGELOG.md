@@ -22,23 +22,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixed-grid stepping carries no adaptive accuracy control (#149).
 - `opifex.core.solver.termination` (re-exported from `opifex.core.solver`): added a shared
   solver termination and noise-handling module providing `stationarity_threshold`,
-  `is_stationary` (`||rho(x_k)||_inf <= atol + rtol * ||rho(x_0)||_inf`, `RegularizedOptimization.jl`
-  convention), `update_no_progress_count`, `is_no_progress_stalled`, `termination_status`
-  (`DEFAULT_MAX_NO_PROGRESS = 10`, alpaqa `panoc.hpp:52`), `sufficient_decrease_cushion`
-  (Hamaguchi, Marumo & Takeda 2026, arXiv:2603.10642v2, Eqs. (2), (3), (13), optional traced
-  `eps_f=None` by default), and loop-free pure-JAX `ecnoise` (Moré & Wild 2011,
-  doi:10.1137/100786125; `POptUS/CNoise` reference).
+  `is_stationary` (`||rho(x_k)||_inf <= atol + rtol * ||rho(x_0)||_inf`, matching
+  `RegularizedOptimization.jl` `R2_alg.jl:391-393` and `jaxopt`'s gradient-norm L-BFGS rule,
+  with repository-wide default `rtol=None`), `update_no_progress_count`,
+  `is_no_progress_stalled`, `termination_status` (`DEFAULT_MAX_NO_PROGRESS = 10`, alpaqa
+  `panoc.hpp:52`), signed `sufficient_decrease_cushion` (Hamaguchi, Marumo & Takeda 2026,
+  arXiv:2603.10642v2, Eq. (3); `HirokiHamaguchi/qnlab` `qn_ntrqn.py:110`, optional traced
+  `eps_f=None` by default for quasi-Newton Armijo line searches), and loop-free pure-JAX
+  `ecnoise` returning `(noise_level, inform)` (Moré & Wild 2011, doi:10.1137/100786125;
+  `POptUS/CNoise` reference).
 
 ### Changed
 
 - `opifex.solvers.proximal_gradient`, `opifex.solvers.panoc`,
-  `opifex.optimization.second_order.lbfgs`, and `opifex.optimization.control.pytree_mpc`:
-  unified `ProximalGradient`, `PANOCPlus`, and `LBFGSSolver` onto the shared termination module
-  with traced scalar tolerances (`tol`/`atol`, `rtol`, `eps_f`), unit-step KKT residual guard
-  on `ProximalGradient`, and `config.rtol`/`config.eps_f` forwarding in `solve_pytree_mpc`.
+  `opifex.optimization.second_order.lbfgs`, `opifex.optimization.second_order.wrappers`,
+  `opifex.optimization.variational.assimilation`, and `opifex.optimization.control.pytree_mpc`:
+  unified `ProximalGradient`, `PANOCPlus`, `LBFGSSolver`, `BFGSSolver`, and variational Adam
+  loops onto the shared gradient/proximal stationarity and no-progress stagnation module with
+  uniform default `rtol=None` and traced scalar tolerances. Quasi-Newton `LBFGSSolver` and
+  `BFGSSolver` expose optional traced `eps_f` for the signed Armijo cushion; `ProximalGradient`
+  and `PANOCPlus` use the cited `ProximalAlgorithms.jl` (`fb_tools.jl:40,49`,
+  `panocplus.jl:179-180,217-218`) `10 * eps * (1 + |f|)` IEEE-754 backtracking/FBE tolerances.
   Removed ad-hoc `STALLED_SUCCESS` heuristics (`4*eps`, `2*eps`, `_STALL_FLOOR_MAX_RATIO`,
-  `_BACKTRACK_ROUNDOFF_CUSHION`, and L-BFGS `64*eps` ULP stall) so iterate stagnation always
-  reports `Status.STALLED` rather than success.
+  `_BACKTRACK_ROUNDOFF_CUSHION`, L-BFGS `64*eps` ULP stall, BFGS `_cauchy_termination`, and
+  variational Adam `stalled_at_eps`) so stagnation always reports `Status.STALLED` rather than
+  success.
 
 ### Fixed
 

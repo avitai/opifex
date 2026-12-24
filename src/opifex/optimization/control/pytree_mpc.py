@@ -528,6 +528,7 @@ def _solve_unconstrained_or_composite_mpc[S, U](
                 max_iterations=config.max_iterations,
                 rtol=config.rtol,
                 atol=config.atol,
+                eps_f=config.eps_f,
                 adjoint=bfgs_adjoint,
             ),
         )
@@ -546,7 +547,6 @@ def _solve_unconstrained_or_composite_mpc[S, U](
                 max_iterations=config.max_iterations,
                 tol=config.atol,
                 rtol=config.rtol,
-                eps_f=config.eps_f,
                 lbfgs_memory=config.lbfgs_memory,
                 adjoint=krylov_adjoint,
             ),
@@ -557,7 +557,6 @@ def _solve_unconstrained_or_composite_mpc[S, U](
             max_iterations=config.max_iterations,
             tol=config.atol,
             rtol=config.rtol,
-            eps_f=config.eps_f,
             adjoint=krylov_adjoint,
         ),
     )
@@ -606,7 +605,6 @@ def _dispatch_mpc_solver[S, U](
             penalty_factor=config.penalty_factor,
             max_penalty=config.max_penalty,
             lbfgs_memory=config.lbfgs_memory,
-            eps_f=config.eps_f,
             adjoint=krylov_adjoint,
         )
         sol = solve(c_problem, al_method)

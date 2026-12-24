@@ -82,7 +82,6 @@ from opifex.core.solver.termination import (
     DEFAULT_MAX_NO_PROGRESS,
     is_no_progress_stalled,
     is_stationary,
-    sufficient_decrease_cushion,
     termination_status,
     update_no_progress_count,
     validate_max_no_progress,
@@ -304,8 +303,12 @@ def _backtrack_step(
         x_cand = prox_vec(y_k - safe_eta * g_y, safe_eta)
         diff = x_cand - y_k
         f_cand = smooth_vec(x_cand)
-        cushion = sufficient_decrease_cushion(f_y, f_cand, method.eps_f)
-        quad_bound = f_y + jnp.dot(g_y, diff) + (0.5 / safe_eta) * jnp.dot(diff, diff) + cushion
+        # Floating-point quadratic-upper-bound tolerance following ProximalAlgorithms.jl
+        # (src/utilities/fb_tools.jl:40,49, MIT): 10 * eps(R) * (1 + |f_cand|).
+        bt_tol = jnp.asarray(10.0 * float(jnp.finfo(dtype).eps), dtype=dtype) * (
+            jnp.ones((), dtype=dtype) + jnp.abs(f_cand)
+        )
+        quad_bound = f_y + jnp.dot(g_y, diff) + (0.5 / safe_eta) * jnp.dot(diff, diff) + bt_tol
         ok = (
             (eta > tiny)
             & jnp.isfinite(f_cand)
@@ -525,8 +528,8 @@ def _run_pg_loop(
 class ProximalGradient(Method[CompositeOptimizationProblem]):
     r"""Adaptive-restart FISTA / proximal-gradient solver with implicit differentiation.
 
-    Tolerances (``tol``, ``rtol``, ``eps_f``) are traced pytree leaves so varying them
-    under :func:`jax.jit` incurs zero recompilation; structural options remain static
+    Tolerances (``tol``, ``rtol``) are traced pytree leaves so varying them under
+    :func:`jax.jit` incurs zero recompilation; structural options remain static
     metadata (``pytree_node=False``).
 
     Attributes:
@@ -535,9 +538,6 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
             proximal-gradient mapping :math:`\|G_\eta(x)\|_\infty`.
         rtol: Optional traced relative tolerance scaling the fixed initial residual
             :math:`\|G_\eta(x_0)\|_\infty` (``None`` disables the relative term).
-        eps_f: Optional traced objective noise bound in ``[0, 1)`` for the
-            Hamaguchi-Marumo-Takeda (2026) backtracking cushion (``None`` disables noise
-            relaxation).
         max_no_progress: Maximum consecutive bitwise-unchanged iterates allowed before
             reporting :attr:`~substrax.solver.Status.STALLED` (default ``10``).
         accelerated: Enable Nesterov FISTA extrapolation (Beck & Teboulle 2009).
@@ -558,7 +558,6 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
     max_iterations: int = struct.field(pytree_node=False, default=2000)
     tol: float | jax.Array = 1e-10
     rtol: float | jax.Array | None = None
-    eps_f: float | jax.Array | None = None
     max_no_progress: int = struct.field(pytree_node=False, default=DEFAULT_MAX_NO_PROGRESS)
     accelerated: bool = struct.field(pytree_node=False, default=True)
     adaptive_restart: bool = struct.field(pytree_node=False, default=True)
@@ -577,8 +576,6 @@ class ProximalGradient(Method[CompositeOptimizationProblem]):
         validate_traced_tolerance("tol", self.tol, allow_zero=True)
         if self.rtol is not None:
             validate_traced_tolerance("rtol", self.rtol, allow_zero=True)
-        if self.eps_f is not None:
-            validate_traced_tolerance("eps_f", self.eps_f, allow_zero=True, upper_bound=1.0)
         validate_max_no_progress(self.max_no_progress)
         if not math.isfinite(self.initial_step) or self.initial_step <= 0.0:
             msg = f"initial_step must be finite and positive, got {self.initial_step}"
@@ -834,7 +831,7 @@ def _validate_fractional_logit_inputs(
     _validate_concrete_targets(targets)
 
 
-def fit_fractional_logit(  # noqa: PLR0913  # mirrors ProximalGradient hyperparameters
+def fit_fractional_logit(  # mirrors ProximalGradient hyperparameters
     features: jax.Array,
     targets: jax.Array,
     *,
@@ -842,7 +839,6 @@ def fit_fractional_logit(  # noqa: PLR0913  # mirrors ProximalGradient hyperpara
     l2_strength: float | jax.Array = 0.0,
     tol: float | jax.Array = 1e-10,
     rtol: float | jax.Array | None = None,
-    eps_f: float | jax.Array | None = None,
     max_iterations: int = 2000,
     adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint | None = None,
 ) -> Solution:
@@ -873,7 +869,6 @@ def fit_fractional_logit(  # noqa: PLR0913  # mirrors ProximalGradient hyperpara
             At least one of ``l1_strength`` or ``l2_strength`` must be positive.
         tol: Absolute supremum-norm KKT proximal-gradient tolerance.
         rtol: Optional relative tolerance scaling the initial KKT residual.
-        eps_f: Optional objective noise bound in ``[0, 1)``.
         max_iterations: Maximum outer FISTA iterations.
         adjoint: Differentiation adjoint (defaults to :class:`ImplicitAdjoint`).
 
@@ -937,7 +932,6 @@ def fit_fractional_logit(  # noqa: PLR0913  # mirrors ProximalGradient hyperpara
         max_iterations=max_iterations,
         tol=tol,
         rtol=rtol,
-        eps_f=eps_f,
         accelerated=True,
         adaptive_restart=True,
         adjoint=ImplicitAdjoint() if adjoint is None else adjoint,
