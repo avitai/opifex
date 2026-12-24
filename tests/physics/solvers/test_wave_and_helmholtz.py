@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from substrax.testing.accuracy import unit_roundoff
 
 from opifex.physics.solvers.helmholtz import (
     helmholtz_apply,
@@ -265,7 +266,7 @@ class TestHelmholtzSolvers:
         ctx = jax.enable_x64(True) if dtype == jnp.complex128 else nullcontext()
         with ctx:
             r_dtype = jnp.finfo(dtype).dtype
-            u_round = float(jnp.finfo(r_dtype).eps)
+            u = unit_roundoff(r_dtype)
             n_x = 128
             dx = 1.0 / n_x
             x = jnp.linspace(0.0, 1.0, n_x, endpoint=False, dtype=r_dtype)
@@ -299,12 +300,18 @@ class TestHelmholtzSolvers:
 
             res_cbs = float(jnp.linalg.norm(helmholtz_apply(psi_cbs, k_sq, (dx,)) - source))
             res_cslp = float(jnp.linalg.norm(helmholtz_apply(psi_cslp, k_sq, (dx,)) - source))
-            # Check relative backward error ||H psi - s|| / (||s|| + ||H|| ||psi||) against
-            # independent dtype-derived floor rather than reconstructing internal solver constants.
-            be_cbs = res_cbs / (s_norm + h_norm * float(jnp.linalg.norm(psi_cbs)))
-            be_cslp = res_cslp / (s_norm + h_norm * float(jnp.linalg.norm(psi_cslp)))
-            assert be_cbs <= max(16.0 * u_round, 1e-6)
-            assert be_cslp <= 16.0 * u_round
+            # Solver default S1 threshold (rtol = max(32 u, 1e-6), atol = 8 u) plus the
+            # Higham (2002, §24.1, Theorem 24.2) recomputation error of H psi - s via
+            # forward+inverse radix-2 FFT (2 * 4 * log2(n_x) u) and complex multiply/sub (+4 u).
+            recompute_h_factor = (8.0 * math.log2(n_x) + 4.0) * u
+            default_rtol = max(32.0 * u, 1e-6)
+            default_atol = 8.0 * u
+            assert res_cbs <= (default_rtol + 2.0 * u) * s_norm + (
+                default_atol + recompute_h_factor
+            ) * h_norm * float(jnp.linalg.norm(psi_cbs))
+            assert res_cslp <= (default_rtol + 2.0 * u) * s_norm + (
+                default_atol + recompute_h_factor
+            ) * h_norm * float(jnp.linalg.norm(psi_cslp))
 
             # Explicit looser rtol must keep atol independent (never collapse atol to 0 -> NaN).
             if dtype == jnp.complex64:
@@ -317,13 +324,14 @@ class TestHelmholtzSolvers:
                     r_cslp = float(
                         jnp.linalg.norm(helmholtz_apply(psi_cslp_r, k_sq, (dx,)) - source)
                     )
-                    # Solvers enforce Higham S1 stopping ||H psi - s|| <= rtol*||s|| + 4*u*||H||*||psi||.
-                    assert r_cbs <= req_rtol * s_norm + 4.0 * u_round * h_norm * float(
-                        jnp.linalg.norm(psi_cbs_r)
-                    )
-                    assert r_cslp <= req_rtol * s_norm + 4.0 * u_round * h_norm * float(
-                        jnp.linalg.norm(psi_cslp_r)
-                    )
+                    # Stopping threshold (req_rtol * ||s|| + 8 u ||H|| ||psi||) plus the
+                    # Higham §24.1 FFT residual-recomputation error bound above.
+                    assert r_cbs <= (req_rtol + 2.0 * u) * s_norm + (
+                        default_atol + recompute_h_factor
+                    ) * h_norm * float(jnp.linalg.norm(psi_cbs_r))
+                    assert r_cslp <= (req_rtol + 2.0 * u) * s_norm + (
+                        default_atol + recompute_h_factor
+                    ) * h_norm * float(jnp.linalg.norm(psi_cslp_r))
 
     def test_helmholtz_apply_promotes_k_sq_and_transforms(self) -> None:
         """``helmholtz_apply`` promotes ``field`` and ``k_sq`` dtypes and composes with jit/vmap/grad."""
@@ -332,13 +340,13 @@ class TestHelmholtzSolvers:
             k_sq = jnp.full((8,), 1.0 + 1e-10j, dtype=jnp.complex128)
             out = helmholtz_apply(field, k_sq, (0.1,))
             assert out.dtype == jnp.complex128
-            eps64 = float(jnp.finfo(jnp.float64).eps)
-            assert abs(float(jnp.imag(out)[0]) - (-1e-10)) <= eps64 * 1e-10
+            u64 = unit_roundoff(jnp.float64)
+            assert abs(float(jnp.imag(out)[0]) - (-1e-10)) <= 2.0 * u64 * 1e-10
 
             # Compose cleanly with jit, vmap, and grad.
             out_jit = jax.jit(lambda f, k2: helmholtz_apply(f, k2, (0.1,)))(field, k_sq)
             assert out_jit.dtype == jnp.complex128
-            assert abs(float(jnp.imag(out_jit)[0]) - (-1e-10)) <= eps64 * 1e-10
+            assert abs(float(jnp.imag(out_jit)[0]) - (-1e-10)) <= 2.0 * u64 * 1e-10
 
             batch_out = jax.jit(jax.vmap(lambda f: helmholtz_apply(f, k_sq, (0.1,))))(
                 jnp.stack([field, 2.0 * field], axis=0)
