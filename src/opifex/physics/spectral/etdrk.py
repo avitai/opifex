@@ -86,9 +86,8 @@ def etdrk4_coefficients(
     dt_real = jnp.asarray(dt, dtype=real_dtype)
     dt_out = dt_real.astype(out_dtype)
     dt_l = dt_out * linear_operator
-    two_out = jnp.asarray(2.0, dtype=out_dtype)
     exp_full = jnp.exp(dt_l)
-    exp_half = jnp.exp(dt_l / two_out)
+    exp_half = jnp.exp(dt_l / 2.0)
 
     angles_np = (
         2.0
@@ -98,32 +97,31 @@ def etdrk4_coefficients(
     )
     roots = jnp.asarray(np.exp(1j * angles_np), dtype=complex_dtype)
     # Contour points around each mode: shape (num_contour_points, *L.shape).
-    contour = dt_l.astype(complex_dtype)[None, ...] + jnp.asarray(
-        contour_radius, dtype=complex_dtype
-    ) * roots.reshape((num_contour_points,) + (1,) * dt_l.ndim)
+    contour = dt_l.astype(complex_dtype)[None, ...] + contour_radius * roots.reshape(
+        (num_contour_points,) + (1,) * dt_l.ndim
+    )
 
     dt_complex = dt_real.astype(complex_dtype)
 
     def _contour_mean(values: jax.Array) -> jax.Array:
         if is_complex:
+            # Keep a single complex reduction rather than splitting real and imaginary means:
+            # splitting expands peak temporary storage by 5x (80 MiB vs 16 MiB at 32769
+            # complex128 modes), and coefficient construction runs once per dt outside the
+            # time-stepping loop.
             return (dt_complex * jnp.mean(values, axis=0)).astype(out_dtype)
         return (dt_real * jnp.mean(jnp.real(values), axis=0)).astype(out_dtype)
 
-    one = jnp.asarray(1.0, dtype=complex_dtype)
-    two = jnp.asarray(2.0, dtype=complex_dtype)
-    three = jnp.asarray(3.0, dtype=complex_dtype)
-    four = jnp.asarray(4.0, dtype=complex_dtype)
-
-    coef_q = _contour_mean((jnp.exp(contour / two) - one) / contour)
+    coef_q = _contour_mean((jnp.exp(contour / 2.0) - 1.0) / contour)
     exp_c = jnp.exp(contour)
     contour_sq = contour * contour
     contour_cubed = contour_sq * contour
     coef_f1 = _contour_mean(
-        (-four - contour + exp_c * (four - three * contour + contour_sq)) / contour_cubed
+        (-4.0 - contour + exp_c * (4.0 - 3.0 * contour + contour_sq)) / contour_cubed
     )
-    coef_f2 = _contour_mean((two + contour + exp_c * (-two + contour)) / contour_cubed)
+    coef_f2 = _contour_mean((2.0 + contour + exp_c * (-2.0 + contour)) / contour_cubed)
     coef_f3 = _contour_mean(
-        (-four - three * contour - contour_sq + exp_c * (four - contour)) / contour_cubed
+        (-4.0 - 3.0 * contour - contour_sq + exp_c * (4.0 - contour)) / contour_cubed
     )
     return ETDRK4Coefficients(
         exp_full.astype(out_dtype),
@@ -142,15 +140,14 @@ def etdrk4_step(
 ) -> jax.Array:
     """Advance the Fourier-space state ``u_hat`` by one ETDRK4 step."""
     c = coefficients
-    two = jnp.asarray(2.0, dtype=u_hat.dtype)
     n_u = nonlinear_fun(u_hat)
     stage_a = c.exp_half * u_hat + c.coef_q * n_u
     n_a = nonlinear_fun(stage_a)
     stage_b = c.exp_half * u_hat + c.coef_q * n_a
     n_b = nonlinear_fun(stage_b)
-    stage_c = c.exp_half * stage_a + c.coef_q * (two * n_b - n_u)
+    stage_c = c.exp_half * stage_a + c.coef_q * (2.0 * n_b - n_u)
     n_c = nonlinear_fun(stage_c)
-    return c.exp_full * u_hat + c.coef_f1 * n_u + two * c.coef_f2 * (n_a + n_b) + c.coef_f3 * n_c
+    return c.exp_full * u_hat + c.coef_f1 * n_u + 2.0 * c.coef_f2 * (n_a + n_b) + c.coef_f3 * n_c
 
 
 def integrate_etdrk4(
