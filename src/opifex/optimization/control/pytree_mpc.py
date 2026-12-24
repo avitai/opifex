@@ -58,7 +58,8 @@ class PyTreeMPCConfig:
         max_iterations: Outer iteration budget for BFGS, L-BFGS, PANOC+, or
             ProximalGradient, or inner PANOC+ iteration budget per Augmented
             Lagrangian step.
-        rtol: Relative convergence tolerance (used by BFGS and L-BFGS).
+        rtol: Relative convergence tolerance (used by BFGS, L-BFGS, PANOC+,
+            and ProximalGradient).
         atol: Absolute stationarity tolerance (used by BFGS, L-BFGS, PANOC+,
             ProximalGradient, and ALM).
         checkpoint_rollout: Rematerialize each dynamics step in reverse mode.
@@ -73,6 +74,8 @@ class PyTreeMPCConfig:
         max_penalty: Maximum ALM penalty weight cap.
         lbfgs_memory: Matrix-free L-BFGS ring-buffer depth for inner PANOC+ and
             unconstrained ``solver="lbfgs"`` solves.
+        eps_f: Optional objective noise bound in ``[0, 1)`` for Hamaguchi-Marumo-Takeda
+            (2026) sufficient-decrease relaxation (``None`` disables noise relaxation).
         solver: Unconstrained smooth solver backend: ``"bfgs"`` (dense quasi-Newton)
             or ``"lbfgs"`` (matrix-free limited-memory BFGS with Krylov implicit AD).
     """
@@ -89,6 +92,7 @@ class PyTreeMPCConfig:
     penalty_factor: float = 5.0
     max_penalty: float = 1e8
     lbfgs_memory: int = 10
+    eps_f: float | None = None
     solver: Literal["bfgs", "lbfgs"] = "bfgs"
 
     def __post_init__(self) -> None:
@@ -113,6 +117,8 @@ class PyTreeMPCConfig:
                 ("max_penalty", self.max_penalty),
             )
         )
+        if self.eps_f is not None and not (math.isfinite(self.eps_f) and 0.0 <= self.eps_f < 1.0):
+            raise ValueError(f"eps_f must be finite and in [0, 1), got {self.eps_f}")
         if not (math.isfinite(self.penalty_factor) and self.penalty_factor > 1.0):
             raise ValueError(
                 f"penalty_factor must be finite and strictly > 1, got {self.penalty_factor}"
@@ -509,6 +515,7 @@ def _solve_unconstrained_or_composite_mpc[S, U](
                     max_iterations=config.max_iterations,
                     rtol=config.rtol,
                     atol=config.atol,
+                    eps_f=config.eps_f,
                     adjoint=krylov_adjoint,
                 ),
             )
@@ -538,6 +545,8 @@ def _solve_unconstrained_or_composite_mpc[S, U](
             PANOCPlus(
                 max_iterations=config.max_iterations,
                 tol=config.atol,
+                rtol=config.rtol,
+                eps_f=config.eps_f,
                 lbfgs_memory=config.lbfgs_memory,
                 adjoint=krylov_adjoint,
             ),
@@ -547,6 +556,8 @@ def _solve_unconstrained_or_composite_mpc[S, U](
         ProximalGradient(
             max_iterations=config.max_iterations,
             tol=config.atol,
+            rtol=config.rtol,
+            eps_f=config.eps_f,
             adjoint=krylov_adjoint,
         ),
     )
@@ -595,6 +606,7 @@ def _dispatch_mpc_solver[S, U](
             penalty_factor=config.penalty_factor,
             max_penalty=config.max_penalty,
             lbfgs_memory=config.lbfgs_memory,
+            eps_f=config.eps_f,
             adjoint=krylov_adjoint,
         )
         sol = solve(c_problem, al_method)

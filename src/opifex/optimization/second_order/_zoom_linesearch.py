@@ -28,6 +28,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from opifex.core.solver.adjoint import DirectAdjoint, ImplicitAdjoint, RecursiveCheckpointAdjoint
+from opifex.core.solver.termination import sufficient_decrease_cushion
 
 
 class _ZoomSearchCarry(struct.PyTreeNode):
@@ -154,15 +155,17 @@ def _wolfe_errors(
     slope_s: jax.Array,
     value_init: jax.Array,
     slope_init: jax.Array,
+    eps_f: float | jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute non-negative Strong/approximate Wolfe decrease and curvature violations."""
     dtype = alpha.dtype
     zero = jnp.zeros((), dtype=dtype)
     inf = jnp.asarray(jnp.inf, dtype=dtype)
-    armijo = val_s - value_init - _SLOPE_RTOL * alpha * slope_init
+    cushion = sufficient_decrease_cushion(value_init, val_s, eps_f)
+    armijo = val_s - value_init - _SLOPE_RTOL * alpha * slope_init - cushion
     approx_dec = jnp.maximum(
         slope_s - (2.0 * _SLOPE_RTOL - 1.0) * slope_init,
-        val_s - value_init - _APPROX_DEC_RTOL * jnp.abs(value_init),
+        val_s - value_init - _APPROX_DEC_RTOL * jnp.abs(value_init) - cushion,
     )
     dec = jnp.maximum(jnp.minimum(approx_dec, armijo), zero)
     dec = jnp.where(jnp.isnan(dec), inf, dec)
@@ -188,6 +191,7 @@ def _search_interval_step(
     value_init: jax.Array,
     slope_init: jax.Array,
     max_linesearch_steps: int,
+    eps_f: float | jax.Array | None = None,
 ) -> _ZoomSearchCarry:
     """Expand trial step from ``alpha = 1`` until a Strong Wolfe bracket or point is found."""
     dtype = st.stepsize.dtype
@@ -195,7 +199,7 @@ def _search_interval_step(
     one = jnp.ones((), dtype=dtype)
     new_step = jnp.where(st.count == 0, one, _INCREASE_FACTOR * st.stepsize)
     val_s, grad_s, slope_s = eval_line(new_step)
-    dec_err, curv_err = _wolfe_errors(new_step, val_s, slope_s, value_init, slope_init)
+    dec_err, curv_err = _wolfe_errors(new_step, val_s, slope_s, value_init, slope_init, eps_f)
     err = jnp.maximum(dec_err, curv_err)
 
     safe_ok = dec_err <= zero
@@ -246,6 +250,7 @@ def _zoom_interval_step(
     value_init: jax.Array,
     slope_init: jax.Array,
     max_linesearch_steps: int,
+    eps_f: float | jax.Array | None = None,
 ) -> _ZoomSearchCarry:
     """Contract the bracket ``[low, high]`` via safeguarded cubic/quadratic/bisection step."""
     dtype = st.stepsize.dtype
@@ -273,7 +278,7 @@ def _zoom_interval_step(
     mid = jnp.where(use_cub, mid_cub, jnp.where(use_quad, mid_quad, mid_bis))
 
     val_m, grad_m, slope_m = eval_line(mid)
-    dec_err, curv_err = _wolfe_errors(mid, val_m, slope_m, value_init, slope_init)
+    dec_err, curv_err = _wolfe_errors(mid, val_m, slope_m, value_init, slope_init, eps_f)
     err = jnp.maximum(dec_err, curv_err)
 
     upd_safe = (dec_err <= zero) & (val_m < st.safe_value)
@@ -337,6 +342,7 @@ def run_zoom_linesearch(
     *,
     max_linesearch_steps: int,
     adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint | DirectAdjoint,
+    eps_f: float | jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Find a Strong Wolfe step length starting from unit quasi-Newton step ``alpha = 1``.
 
@@ -348,6 +354,8 @@ def run_zoom_linesearch(
         grad_init: Gradient ``grad f(x_k)`` of shape ``(dim,)``.
         max_linesearch_steps: Static upper bound ``>= 1`` on line-search evaluations.
         adjoint: The calling solver's adjoint; the search runs as its inner loop.
+        eps_f: Optional traced objective noise bound in ``[0, 1)`` for the
+            Hamaguchi-Marumo-Takeda (2026) sufficient-decrease cushion.
 
     Returns:
         Tuple ``(stepsize, value, grad, decrease_error)`` at the selected trial point.
@@ -377,10 +385,10 @@ def run_zoom_linesearch(
         nxt = jax.lax.cond(
             st.interval_found,
             lambda s: _zoom_interval_step(
-                s, eval_line, value_init, slope_init, max_linesearch_steps
+                s, eval_line, value_init, slope_init, max_linesearch_steps, eps_f
             ),
             lambda s: _search_interval_step(
-                s, eval_line, value_init, slope_init, max_linesearch_steps
+                s, eval_line, value_init, slope_init, max_linesearch_steps, eps_f
             ),
             st,
         )

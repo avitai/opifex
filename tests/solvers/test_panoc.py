@@ -49,9 +49,11 @@ class TestPANOCPlus:
             def prox_box(x: jax.Array, _step: jax.Array) -> jax.Array:
                 return jnp.clip(x, lo, hi)
 
+            eps64 = float(jnp.finfo(jnp.float64).eps)
             method = PANOCPlus(
                 max_iterations=250,
                 tol=1e-14,
+                eps_f=eps64,
                 initial_step=1.0,
                 lbfgs_memory=5,
                 adjoint=ImplicitAdjoint(linear_solver=lsmr_tangent_solve),
@@ -371,6 +373,7 @@ class TestAugmentedLagrangian:
                 constraint_tol=1e-13,
                 initial_inner_tol=1e-2,
                 inner_tol_decay=0.25,
+                eps_f=float(jnp.finfo(jnp.float64).eps),
             ).solve(prob)
             assert bool(is_successful(sol_decay.status))
             assert_forward_error(

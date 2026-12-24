@@ -48,12 +48,14 @@ from __future__ import annotations
 
 import inspect
 import math
-from typing import Any, NamedTuple, TYPE_CHECKING
+from collections.abc import Callable  # noqa: TC003
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 from jax.flatten_util import ravel_pytree
+from jax.typing import DTypeLike  # noqa: TC002
 from substrax.math import safe_sqrt
 from substrax.solver import guard_unconverged_tangents, is_successful, Status
 
@@ -68,16 +70,19 @@ from opifex.core.solver.implicit import (
 )
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
+from opifex.core.solver.termination import (
+    DEFAULT_MAX_NO_PROGRESS,
+    is_no_progress_stalled,
+    is_stationary,
+    sufficient_decrease_cushion,
+    termination_status,
+    update_no_progress_count,
+    validate_max_no_progress,
+    validate_traced_tolerance,
+)
 from opifex.solvers.proximal_gradient import _call_prox, CompositeOptimizationProblem
 
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from jax.typing import DTypeLike
-
-
-_BACKTRACK_ROUNDOFF_CUSHION: float = 8.0
 _MAX_GAMMA_BACKTRACKS: int = 30
 _MAX_LS_STEPS: int = 10
 
@@ -157,7 +162,9 @@ class _PANOCCarry(struct.PyTreeNode):
     gamma: jax.Array
     lbfgs: _LBFGSState
     step_count: jax.Array
+    no_progress_count: jax.Array
     converged: jax.Array
+    stalled: jax.Array
     has_nonfinite: jax.Array
 
 
@@ -358,6 +365,9 @@ class _PANOCOptions(NamedTuple):
 
     max_iterations: int
     tol: float | jax.Array
+    rtol: float | jax.Array | None
+    eps_f: float | jax.Array | None
+    max_no_progress: int
     initial_step: jax.Array
     lbfgs_memory: int
     beta: float
@@ -441,9 +451,7 @@ def _adapt_panoc_gamma(
     """Shrink ``gamma`` until local Lipschitz descent holds at ``x_bar``."""
     dtype = x.dtype
     half = jnp.asarray(0.5, dtype=dtype)
-    one = jnp.ones((), dtype=dtype)
     eps = float(jnp.finfo(dtype).eps)
-    cushion = jnp.asarray(_BACKTRACK_ROUNDOFF_CUSHION * eps, dtype=dtype)
     one_minus_beta = jnp.asarray(1.0 - opts.beta, dtype=dtype)
     min_gamma = jnp.asarray(max(eps, 1e-12 if dtype == jnp.float64 else 1e-7), dtype=dtype)
     active_lane = jnp.bool_(True) if lane_done is None else ~lane_done
@@ -453,11 +461,12 @@ def _adapt_panoc_gamma(
     )
 
     def _violated(f_bar: jax.Array, res: jax.Array, gamma: jax.Array) -> jax.Array:
+        cushion = sufficient_decrease_cushion(f_x, f_bar, opts.eps_f)
         rhs = (
             f_x
             - jnp.dot(grad_x, res)
             + (one_minus_beta * half / gamma) * jnp.dot(res, res)
-            + cushion * (jnp.abs(f_x) + jnp.abs(f_bar) + one)
+            + cushion
         )
         return (~jnp.isfinite(f_bar)) | (f_bar > rhs)
 
@@ -497,13 +506,9 @@ def _panoc_linesearch(
     dtype = carry.x.dtype
     half = jnp.asarray(0.5, dtype=dtype)
     one = jnp.ones((), dtype=dtype)
-    eps = float(jnp.finfo(dtype).eps)
-    cushion = jnp.asarray(_BACKTRACK_ROUNDOFF_CUSHION * eps, dtype=dtype)
     sigma_fbe = jnp.asarray(0.01 * opts.beta, dtype=dtype)
     res_sq = jnp.dot(carry.res, carry.res)
-    target_fbe = (
-        carry.fbe - (sigma_fbe * half / safe_gamma) * res_sq + cushion * (jnp.abs(carry.fbe) + one)
-    )
+    base_target_fbe = carry.fbe - (sigma_fbe * half / safe_gamma) * res_sq
 
     def _ls_cond(ls_carry: tuple[jax.Array, ...]) -> jax.Array:
         _tau, _xn, _fn, _gn, accepted, k = ls_carry
@@ -516,6 +521,7 @@ def _panoc_linesearch(
         _xb_c, _fb_c, _gb_c, _r_c, fbe_cand = _eval_fbe(
             cbs.f_flat, cbs.prox_flat, cbs.g_flat, x_cand, f_cand, grad_cand, safe_gamma
         )
+        target_fbe = base_target_fbe + sufficient_decrease_cushion(carry.fbe, fbe_cand, opts.eps_f)
         cand_ok = (
             jnp.isfinite(fbe_cand) & jnp.all(jnp.isfinite(grad_cand)) & (fbe_cand <= target_fbe)
         )
@@ -560,7 +566,6 @@ def _panoc_plus_core(
     eps = float(jnp.finfo(dtype).eps)
     min_gamma = jnp.asarray(max(eps, 1e-12 if dtype == jnp.float64 else 1e-7), dtype=dtype)
     gamma_reset_ratio = jnp.asarray(0.999, dtype=dtype)
-    tol_arr = jnp.asarray(opts.tol, dtype=dtype)
     val_and_grad = jax.value_and_grad(f_flat)
     cbs = _PANOCCallbacks(f_flat, prox_flat, g_flat, val_and_grad)
 
@@ -594,15 +599,23 @@ def _panoc_plus_core(
         gamma=g0,
         lbfgs=_lbfgs_init(opts.lbfgs_memory, x0.shape[0], dtype),
         step_count=jnp.int32(0),
-        converged=(~nonfinite0) & (res_inf0 <= tol_arr),
+        no_progress_count=jnp.int32(0),
+        converged=(~nonfinite0)
+        & is_stationary(res_inf0, atol=opts.tol, initial_residual=res_inf0, rtol=opts.rtol),
+        stalled=jnp.bool_(False),
         has_nonfinite=nonfinite0,
     )
 
     def _cond(c: _PANOCCarry) -> jax.Array:
-        return (c.step_count < jnp.int32(opts.max_iterations)) & (~c.converged) & (~c.has_nonfinite)
+        return (
+            (c.step_count < jnp.int32(opts.max_iterations))
+            & (~c.converged)
+            & (~c.stalled)
+            & (~c.has_nonfinite)
+        )
 
     def _body(c: _PANOCCarry) -> _PANOCCarry:
-        lane_done = c.converged | c.has_nonfinite
+        lane_done = c.converged | c.stalled | c.has_nonfinite
         # Guard step inputs with stop_gradient on finished lanes before evaluating candidate steps
         # so finished vmapped lanes cannot backpropagate 0 * NaN cotangents into active gradients.
         c_active = _guard_panoc_carry(c, lane_done, zero, one)
@@ -674,7 +687,17 @@ def _panoc_plus_core(
         )
 
         res_inf = _stationarity_inf(x_next, grad_next, r_next, gamma_next)
-        conv_next = c.converged | ((~freeze) & (res_inf <= tol_arr))
+        conv_next = c.converged | (
+            (~freeze)
+            & is_stationary(res_inf, atol=opts.tol, initial_residual=res_inf0, rtol=opts.rtol)
+        )
+        active_prog = (~freeze) & (~conv_next)
+        no_prog_next = update_no_progress_count(
+            c.x, x_next, c.no_progress_count, active=active_prog
+        )
+        stalled_next = c.stalled | (
+            active_prog & is_no_progress_stalled(no_prog_next, opts.max_no_progress)
+        )
         return _PANOCCarry(
             x=x_next,
             f_x=f_next,
@@ -687,13 +710,19 @@ def _panoc_plus_core(
             gamma=gamma_next,
             lbfgs=lbfgs_next,
             step_count=jnp.where(lane_done, c.step_count, c.step_count + jnp.int32(1)),
+            no_progress_count=no_prog_next,
             converged=conv_next,
+            stalled=stalled_next,
             has_nonfinite=c.has_nonfinite | ((~lane_done) & step_nonfinite),
         )
 
     final = opts.adjoint.while_loop(_cond, _body, init_carry, max_steps=opts.max_iterations)
     res_inf = _stationarity_inf(final.x, final.grad_x, final.res, final.gamma)
-    status = loop_status(has_nonfinite=final.has_nonfinite, converged=final.converged)
+    status = termination_status(
+        has_nonfinite=final.has_nonfinite,
+        converged=final.converged,
+        stalled=final.stalled,
+    )
     return final.x_bar, status, final.step_count, res_inf, final.gamma
 
 
@@ -702,14 +731,22 @@ class PANOCPlus(Method[CompositeOptimizationProblem]):
 
     Implements De Marchi & Themelis (2022, Algorithm 1) with adaptive local
     Lipschitz backtracking, cautious L-BFGS two-loop directions, and monotone
-    Forward-Backward Envelope line search. All hyperparameters are static
-    metadata (``pytree_node=False``) so one compiled XLA program serves
-    arbitrary batches of problem instances.
+    Forward-Backward Envelope line search. Tolerances (``tol``, ``rtol``,
+    ``eps_f``) are traced pytree leaves so varying them compiles once; structural
+    hyperparameters remain static metadata (``pytree_node=False``).
 
     Attributes:
         max_iterations: Maximum outer PANOC+ iterations.
-        tol: Infinity-norm tolerance on the step-normalized proximal residual
-            :math:`\|x - \operatorname{prox}_{\gamma g}(x - \gamma \nabla f(x))\|_\infty / \gamma`.
+        tol: Traced absolute infinity-norm tolerance on the step-normalized proximal
+            residual :math:`\|x - \operatorname{prox}_{\gamma g}(x - \gamma \nabla f(x))\|_\infty`
+            divided by :math:`\gamma`.
+        rtol: Optional traced relative tolerance scaling the fixed initial residual
+            (``None`` disables the relative term).
+        eps_f: Optional traced objective noise bound in ``[0, 1)`` for the
+            Hamaguchi-Marumo-Takeda (2026) backtracking/FBE cushion (``None`` disables
+            noise relaxation).
+        max_no_progress: Maximum consecutive bitwise-unchanged iterates before reporting
+            :attr:`~substrax.solver.Status.STALLED` (default ``10``).
         initial_step: Initial forward-backward step size :math:`\gamma_0 > 0`.
         lbfgs_memory: Number of secant pairs retained in the matrix-free L-BFGS buffer.
         beta: Backtracking descent margin in ``(0, 1)`` (default ``0.05``).
@@ -719,7 +756,10 @@ class PANOCPlus(Method[CompositeOptimizationProblem]):
     """
 
     max_iterations: int = struct.field(pytree_node=False, default=200)
-    tol: float = struct.field(pytree_node=False, default=1e-6)
+    tol: float | jax.Array = 1e-6
+    rtol: float | jax.Array | None = None
+    eps_f: float | jax.Array | None = None
+    max_no_progress: int = struct.field(pytree_node=False, default=DEFAULT_MAX_NO_PROGRESS)
     initial_step: float = struct.field(pytree_node=False, default=1.0)
     lbfgs_memory: int = struct.field(pytree_node=False, default=10)
     beta: float = struct.field(pytree_node=False, default=0.05)
@@ -729,9 +769,15 @@ class PANOCPlus(Method[CompositeOptimizationProblem]):
     )
 
     def _validate_configuration(self) -> None:
-        """Validate PANOC+ static solver hyperparameters."""
+        """Validate PANOC+ static and concrete solver hyperparameters."""
         _validate_positive_ints((("max_iterations", self.max_iterations),))
-        _validate_positive_floats((("tol", self.tol), ("initial_step", self.initial_step)))
+        validate_traced_tolerance("tol", self.tol, allow_zero=True)
+        if self.rtol is not None:
+            validate_traced_tolerance("rtol", self.rtol, allow_zero=True)
+        if self.eps_f is not None:
+            validate_traced_tolerance("eps_f", self.eps_f, allow_zero=True, upper_bound=1.0)
+        validate_max_no_progress(self.max_no_progress)
+        _validate_positive_floats((("initial_step", self.initial_step),))
         _validate_open_unit_interval("beta", self.beta)
         _validate_lbfgs_and_adjoint(self.lbfgs_memory, self.adjoint)
 
@@ -764,6 +810,9 @@ class PANOCPlus(Method[CompositeOptimizationProblem]):
         panoc_opts = _PANOCOptions(
             max_iterations=self.max_iterations,
             tol=self.tol,
+            rtol=self.rtol,
+            eps_f=self.eps_f,
+            max_no_progress=self.max_no_progress,
             initial_step=init_step_arr,
             lbfgs_memory=self.lbfgs_memory,
             beta=self.beta,
@@ -937,6 +986,9 @@ def _al_outer_loop(
         inner_opts = _PANOCOptions(
             max_iterations=method.max_inner_iterations,
             tol=jnp.maximum(tol_arr, eps0_arr * (inner_decay_arr ** c.outer_step.astype(dtype))),
+            rtol=None,
+            eps_f=method.eps_f,
+            max_no_progress=method.max_no_progress,
             initial_step=jnp.minimum(init_step_arr, one / jnp.maximum(safe_rho, one)),
             lbfgs_memory=method.lbfgs_memory,
             beta=0.05,
@@ -1042,6 +1094,10 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
             each outer iteration (:math:`\epsilon_k = \max(\text{tol}, \epsilon_0 \rho^k)`).
             ``None`` uses constant ``tol``.
         inner_tol_decay: Geometric decay factor in ``(0, 1]`` for ``initial_inner_tol``.
+        eps_f: Optional traced objective noise bound in ``[0, 1)`` forwarded to inner
+            PANOC+ solves.
+        max_no_progress: Maximum consecutive bitwise-unchanged inner iterations before
+            inner stall (default ``10``).
         adjoint: Differentiation rule (``ImplicitAdjoint(lsmr_tangent_solve)`` by default).
     """
 
@@ -1058,6 +1114,8 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
     lbfgs_memory: int = struct.field(pytree_node=False, default=10)
     initial_inner_tol: float | None = struct.field(pytree_node=False, default=None)
     inner_tol_decay: float = struct.field(pytree_node=False, default=0.5)
+    eps_f: float | jax.Array | None = None
+    max_no_progress: int = struct.field(pytree_node=False, default=DEFAULT_MAX_NO_PROGRESS)
     adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint = struct.field(
         pytree_node=False,
         default_factory=lambda: ImplicitAdjoint(linear_solver=lsmr_tangent_solve),
@@ -1082,6 +1140,9 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
         if self.initial_inner_tol is not None:
             pos_pairs.append(("initial_inner_tol", self.initial_inner_tol))
         _validate_positive_floats(tuple(pos_pairs))
+        if self.eps_f is not None:
+            validate_traced_tolerance("eps_f", self.eps_f, allow_zero=True, upper_bound=1.0)
+        validate_max_no_progress(self.max_no_progress)
         if not (math.isfinite(self.inner_tol_decay) and 0.0 < self.inner_tol_decay <= 1.0):
             raise ValueError(f"inner_tol_decay must lie in (0, 1]; got {self.inner_tol_decay}")
         if not (math.isfinite(self.penalty_factor) and self.penalty_factor > 1.0):
@@ -1255,11 +1316,14 @@ class AugmentedLagrangian(Method[ConstrainedOptimizationProblem]):
         )
 
 
-def panoc_plus(
+def panoc_plus(  # noqa: PLR0913  # mirrors PANOCPlus solver hyperparameters
     problem: CompositeOptimizationProblem,
     *,
     max_iterations: int = 200,
-    tol: float = 1e-6,
+    tol: float | jax.Array = 1e-6,
+    rtol: float | jax.Array | None = None,
+    eps_f: float | jax.Array | None = None,
+    max_no_progress: int = DEFAULT_MAX_NO_PROGRESS,
     initial_step: float = 1.0,
     lbfgs_memory: int = 10,
     adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint | None = None,
@@ -1269,7 +1333,10 @@ def panoc_plus(
     Args:
         problem: Composite optimization problem instance.
         max_iterations: Maximum outer PANOC+ iterations.
-        tol: Infinity-norm proximal residual tolerance.
+        tol: Traced absolute infinity-norm proximal residual tolerance.
+        rtol: Optional traced relative tolerance scaling the initial residual.
+        eps_f: Optional traced objective noise bound in ``[0, 1)``.
+        max_no_progress: Maximum consecutive bitwise-unchanged iterates before stall.
         initial_step: Initial forward-backward step size.
         lbfgs_memory: Number of secant pairs in L-BFGS ring buffer.
         adjoint: Optional differentiation rule.
@@ -1280,6 +1347,9 @@ def panoc_plus(
     method = PANOCPlus(
         max_iterations=max_iterations,
         tol=tol,
+        rtol=rtol,
+        eps_f=eps_f,
+        max_no_progress=max_no_progress,
         initial_step=initial_step,
         lbfgs_memory=lbfgs_memory,
         adjoint=adjoint or ImplicitAdjoint(linear_solver=lsmr_tangent_solve),

@@ -333,9 +333,11 @@ class TestPyTreeMPC:
                 horizon=2,
                 max_iterations=200,
                 max_outer_iterations=40,
+                rtol=1e-14,
                 atol=1e-14,
                 constraint_tol=1e-14,
                 initial_penalty=10.0,
+                eps_f=float(jnp.finfo(jnp.float64).eps),
             )
 
             @jax.jit
@@ -594,8 +596,10 @@ class TestPyTreeMPC:
             cfg = PyTreeMPCConfig(
                 horizon=8,
                 max_iterations=250,
+                rtol=1e-14,
                 atol=1e-14,
                 lbfgs_memory=10,
+                eps_f=float(jnp.finfo(jnp.float64).eps),
                 solver="lbfgs",
             )
             a_diag = jnp.array([0.9, 1.05], dtype=jnp.float64)
@@ -660,7 +664,13 @@ class TestPyTreeMPC:
         with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
             lam = 1.0
             # Run at the float64 working-precision floor; true Hessian kappa_1(H) = 12.09.
-            cfg = PyTreeMPCConfig(horizon=4, max_iterations=250, atol=1e-14)
+            cfg = PyTreeMPCConfig(
+                horizon=4,
+                max_iterations=250,
+                rtol=1e-14,
+                atol=1e-14,
+                eps_f=float(jnp.finfo(jnp.float64).eps),
+            )
 
             def step(s: jax.Array, u: jax.Array) -> jax.Array:
                 return jnp.asarray(0.9, dtype=s.dtype) * s + u
