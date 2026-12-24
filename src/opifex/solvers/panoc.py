@@ -48,14 +48,14 @@ from __future__ import annotations
 
 import inspect
 import math
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 from jax.flatten_util import ravel_pytree
-from jax.typing import DTypeLike  # noqa: TC002
+from jax.typing import DTypeLike
 from substrax.math import safe_sqrt
 from substrax.solver import guard_unconverged_tangents, is_successful, Status
 
