@@ -337,7 +337,6 @@ class TestPyTreeMPC:
                 atol=1e-14,
                 constraint_tol=1e-14,
                 initial_penalty=10.0,
-                eps_f=float(jnp.finfo(jnp.float64).eps),
             )
 
             @jax.jit
@@ -599,7 +598,6 @@ class TestPyTreeMPC:
                 rtol=1e-14,
                 atol=1e-14,
                 lbfgs_memory=10,
-                eps_f=float(jnp.finfo(jnp.float64).eps),
                 solver="lbfgs",
             )
             a_diag = jnp.array([0.9, 1.05], dtype=jnp.float64)
@@ -669,7 +667,6 @@ class TestPyTreeMPC:
                 max_iterations=250,
                 rtol=1e-14,
                 atol=1e-14,
-                eps_f=float(jnp.finfo(jnp.float64).eps),
             )
 
             def step(s: jax.Array, u: jax.Array) -> jax.Array:

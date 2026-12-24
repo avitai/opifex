@@ -26,7 +26,6 @@ import optax
 from flax import struct
 from jax.flatten_util import ravel_pytree
 from substrax.control_flow.unvmap import unvmap_any
-from substrax.solver import Status
 
 from opifex.core.solver.adjoint import ImplicitAdjoint, RecursiveCheckpointAdjoint
 from opifex.core.solver.implicit import (
@@ -37,6 +36,15 @@ from opifex.core.solver.implicit import (
 )
 from opifex.core.solver.problem import Method, Problem, solve
 from opifex.core.solver.solution import Solution
+from opifex.core.solver.termination import (
+    DEFAULT_MAX_NO_PROGRESS,
+    is_no_progress_stalled,
+    stationarity_threshold,
+    termination_status,
+    update_no_progress_count,
+    validate_max_no_progress,
+    validate_traced_tolerance,
+)
 from opifex.optimization.second_order._zoom_linesearch import run_zoom_linesearch
 from opifex.optimization.second_order.config import (
     GaussNewtonConfig,
@@ -68,6 +76,9 @@ class _BFGSCarry(struct.PyTreeNode):
     grad: jax.Array
     inv_hess: jax.Array
     step_count: jax.Array
+    no_progress_count: jax.Array
+    initialized: jax.Array
+    gtol_eff: jax.Array
     converged: jax.Array
     stalled: jax.Array
     reset_available: jax.Array
@@ -122,43 +133,42 @@ def _bfgs_rank2_update(
     return jnp.where(valid, sym_h, inv_hess)
 
 
-def _cauchy_termination(
-    rtol: float,
-    atol: float,
-    y: jax.Array,
-    y_diff: jax.Array,
-    f_val: jax.Array,
-    f_diff: jax.Array,
-) -> jax.Array:
-    """Scale-aware supremum-norm iterate and objective Cauchy stopping criterion."""
-    y_scale = atol + rtol * jnp.abs(y)
-    f_scale = atol + rtol * jnp.abs(f_val)
-    y_converged = jnp.max(jnp.abs(y_diff) / y_scale) < 1.0 if y.size > 0 else jnp.asarray(True)
-    f_converged = (jnp.abs(f_diff) / f_scale) < 1.0
-    return y_converged & f_converged
+def _bfgs_step0_threshold(solver: BFGSSolver, cur_grad_inf: jax.Array) -> jax.Array:
+    """Resolve the step-0 gradient-norm stationarity threshold for ``solver``."""
+    if solver.gtol is not None:
+        return stationarity_threshold(atol=solver.gtol, initial_residual=cur_grad_inf, rtol=None)
+    return stationarity_threshold(atol=solver.atol, initial_residual=cur_grad_inf, rtol=solver.rtol)
+
+
+def _bfgs_final_status(final: _BFGSCarry) -> jax.Array:
+    """Map final BFGS carry flags to an ``int32`` :class:`Status` code."""
+    return termination_status(
+        has_nonfinite=final.has_nonfinite,
+        converged=final.converged,
+        stalled=final.stalled,
+    )
 
 
 def _run_bfgs_loop(
     loss_vec_fn: Callable[[jax.Array], jax.Array],
     theta0: jax.Array,
-    *,
-    max_iterations: int,
-    rtol: float,
-    atol: float,
-    max_linesearch_steps: int,
-    adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint,
+    solver: BFGSSolver,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Execute full-memory BFGS with Strong Wolfe zoom line search."""
     dtype = theta0.dtype
     dim = theta0.shape[0]
+    zero = jnp.zeros((), dtype=dtype)
     eye = jnp.eye(dim, dtype=dtype)
     val_and_grad = jax.value_and_grad(loss_vec_fn)
-    conv0 = dim == 0
+    init_gtol = jnp.asarray(
+        solver.gtol if solver.gtol is not None else solver.atol,
+        dtype=dtype,
+    )
 
     def cond_fn(carry: _BFGSCarry) -> jax.Array:
         """Check whether the outer BFGS loop should continue."""
         return (
-            (carry.step_count < max_iterations)
+            (carry.step_count < solver.max_iterations)
             & (~carry.converged)
             & (~carry.stalled)
             & (~carry.has_nonfinite)
@@ -167,25 +177,29 @@ def _run_bfgs_loop(
     def body_fn(carry: _BFGSCarry) -> _BFGSCarry:
         """Execute one BFGS search-direction, Strong Wolfe zoom, and rank-2 update step."""
         # Evaluate the initial value and gradient inside the compiled loop on step 0 so
-        # carry.value and run_zoom_linesearch share identical compilation/FMA semantics
-        # (matching optimistix AbstractQuasiNewton and preventing eager-vs-compiled ULP
-        # mismatches at stationary starting points).
+        # carry.value and run_zoom_linesearch share identical compilation/FMA semantics.
+        # Keying on ``~carry.initialized`` prevents completed step-0 vmap lanes from keeping
+        # ``unvmap_any`` permanently True on subsequent iterations.
+        is_step0 = ~carry.initialized
         cur_val, cur_grad = jax.lax.cond(
-            unvmap_any(carry.step_count == 0),
+            unvmap_any(is_step0),
             lambda _: val_and_grad(carry.theta),
             lambda _: (carry.value, carry.grad),
             None,
         )
-        init_nonfinite = (carry.step_count == 0) & (
-            ~jnp.isfinite(cur_val) | ~jnp.all(jnp.isfinite(cur_grad))
-        )
-        safe_val = jnp.where(init_nonfinite, jnp.zeros((), dtype=dtype), cur_val)
+        init_nonfinite = is_step0 & (~jnp.isfinite(cur_val) | ~jnp.all(jnp.isfinite(cur_grad)))
+        safe_val = jnp.where(init_nonfinite, zero, cur_val)
         safe_grad = jnp.where(init_nonfinite, jnp.zeros_like(cur_grad), cur_grad)
+        cur_grad_inf = jnp.max(jnp.abs(safe_grad)) if dim > 0 else zero
+        step_gtol = jnp.where(is_step0, _bfgs_step0_threshold(solver, cur_grad_inf), carry.gtol_eff)
+        init_converged = is_step0 & (~init_nonfinite) & (cur_grad_inf <= step_gtol)
 
-        grad_zero = jnp.all(safe_grad == 0.0)
-        raw_dir = -(carry.inv_hess @ safe_grad)
-        not_descent = (~grad_zero) & (jnp.dot(raw_dir, safe_grad) >= 0.0)
-        search_dir = jnp.where(not_descent, -safe_grad, raw_dir)
+        skip_ls = init_nonfinite | init_converged
+        active_grad = jnp.where(skip_ls, jnp.zeros_like(safe_grad), safe_grad)
+        grad_zero = jnp.all(active_grad == zero)
+        raw_dir = -(carry.inv_hess @ active_grad)
+        not_descent = (~grad_zero) & (jnp.dot(raw_dir, active_grad) >= zero)
+        search_dir = jnp.where(not_descent, -active_grad, raw_dir)
         active_h = jnp.where(not_descent, eye, carry.inv_hess)
 
         alpha, eval_val, eval_grad, dec_err = run_zoom_linesearch(
@@ -193,83 +207,82 @@ def _run_bfgs_loop(
             carry.theta,
             search_dir,
             safe_val,
-            safe_grad,
-            max_linesearch_steps=max_linesearch_steps,
-            adjoint=adjoint,
+            active_grad,
+            max_linesearch_steps=solver.max_linesearch_steps,
+            adjoint=solver.adjoint,
+            eps_f=solver.eps_f,
         )
-        ls_accepted = grad_zero | ((dec_err <= 0.0) & (alpha > 0.0))
+        ls_accepted = grad_zero | ((dec_err <= zero) & (alpha > zero))
 
         cand_theta = jnp.where(ls_accepted, carry.theta + alpha * search_dir, carry.theta)
         cand_val = jnp.where(ls_accepted, eval_val, safe_val)
         cand_grad = jnp.where(ls_accepted, eval_grad, safe_grad)
-        step_nonfinite = (
-            init_nonfinite | (~jnp.isfinite(eval_val)) | (~jnp.all(jnp.isfinite(eval_grad)))
+        step_nonfinite = init_nonfinite | (
+            (~skip_ls) & (~jnp.isfinite(eval_val) | ~jnp.all(jnp.isfinite(eval_grad)))
         )
 
-        eff_step = cand_theta - carry.theta
-        eff_f_diff = cand_val - safe_val
-        cauchy_ok = _cauchy_termination(rtol, atol, cand_theta, eff_step, cand_val, eff_f_diff)
-        # Require at least one inverse-Hessian update (step_count > 0) and an accepted
-        # line-search step before declaring Cauchy convergence.
-        terminate = (
-            (~step_nonfinite)
-            & ls_accepted
-            & jnp.where(carry.step_count == 0, jnp.asarray(False), cauchy_ok)
+        cand_grad_inf = jnp.max(jnp.abs(cand_grad)) if dim > 0 else zero
+        terminate = init_converged | (
+            (~step_nonfinite) & ls_accepted & (cand_grad_inf <= step_gtol)
         )
 
-        ls_rejected = (~step_nonfinite) & (~ls_accepted)
-        ranked_h = _bfgs_rank2_update(active_h, eff_step, cand_grad - safe_grad, carry.step_count)
+        ls_rejected = (~skip_ls) & (~step_nonfinite) & (~ls_accepted)
+        active_prog = (~skip_ls) & (~step_nonfinite) & (~terminate)
+        no_prog_next = update_no_progress_count(
+            carry.theta, cand_theta, carry.no_progress_count, active=active_prog
+        )
+        stalled_step = (ls_rejected & (~carry.reset_available)) | (
+            active_prog & is_no_progress_stalled(no_prog_next, solver.max_no_progress)
+        )
+
+        ranked_h = _bfgs_rank2_update(
+            active_h, cand_theta - carry.theta, cand_grad - safe_grad, carry.step_count
+        )
         next_h = jnp.where(ls_rejected, eye, ranked_h)
         next_reset = jnp.where(ls_rejected, jnp.asarray(False), jnp.asarray(True))
-        next_stalled = ls_rejected & (~carry.reset_available)
-
-        next_theta = jnp.where(step_nonfinite, carry.theta, cand_theta)
-        next_step_count = carry.step_count + jnp.where(
-            init_nonfinite, jnp.asarray(0, dtype=jnp.int32), jnp.asarray(1, dtype=jnp.int32)
-        )
         return _BFGSCarry(
-            theta=next_theta,
-            value=jnp.where(init_nonfinite, cur_val, cand_val),
-            grad=jnp.where(init_nonfinite, cur_grad, cand_grad),
-            inv_hess=jnp.where(init_nonfinite, carry.inv_hess, next_h),
-            step_count=next_step_count,
+            theta=jnp.where(step_nonfinite | init_converged, carry.theta, cand_theta),
+            value=jnp.where(init_converged, safe_val, cand_val),
+            grad=jnp.where(init_converged, safe_grad, cand_grad),
+            inv_hess=jnp.where(skip_ls, carry.inv_hess, next_h),
+            step_count=carry.step_count + jnp.where(skip_ls, jnp.int32(0), jnp.int32(1)),
+            no_progress_count=no_prog_next,
+            initialized=jnp.asarray(True, dtype=jnp.bool_),
+            gtol_eff=step_gtol,
             converged=terminate,
-            stalled=next_stalled,
-            reset_available=jnp.where(init_nonfinite, carry.reset_available, next_reset),
+            stalled=stalled_step,
+            reset_available=jnp.where(skip_ls, carry.reset_available, next_reset),
             has_nonfinite=carry.has_nonfinite | step_nonfinite,
         )
 
     init_carry = _BFGSCarry(
         theta=theta0,
-        value=jnp.zeros((), dtype=dtype),
+        value=zero,
         grad=jnp.zeros_like(theta0),
         inv_hess=eye,
-        step_count=jnp.asarray(0, dtype=jnp.int32),
-        converged=jnp.asarray(conv0, dtype=jnp.bool_),
+        step_count=jnp.int32(0),
+        no_progress_count=jnp.int32(0),
+        initialized=jnp.asarray(False, dtype=jnp.bool_),
+        gtol_eff=init_gtol,
+        converged=jnp.asarray(dim == 0, dtype=jnp.bool_),
         stalled=jnp.asarray(False, dtype=jnp.bool_),
         reset_available=jnp.asarray(True, dtype=jnp.bool_),
         has_nonfinite=jnp.asarray(False, dtype=jnp.bool_),
     )
-    final = adjoint.while_loop(cond_fn, body_fn, init_carry, max_steps=max_iterations)
-
-    status = jnp.where(
-        final.has_nonfinite,
-        jnp.asarray(int(Status.NONFINITE), dtype=jnp.int32),
-        jnp.where(
-            final.converged,
-            jnp.asarray(int(Status.SUCCESS), dtype=jnp.int32),
-            jnp.where(
-                final.stalled,
-                jnp.asarray(int(Status.STALLED), dtype=jnp.int32),
-                jnp.asarray(int(Status.MAX_ITERS), dtype=jnp.int32),
-            ),
-        ),
-    )
-    return final.theta, status, final.step_count
+    final = solver.adjoint.while_loop(cond_fn, body_fn, init_carry, max_steps=solver.max_iterations)
+    return final.theta, _bfgs_final_status(final), final.step_count
 
 
 class BFGSSolver(Method[OptimizationProblem]):
     """Pure-JAX full-memory BFGS minimizer with Strong Wolfe zoom line search.
+
+    Uses the shared gradient infinity-norm stationarity rule
+    (:func:`~opifex.core.solver.termination.stationarity_threshold`, matching ``jaxopt``'s
+    L-BFGS gradient-norm criterion and ``RegularizedOptimization.jl`` ``R2_alg.jl:391-393``)
+    and consecutive no-progress stagnation detection
+    (:func:`~opifex.core.solver.termination.update_no_progress_count`). Tolerances
+    (``atol``, ``rtol``, ``gtol``, ``eps_f``) are traced pytree leaves so varying them
+    compiles once.
 
     Under ``adjoint=ImplicitAdjoint()`` (default), differentiates through ``theta*`` via
     :func:`~opifex.core.solver.solve_custom_root_with_aux` on ``grad f(theta*) = 0``
@@ -279,15 +292,22 @@ class BFGSSolver(Method[OptimizationProblem]):
     ``adjoint=RecursiveCheckpointAdjoint()``, the outer quasi-Newton loop and the inner Strong
     Wolfe zoom line search run as checkpointed loops and the executed finite sequence of
     iterations is differentiated in reverse mode (iterative differentiation; Christianson
-    1994; Grazzi et al. 2020), without claiming that primal Cauchy stopping implies
-    convergence of unrolled derivative iterates to ``d theta* / d args``.
+    1994; Grazzi et al. 2020).
 
     Attributes:
         max_iterations: Maximum number of BFGS outer iterations.
-        rtol: Relative Cauchy iterate/objective convergence tolerance.
-        atol: Absolute Cauchy iterate/objective convergence tolerance.
+        rtol: Optional traced relative stationarity tolerance scaling ``||grad(x_0)||_inf``
+            (``None`` disables the relative term).
+        atol: Traced absolute stationarity tolerance.
+        gtol: Optional traced explicit gradient infinity-norm ceiling overriding
+            ``(rtol, atol)``.
+        eps_f: Optional traced objective noise bound in ``[0, 1)`` for the
+            Hamaguchi-Marumo-Takeda (2026) Armijo cushion (``None`` disables noise
+            relaxation).
+        max_no_progress: Maximum consecutive bitwise-unchanged iterates before reporting
+            :attr:`~substrax.solver.Status.STALLED` (default ``10``).
         max_linesearch_steps: Maximum Strong Wolfe zoom line-search steps per outer step.
-        adjoint: How the minimiser is differentiated, as in optimistix:
+        adjoint: How the minimiser is differentiated:
             :class:`~opifex.core.solver.ImplicitAdjoint` (default; its ``linear_solver``,
             :func:`~opifex.core.solver.dense_tangent_solve` by default, solves the tangent
             system) or :class:`~opifex.core.solver.RecursiveCheckpointAdjoint` (the executed
@@ -295,25 +315,39 @@ class BFGSSolver(Method[OptimizationProblem]):
     """
 
     max_iterations: int = struct.field(pytree_node=False, default=100)
-    rtol: float = struct.field(pytree_node=False, default=1e-6)
-    atol: float = struct.field(pytree_node=False, default=1e-6)
+    rtol: float | jax.Array | None = None
+    atol: float | jax.Array = 1e-6
+    gtol: float | jax.Array | None = None
+    eps_f: float | jax.Array | None = None
+    max_no_progress: int = struct.field(pytree_node=False, default=DEFAULT_MAX_NO_PROGRESS)
     max_linesearch_steps: int = struct.field(pytree_node=False, default=20)
     adjoint: ImplicitAdjoint | RecursiveCheckpointAdjoint = struct.field(
         pytree_node=False, default_factory=ImplicitAdjoint
     )
 
     def _validate(self) -> None:
-        """Validate static BFGS hyperparameters before tracing.
+        """Validate static and concrete BFGS hyperparameters before tracing.
 
         Raises:
-            ValueError: When iteration budgets or tolerances are non-positive.
+            ValueError: When iteration budgets or tolerances are invalid.
             TypeError: When ``adjoint`` is not ``ImplicitAdjoint`` or
                 ``RecursiveCheckpointAdjoint``.
         """
-        if self.max_iterations < 1 or self.max_linesearch_steps < 1:
+        if (
+            isinstance(self.max_iterations, bool)
+            or self.max_iterations < 1
+            or isinstance(self.max_linesearch_steps, bool)
+            or self.max_linesearch_steps < 1
+        ):
             raise ValueError("max_iterations and max_linesearch_steps must be at least 1.")
-        if self.rtol <= 0.0 or self.atol <= 0.0:
-            raise ValueError("rtol and atol must be strictly positive.")
+        validate_traced_tolerance("atol", self.atol, allow_zero=True)
+        if self.rtol is not None:
+            validate_traced_tolerance("rtol", self.rtol, allow_zero=False)
+        if self.gtol is not None:
+            validate_traced_tolerance("gtol", self.gtol, allow_zero=False)
+        if self.eps_f is not None:
+            validate_traced_tolerance("eps_f", self.eps_f, allow_zero=True, upper_bound=1.0)
+        validate_max_no_progress(self.max_no_progress)
         if not isinstance(self.adjoint, (ImplicitAdjoint, RecursiveCheckpointAdjoint)):
             raise TypeError(
                 "adjoint must be ImplicitAdjoint or RecursiveCheckpointAdjoint, "
@@ -343,15 +377,7 @@ class BFGSSolver(Method[OptimizationProblem]):
 
         def run(init_vec: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
             """Run the BFGS loop from ``init_vec`` as the adjoint chooses."""
-            return _run_bfgs_loop(
-                loss_vec_fn,
-                init_vec,
-                max_iterations=self.max_iterations,
-                rtol=self.rtol,
-                atol=self.atol,
-                max_linesearch_steps=self.max_linesearch_steps,
-                adjoint=self.adjoint,
-            )
+            return _run_bfgs_loop(loss_vec_fn, init_vec, self)
 
         if isinstance(self.adjoint, ImplicitAdjoint):
             theta_star, status, steps = solve_custom_root_with_aux(

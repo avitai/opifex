@@ -177,7 +177,7 @@ class TestVariationalAssimilation:
                 cfg = VarConfig(
                     num_steps=80,
                     adjoint=adj,
-                    rtol=4.0 * u_64,
+                    rtol=None,
                     atol=4.0 * u_64,
                 )
                 solve_fn = lambda x_b, c=cfg: three_dvar(

@@ -235,7 +235,7 @@ class TestCreateBFGSSolver:
         )
         with pytest.raises(ValueError, match="max_iterations"):
             solve(prob, BFGSSolver(max_iterations=0))
-        with pytest.raises(ValueError, match="strictly positive"):
+        with pytest.raises(ValueError, match="rtol"):
             solve(prob, BFGSSolver(rtol=0.0))
 
     def test_can_minimize_quadratic_and_rosenbrock(self):
@@ -383,13 +383,13 @@ class TestCreateBFGSSolver:
 
     @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
     @pytest.mark.parametrize("scale", [1.0, 10.0, 100.0])
-    def test_cauchy_stopping_1_over_1_1_quartic_strong_convexity_and_exact_ift(
+    def test_stationarity_stopping_1_over_1_1_quartic_strong_convexity_and_exact_ift(
         self,
         dtype: jnp.dtype,
         scale: float,
     ) -> None:
-        """BFGS Cauchy stopping converges across scales 1..100 on the 1/1.1 quartic and
-        recovers exact x* = c / 1.1 and dx*/dc = (1 / 1.1) I within LAPACK bounds."""
+        """BFGS gradient-norm stationarity stopping converges across scales 1..100 on the
+        1/1.1 quartic and recovers exact x* = c / 1.1 and dx*/dc = (1 / 1.1) I within LAPACK bounds."""
         enable_x64 = dtype == jnp.float64
         with jax.enable_x64(enable_x64):
             a_weights = jnp.array([1.0, 2.5, 4.0, 1.5], dtype=dtype)
@@ -400,6 +400,8 @@ class TestCreateBFGSSolver:
             # At u* = 0, exact Hessian is 2 * 1.1^2 * diag([1, 2.5, 4, 1.5]) => kappa_1 = 4.0:
             norm_h = 2.0 * (1.1**2) * 4.0
             kappa_h = 4.0
+            # Derived working-precision gradient stationarity floor: ||H|| * ||x*||_inf * u.
+            grad_tol = 4.0 * norm_h * float(jnp.max(jnp.abs(c_vec)) / 1.1) * u_round
 
             def quartic(x: jax.Array, c: jax.Array) -> jax.Array:
                 u = jnp.asarray(1.1, dtype=dtype) * x - c
@@ -409,11 +411,11 @@ class TestCreateBFGSSolver:
 
             lsmr_wp = functools.partial(lsmr_tangent_solve, rtol=4.0 * u_round)
             for solver in (
-                BFGSSolver(max_iterations=200, rtol=4.0 * u_round, atol=4.0 * u_round),
+                BFGSSolver(max_iterations=200, rtol=None, atol=grad_tol),
                 BFGSSolver(
                     max_iterations=200,
-                    rtol=4.0 * u_round,
-                    atol=4.0 * u_round,
+                    rtol=None,
+                    atol=grad_tol,
                     adjoint=ImplicitAdjoint(linear_solver=lsmr_wp),
                 ),
             ):
@@ -467,10 +469,8 @@ class TestCreateBFGSSolver:
             a_w = jnp.array([1.0, 2.5, 4.0, 1.5], dtype=jnp.float64)
             u_dir = jnp.array([0.5, -0.5, 0.5, -0.5], dtype=jnp.float64)
             u_64 = 0.5 * float(jnp.finfo(jnp.float64).eps)
+            norm_h = 2.0 * (1.1**2) * 4.0
             kappa_h = 4.0
-            solver = BFGSSolver(
-                max_iterations=150, rtol=4.0 * u_64, atol=4.0 * u_64, adjoint=ImplicitAdjoint()
-            )
             exact_j = np.eye(4, dtype=np.float64) / 1.1
             j_norm_1 = float(np.linalg.norm(np.ravel(exact_j), 1))
 
@@ -484,9 +484,17 @@ class TestCreateBFGSSolver:
             ):
                 x_star_c0 = c0 / 1.1
                 x_scale_1 = max(float(np.linalg.norm(np.asarray(x_star_c0), 1)), 1.0)
+                x_scale_inf = max(float(np.max(np.abs(np.asarray(x_star_c0)))), 1.0)
+                # Gradient evaluation floor at fl(x*): O(||H|| * ||x*||_inf * u_64).
+                solver = BFGSSolver(
+                    max_iterations=150,
+                    rtol=None,
+                    atol=4.0 * norm_h * x_scale_inf * u_64,
+                    adjoint=ImplicitAdjoint(),
+                )
                 for d_off in (0.0, 1e-12):
                     x_init = x_star_c0 + d_off * u_dir
-                    sol_fn = lambda c, x0=x_init: solver.minimise(quartic, x0, args=c).fields[
+                    sol_fn = lambda c, x0=x_init, s=solver: s.minimise(quartic, x0, args=c).fields[
                         "params"
                     ]
                     sol = solver.minimise(quartic, x_init, args=c0)
@@ -542,25 +550,26 @@ class TestCreateBFGSSolver:
             quartic_fn = lambda x, c: (
                 jnp.sum(a_w * (1.1 * x - c) ** 2) + 0.01 * jnp.sum((1.1 * x - c) ** 4)
             )
-            sol_imp = BFGSSolver(
-                max_iterations=80, rtol=1e-10, atol=1e-10, adjoint=ImplicitAdjoint()
-            ).minimise(quartic_fn, jnp.zeros(4, dtype=jnp.float64), args=c0)
-            sol_unr = BFGSSolver(
-                max_iterations=80, rtol=1e-10, atol=1e-10, adjoint=RecursiveCheckpointAdjoint()
-            ).minimise(quartic_fn, jnp.zeros(4, dtype=jnp.float64), args=c0)
-            assert int(sol_imp.stats["num_iterations"]) == int(sol_unr.stats["num_iterations"])
-            # Implicit (lax.while_loop) and unrolled (checkpointed loop) are two distinct XLA
-            # programs; verify each independently against the exact minimizer c0 / 1.1 via
-            # LAPACK dget02 stationarity backward error and dget04 forward error:
+            norm_h_q = float(2.0 * (1.1**2) * float(jnp.max(a_w)))
+            kappa_h_q = float(jnp.max(a_w) / jnp.min(a_w))
             with localcontext() as ctx:
                 ctx.prec = 60
                 x_q_ref = np.array(
                     [float(Decimal(float(v)) / Decimal("1.1")) for v in np.asarray(c0)],
                     dtype=np.float64,
                 )
-            norm_h_q = float(2.0 * (1.1**2) * float(jnp.max(a_w)))
-            kappa_h_q = float(jnp.max(a_w) / jnp.min(a_w))
             x_q_ref_1 = float(np.linalg.norm(x_q_ref, 1))
+            grad_tol_q = 4.0 * norm_h_q * float(np.max(np.abs(x_q_ref))) * u_64
+            sol_imp = BFGSSolver(
+                max_iterations=80, rtol=None, atol=grad_tol_q, adjoint=ImplicitAdjoint()
+            ).minimise(quartic_fn, jnp.zeros(4, dtype=jnp.float64), args=c0)
+            sol_unr = BFGSSolver(
+                max_iterations=80, rtol=None, atol=grad_tol_q, adjoint=RecursiveCheckpointAdjoint()
+            ).minimise(quartic_fn, jnp.zeros(4, dtype=jnp.float64), args=c0)
+            assert int(sol_imp.stats["num_iterations"]) == int(sol_unr.stats["num_iterations"])
+            # Implicit (lax.while_loop) and unrolled (checkpointed loop) are two distinct XLA
+            # programs; verify each independently against the exact minimizer c0 / 1.1 via
+            # LAPACK dget02 stationarity backward error and dget04 forward error:
             for sol_q in (sol_imp, sol_unr):
                 xh_q = np.asarray(sol_q.fields["params"], dtype=np.float64)
                 grad_q = np.asarray(jax.grad(quartic_fn)(sol_q.fields["params"], c0))

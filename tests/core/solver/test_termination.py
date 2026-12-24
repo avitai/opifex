@@ -16,6 +16,7 @@ from substrax.testing.accuracy import assert_forward_error
 from opifex.core.solver import (
     DEFAULT_MAX_NO_PROGRESS,
     ecnoise,
+    ImplicitAdjoint,
     is_no_progress_stalled,
     is_stationary,
     solve,
@@ -25,17 +26,18 @@ from opifex.core.solver import (
     update_no_progress_count,
 )
 from opifex.optimization.control import PyTreeMPCConfig, solve_pytree_mpc
-from opifex.optimization.second_order import LBFGSSolver, OptimizationProblem
+from opifex.optimization.second_order import BFGSSolver, LBFGSSolver, OptimizationProblem
+from opifex.optimization.variational import three_dvar, VarConfig
 from opifex.solvers import CompositeOptimizationProblem, PANOCPlus, ProximalGradient
 
 
 def _decimal_cushion(f_curr: float, f_cand: float, eps_f: float) -> float:
-    """Evaluate Hamaguchi-Marumo-Takeda (2026) cushion at 60-digit precision."""
+    """Evaluate Hamaguchi-Marumo-Takeda (2026) signed Eq. (3) cushion at 60-digit precision."""
     with decimal.localcontext(prec=60):
-        fc = abs(Decimal(f_curr))
-        fn = abs(Decimal(f_cand))
-        ef = Decimal(eps_f)
-        scale = max(Decimal(1), fc, fn)
+        fc = Decimal.from_float(float(f_curr))
+        fn = Decimal.from_float(float(f_cand))
+        ef = Decimal.from_float(float(eps_f))
+        scale = max(Decimal(1), fc, -fn)
         return float((Decimal(2) * ef * scale) / (Decimal(1) - ef))
 
 
@@ -164,6 +166,29 @@ def test_sufficient_decrease_cushion_formula_and_transforms() -> None:
         assert_forward_error(
             c_small, jnp.asarray(0.5, dtype=jnp.float64), condition=2.0, what="small-f floor"
         )
+
+        # Signed Eq. (3) regression rows (HirokiHamaguchi/qnlab qn_ntrqn.py:110):
+        # an increase in f_cand must not enlarge the relaxation.
+        for fc_val, fn_val in ((100.0, 1000.0), (-100.0, -90.0), (100.0, 102.05)):
+            got_row = eval_cushion(
+                jnp.asarray(fc_val, dtype=jnp.float64),
+                jnp.asarray(fn_val, dtype=jnp.float64),
+                jnp.asarray(1e-2, dtype=jnp.float64),
+            )
+            ref_row = _decimal_cushion(fc_val, fn_val, 1e-2)
+            assert_forward_error(
+                got_row,
+                jnp.asarray(ref_row, dtype=jnp.float64),
+                condition=4.0,
+                what=f"signed Eq.(3) ({fc_val}, {fn_val})",
+            )
+        # Third row: trial 102.05 must be rejected against 100 + Delta_k (2.0202...) at ~0 slope.
+        c_third = eval_cushion(
+            jnp.asarray(100.0, dtype=jnp.float64),
+            jnp.asarray(102.05, dtype=jnp.float64),
+            jnp.asarray(1e-2, dtype=jnp.float64),
+        )
+        assert not bool(jnp.asarray(102.05, dtype=jnp.float64) <= 100.0 + c_third)
 
         # vmap + grad w.r.t. eps_f: d/deps [2 eps S / (1 - eps)] = 2 S / (1 - eps)^2.
         efs = jnp.array([1e-5, 1e-3, 1e-1], dtype=jnp.float64)
@@ -302,15 +327,21 @@ def test_unreachable_atol_with_rtol_none_reports_stalled_never_success() -> None
 
     sol_panoc = solve(comp_prob_panoc, PANOCPlus(max_iterations=200, tol=1e-10, rtol=None))
     sol_pg = solve(comp_prob_pg, ProximalGradient(max_iterations=200, tol=1e-10, rtol=None))
+    aniso_prob = OptimizationProblem(objective_fn=aniso_obj, initial_params=aniso_x0, args=aniso_c)
     sol_lbfgs = solve(
-        OptimizationProblem(objective_fn=aniso_obj, initial_params=aniso_x0, args=aniso_c),
+        aniso_prob,
         LBFGSSolver(memory_size=5, max_iterations=80, atol=1e-12, rtol=None),
+    )
+    sol_bfgs = solve(
+        aniso_prob,
+        BFGSSolver(max_iterations=80, atol=1e-12, rtol=None),
     )
 
     for name, sol in (
         ("PANOCPlus", sol_panoc),
         ("ProximalGradient", sol_pg),
         ("LBFGSSolver", sol_lbfgs),
+        ("BFGSSolver", sol_bfgs),
     ):
         assert int(sol.status) == int(Status.STALLED), f"{name} returned status={int(sol.status)}"
         assert not bool(is_successful(sol.status))
@@ -328,7 +359,7 @@ def test_unreachable_atol_with_rtol_none_reports_stalled_never_success() -> None
 
 
 def test_traced_tolerances_and_eps_f_do_not_retrace_solvers() -> None:
-    """Changing ``tol``/``atol``, ``rtol``, or ``eps_f`` compiles once across all three solvers."""
+    """Changing traced tolerances (and quasi-Newton ``eps_f``) compiles once across all solvers."""
     with jax.enable_x64(True):
         target = jnp.array([1.2, -0.8, 0.5], dtype=jnp.float64)
         x0 = jnp.zeros((3,), dtype=jnp.float64)
@@ -344,28 +375,51 @@ def test_traced_tolerances_and_eps_f_do_not_retrace_solvers() -> None:
         )
         opt_prob = OptimizationProblem(objective_fn=smooth, initial_params=x0)
 
-        for name, make_solver in (
+        for name, make_prox_solver in (
             (
                 "ProximalGradient",
-                lambda a, r, e: solve(
-                    comp_prob, ProximalGradient(max_iterations=50, tol=a, rtol=r, eps_f=e)
+                lambda a, r: solve(
+                    comp_prob, ProximalGradient(max_iterations=50, tol=a, rtol=r)
                 ).fields["params"],
             ),
             (
                 "PANOCPlus",
-                lambda a, r, e: solve(
-                    comp_prob, PANOCPlus(max_iterations=50, tol=a, rtol=r, eps_f=e)
-                ).fields["params"],
+                lambda a, r: solve(comp_prob, PANOCPlus(max_iterations=50, tol=a, rtol=r)).fields[
+                    "params"
+                ],
             ),
+        ):
+            counter = TraceCounter()
+            jitted = jax.jit(counter.wrap(make_prox_solver))
+            with counter.expect(new_traces=1):
+                out1 = jitted(
+                    jnp.asarray(1e-8, dtype=jnp.float64),
+                    jnp.asarray(1e-8, dtype=jnp.float64),
+                )
+            with counter.expect(new_traces=0):
+                out2 = jitted(
+                    jnp.asarray(1e-10, dtype=jnp.float64),
+                    jnp.asarray(1e-9, dtype=jnp.float64),
+                )
+            assert_forward_error(out1, target, condition=16.0, what=f"{name} trace1")
+            assert_forward_error(out2, target, condition=16.0, what=f"{name} trace2")
+
+        for name, make_qn_solver in (
             (
                 "LBFGSSolver",
                 lambda a, r, e: solve(
                     opt_prob, LBFGSSolver(memory_size=5, max_iterations=50, atol=a, rtol=r, eps_f=e)
                 ).fields["params"],
             ),
+            (
+                "BFGSSolver",
+                lambda a, r, e: solve(
+                    opt_prob, BFGSSolver(max_iterations=50, atol=a, rtol=r, eps_f=e)
+                ).fields["params"],
+            ),
         ):
             counter = TraceCounter()
-            jitted = jax.jit(counter.wrap(make_solver))
+            jitted = jax.jit(counter.wrap(make_qn_solver))
             with counter.expect(new_traces=1):
                 out1 = jitted(
                     jnp.asarray(1e-8, dtype=jnp.float64),
@@ -380,6 +434,86 @@ def test_traced_tolerances_and_eps_f_do_not_retrace_solvers() -> None:
                 )
             assert_forward_error(out1, target, condition=16.0, what=f"{name} trace1")
             assert_forward_error(out2, target, condition=16.0, what=f"{name} trace2")
+
+
+def test_ecnoise_composition_with_cushion_and_quasi_newton_solvers() -> None:
+    """``ecnoise`` ``noise_level`` feeds ``sufficient_decrease_cushion`` and L-BFGS/BFGS ``eps_f``."""
+    with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        target = jnp.array([1.5, -0.75, 0.25], dtype=jnp.float64)
+        noise_amp = jnp.asarray(1e-5, dtype=jnp.float64)
+        # Step h = 1e-5 along offsets: freq * h = 2.9 rad/step produces sign-alternating
+        # high-frequency deterministic ripple so ECNoise identifies inform == 1.
+        freq = jnp.asarray(2.9e5, dtype=jnp.float64)
+
+        def noisy_obj(x: jax.Array) -> jax.Array:
+            clean = jnp.asarray(0.5, dtype=x.dtype) * jnp.sum((x - target) ** 2)
+            # High-frequency deterministic ripple bounded by noise_amp with zero gradient impact
+            # via stop_gradient so only objective evaluations carry noise (Eq. 2).
+            ripple = noise_amp * jnp.sin(freq * jnp.sum(x))
+            return clean + jax.lax.stop_gradient(ripple)
+
+        x0 = jnp.zeros((3,), dtype=jnp.float64)
+        direction = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
+        offsets = jnp.linspace(-3e-5, 3e-5, 7, dtype=jnp.float64)
+        samples = jax.vmap(lambda t: noisy_obj(x0 + t * direction))(offsets)
+        noise_level, inform = jax.jit(ecnoise)(samples)
+        assert int(inform) == 1
+        assert 0.0 < float(noise_level) < 1.0
+
+        # Since noise_level < 1, eps_f = noise_level satisfies Eq. (2) conservatively for |f| > 1.
+        cushion = sufficient_decrease_cushion(noisy_obj(x0), noisy_obj(target), eps_f=noise_level)
+        assert float(cushion) > 0.0
+
+        prob = OptimizationProblem(objective_fn=noisy_obj, initial_params=x0)
+        for name, solver in (
+            ("LBFGSSolver", LBFGSSolver(max_iterations=80, atol=1e-7, eps_f=noise_level)),
+            ("BFGSSolver", BFGSSolver(max_iterations=80, atol=1e-7, eps_f=noise_level)),
+        ):
+            sol = jax.jit(lambda s=solver: solve(prob, s))()
+            assert int(sol.status) == int(Status.SUCCESS), f"{name} got status={int(sol.status)}"
+            # For H = I and stop_gradient ripple, ||grad(x*)||_inf == ||x* - target||_inf <= atol.
+            assert float(jnp.max(jnp.abs(sol.fields["params"] - target))) <= 1e-7
+
+
+def test_variational_adam_uses_shared_stationarity_without_stall_as_success() -> None:
+    """Variational Adam inner loop uses shared ``is_stationary`` and never fakes stall-as-success."""
+    with jax.enable_x64(True):
+        bg = jnp.array([2.0, -1.5], dtype=jnp.float64)
+        obs = jnp.array([0.0, 0.0], dtype=jnp.float64)
+        # Tiny learning rate makes last_step ~ 1e-16 while gradient norm stays O(1):
+        # shared stationarity must mark unconverged and poison ImplicitAdjoint tangents to NaN.
+        cfg_tiny_lr = VarConfig(
+            num_steps=3,
+            learning_rate=1e-16,
+            solver="adam",
+            adjoint=ImplicitAdjoint(),
+            atol=1e-8,
+            rtol=None,
+        )
+        grad_unconv = jax.grad(
+            lambda x_b: jnp.sum(three_dvar(x_b, obs, lambda x: x, config=cfg_tiny_lr))
+        )(bg)
+        assert bool(jnp.all(jnp.isnan(grad_unconv)))
+
+        # Converged Adam solve under shared is_stationary keeps finite accurate IFT gradient (0.5).
+        cfg_conv = VarConfig(
+            num_steps=400,
+            learning_rate=0.1,
+            solver="adam",
+            adjoint=ImplicitAdjoint(),
+            atol=1e-6,
+            rtol=None,
+        )
+        grad_conv = jax.grad(
+            lambda x_b: jnp.sum(three_dvar(x_b, obs, lambda x: x, config=cfg_conv))
+        )(bg)
+        assert bool(jnp.all(jnp.isfinite(grad_conv)))
+        assert_forward_error(
+            grad_conv,
+            jnp.full((2,), 0.5, dtype=jnp.float64),
+            condition=2.0,
+            what="variational Adam converged IFT grad",
+        )
 
 
 def test_pytree_mpc_forwards_rtol_on_panoc_branch_in_float32() -> None:
@@ -427,13 +561,13 @@ def test_validation_rejects_invalid_rtol_eps_f_and_max_no_progress() -> None:
     )
     with pytest.raises(ValueError, match="rtol"):
         solve(prob, ProximalGradient(rtol=-1e-3))
-    with pytest.raises(ValueError, match="eps_f"):
-        solve(prob, ProximalGradient(eps_f=1.0))
-    with pytest.raises(ValueError, match="eps_f"):
-        solve(prob, PANOCPlus(eps_f=-1e-4))
     with pytest.raises(ValueError, match="max_no_progress"):
         solve(prob, PANOCPlus(max_no_progress=0))
     with pytest.raises(ValueError, match="eps_f"):
         solve(opt_prob, LBFGSSolver(eps_f=1.0))
     with pytest.raises(ValueError, match="max_no_progress"):
         solve(opt_prob, LBFGSSolver(max_no_progress=0))
+    with pytest.raises(ValueError, match="eps_f"):
+        solve(opt_prob, BFGSSolver(eps_f=1.0))
+    with pytest.raises(ValueError, match="max_no_progress"):
+        solve(opt_prob, BFGSSolver(max_no_progress=0))

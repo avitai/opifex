@@ -56,11 +56,11 @@ from opifex.core.solver.adjoint import (
 )
 from opifex.core.solver.implicit import (
     call_unary_or_binary,
-    loop_status,
     lsmr_tangent_solve,
     solve_custom_root_with_aux,
 )
 from opifex.core.solver.problem import solve
+from opifex.core.solver.termination import is_stationary, termination_status
 from opifex.optimization.second_order.lbfgs import LBFGSSolver
 from opifex.optimization.second_order.wrappers import OptimizationProblem
 from opifex.optimization.variational.covariance import (
@@ -125,7 +125,8 @@ class VarConfig:
         adjoint: Outer differentiation strategy (:class:`ImplicitAdjoint`,
             :class:`RecursiveCheckpointAdjoint`, or :class:`DirectAdjoint`). Defaults to
             ``ImplicitAdjoint(linear_solver=lsmr_tangent_solve)``.
-        rtol: Relative convergence tolerance (``> 0``).
+        rtol: Optional relative convergence tolerance (``> 0``; ``None`` disables the
+            relative term).
         atol: Absolute convergence tolerance (``> 0``).
         gtol: Optional explicit gradient-infinity-norm ceiling overriding ``(rtol, atol)``.
             Under :class:`ImplicitAdjoint`, unconverged solves poison tangents to ``NaN``
@@ -147,7 +148,7 @@ class VarConfig:
     memory_size: int = 10
     max_linesearch_steps: int = 20
     adjoint: VarAdjoint = dataclasses.field(default_factory=_default_var_adjoint)
-    rtol: float = 1e-5
+    rtol: float | None = None
     atol: float = 1e-5
     gtol: float | None = None
     remat: bool = True
@@ -167,7 +168,8 @@ class VarConfig:
         _require_positive_int(self.memory_size, "memory_size")
         _require_positive_int(self.max_linesearch_steps, "max_linesearch_steps")
         _require_positive_float(self.learning_rate, "learning_rate")
-        _require_positive_float(self.rtol, "rtol")
+        if self.rtol is not None:
+            _require_positive_float(self.rtol, "rtol")
         _require_positive_float(self.atol, "atol")
         if not math.isfinite(self.background_weight) or self.background_weight < 0.0:
             raise ValueError(f"background_weight must be >= 0, got {self.background_weight}")
@@ -437,34 +439,28 @@ def _adam_stationarity_status(
     grad_cost: Callable[[jax.Array], jax.Array],
     init_vec: jax.Array,
     final_vec: jax.Array,
-    last_step: jax.Array,
     *,
-    rtol: float,
+    rtol: float | None,
     atol: float,
     gtol: float | None,
 ) -> tuple[jax.Array, jax.Array]:
-    """Evaluate ``(has_nonfinite, converged)`` for Adam inner loops."""
+    """Evaluate ``(has_nonfinite, converged)`` for Adam inner loops via shared stationarity."""
     dtype = final_vec.dtype
     zero = jnp.zeros((), dtype=dtype)
-    one = jnp.ones((), dtype=dtype)
     final_grad = grad_cost(final_vec)
     init_grad = grad_cost(init_vec)
     has_nonfinite = (~jnp.all(jnp.isfinite(final_vec))) | (~jnp.all(jnp.isfinite(final_grad)))
     grad_inf = jnp.max(jnp.abs(final_grad)) if final_grad.size > 0 else zero
     init_inf = jnp.max(jnp.abs(init_grad)) if init_grad.size > 0 else zero
     if gtol is not None:
-        return has_nonfinite, (~has_nonfinite) & (grad_inf <= jnp.asarray(gtol, dtype=dtype))
-    tol_bound = jnp.maximum(
-        jnp.asarray(atol, dtype=dtype),
-        jnp.asarray(rtol, dtype=dtype) * init_inf,
+        converged = (~has_nonfinite) & is_stationary(
+            grad_inf, atol=gtol, initial_residual=init_inf, rtol=None
+        )
+        return has_nonfinite, converged
+    converged = (~has_nonfinite) & is_stationary(
+        grad_inf, atol=atol, initial_residual=init_inf, rtol=rtol
     )
-    step_inf = jnp.max(jnp.abs(last_step)) if last_step.size > 0 else zero
-    x_scale = (jnp.max(jnp.abs(final_vec)) if final_vec.size > 0 else zero) + one
-    eps = float(jnp.finfo(dtype).eps)
-    stalled_at_eps = (step_inf <= 2.0 * eps * x_scale) & (
-        grad_inf <= 32.0 * eps * (init_inf + x_scale)
-    )
-    return has_nonfinite, (~has_nonfinite) & ((grad_inf <= tol_bound) | stalled_at_eps)
+    return has_nonfinite, converged
 
 
 def _minimize_vec_adam(
@@ -476,53 +472,55 @@ def _minimize_vec_adam(
     optimizer = optax.adam(config.learning_rate)
     grad_fn = jax.grad(cost_vec)
 
-    def run_adam_scan(u0: jax.Array) -> tuple[jax.Array, jax.Array]:
+    def run_adam_scan(u0: jax.Array) -> jax.Array:
         """Run ``config.num_steps`` Adam updates under the configured adjoint scan mode."""
         opt_state0 = optimizer.init(u0)
-        init_delta = jnp.full_like(u0, jnp.inf)
 
         def step(
-            carry: tuple[jax.Array, optax.OptState, jax.Array],
+            carry: tuple[jax.Array, optax.OptState],
             _unused: None,
-        ) -> tuple[tuple[jax.Array, optax.OptState, jax.Array], None]:
+        ) -> tuple[tuple[jax.Array, optax.OptState], None]:
             """Run one Adam parameter update."""
-            vec, cur_opt_state, _prev_delta = carry
+            vec, cur_opt_state = carry
             updates, next_opt_state = optimizer.update(grad_fn(vec), cur_opt_state)
             next_vec = jnp.asarray(optax.apply_updates(vec, updates))
-            return (next_vec, next_opt_state, next_vec - vec), None
+            return (next_vec, next_opt_state), None
 
         if isinstance(config.adjoint, RecursiveCheckpointAdjoint):
-            (final_vec, _opt_f, last_delta), _ys = control_flow_scan(
+            (final_vec, _opt_f), _ys = control_flow_scan(
                 step,
-                (u0, opt_state0, init_delta),
+                (u0, opt_state0),
                 None,
                 length=config.num_steps,
                 kind="checkpointed",
                 checkpoints=config.adjoint.checkpoints,
             )
-            return final_vec, last_delta
-        (final_vec, _opt_f, last_delta), _ys = jax.lax.scan(
-            step, (u0, opt_state0, init_delta), None, length=config.num_steps
+            return final_vec
+        (final_vec, _opt_f), _ys = jax.lax.scan(
+            step, (u0, opt_state0), None, length=config.num_steps
         )
-        return final_vec, last_delta
+        return final_vec
 
     if not isinstance(config.adjoint, ImplicitAdjoint):
-        sol_vec, _last_delta = run_adam_scan(init_vec)
+        sol_vec = run_adam_scan(init_vec)
         return sol_vec, jnp.asarray(True)
 
     def forward_adam(u0: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-        """Run primal Adam scan and evaluate termination status."""
-        final_vec, last_delta = run_adam_scan(u0)
+        """Run primal Adam scan and evaluate shared termination status."""
+        final_vec = run_adam_scan(u0)
         has_nonfinite, converged = _adam_stationarity_status(
             grad_fn,
             u0,
             final_vec,
-            last_delta,
             rtol=config.rtol,
             atol=config.atol,
             gtol=config.gtol,
         )
-        status = loop_status(has_nonfinite=has_nonfinite, converged=converged)
+        status = termination_status(
+            has_nonfinite=has_nonfinite,
+            converged=converged,
+            stalled=jnp.bool_(False),
+        )
         return final_vec, status, jnp.asarray(config.num_steps, dtype=jnp.int32)
 
     sol_vec, status_i32, _ = solve_custom_root_with_aux(

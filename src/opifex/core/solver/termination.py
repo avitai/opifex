@@ -2,33 +2,40 @@ r"""Shared solver termination criteria, noise cushion, and ECNoise estimation.
 
 Provides a single cited stopping, stagnation, and noise-cushion policy shared by
 :class:`~opifex.solvers.proximal_gradient.ProximalGradient`,
-:class:`~opifex.solvers.panoc.PANOCPlus`, and
-:class:`~opifex.optimization.second_order.lbfgs.LBFGSSolver`:
+:class:`~opifex.solvers.panoc.PANOCPlus`,
+:class:`~opifex.optimization.second_order.lbfgs.LBFGSSolver`,
+:class:`~opifex.optimization.second_order.wrappers.BFGSSolver`, and variational
+assimilation loops in :mod:`opifex.optimization.variational.assimilation`:
 
 * **Relative + absolute stationarity** (:func:`stationarity_threshold`,
   :func:`is_stationary`): compares the current stationarity residual against
   :math:`\text{atol} + \text{rtol}\,\|\rho(x_0)\|_\infty` with fixed initial scale
-  :math:`\|\rho(x_0)\|_\infty` and ``rtol=None`` by default (matching the
-  ``RegularizedOptimization.jl`` convention).
+  :math:`\|\rho(x_0)\|_\infty` (matching the ``RegularizedOptimization.jl`` stopping form
+  at ``R2_alg.jl:391-393`` and ``jaxopt``'s gradient-norm L-BFGS criterion). While
+  ``RegularizedOptimization.jl`` defaults ``rtol = eps^(1/3)`` (``R2_alg.jl:289-290``),
+  this repository defaults ``rtol=None`` uniformly across all solvers so absolute
+  tolerances are not silently loosened unless relative scaling is explicitly requested.
 * **No-progress stagnation detection** (:func:`update_no_progress_count`,
   :func:`is_no_progress_stalled`, :func:`termination_status`): counts consecutive
   bitwise-unchanged iterates and terminates with :attr:`~substrax.solver.Status.STALLED`
   (never success) once the count exceeds ``max_no_progress`` (default ``10``, following
-  alpaqa ``PANOCParams::max_no_progress``, ``panoc.hpp:52``). Checking bitwise equality
-  every iteration rather than every tenth iteration against a saved checkpoint detects
-  exact stagnation in ``max_no_progress`` steps (instead of up to
-  ``10 * max_no_progress``), avoids storing a second checkpoint iterate in the loop
-  carry, and fuses into one :math:`O(n)` elementwise comparison inside XLA.
-* **Noise-aware sufficient-decrease cushion** (:func:`sufficient_decrease_cushion`):
-  evaluates the error-absorbing term of Hamaguchi, Marumo & Takeda (2026,
-  arXiv:2603.10642v2, Eqs. (2), (3), (13)):
+  alpaqa ``PANOCParams::max_no_progress``, ``panoc.hpp:52``). Whereas alpaqa compares
+  consecutive iterates ``curr->x == next->x`` starting on every ``max_no_progress``-th
+  iteration (``panoc.tpp:434-435``), checking consecutive iterates every iteration detects
+  exact stagnation in ``max_no_progress`` steps and fuses into one :math:`O(n)`
+  elementwise comparison inside XLA.
+* **Noise-aware quasi-Newton Armijo cushion** (:func:`sufficient_decrease_cushion`):
+  evaluates the signed error-absorbing term of Hamaguchi, Marumo & Takeda (2026,
+  arXiv:2603.10642v2, Eq. (3); reference ``HirokiHamaguchi/qnlab``
+  ``qnlab/solver/qn_ntrqn.py:110``, MIT):
 
   .. math::
 
-      \Delta_k = \frac{2\,\varepsilon_f\,\max(1, |f(x_k)|, |f(x_k + \alpha d_k)|)}
+      \Delta_k = \frac{2\,\varepsilon_f\,\max(1, \bar{f}(x_k), -\bar{f}(x_k + \alpha d_k))}
                       {1 - \varepsilon_f},
 
-  with optional traced ``eps_f`` (``None`` by default, yielding exact zero cushion).
+  with optional traced ``eps_f`` (``None`` by default, yielding exact zero cushion),
+  used exclusively in the quasi-Newton Strong Wolfe / Armijo line search.
 * **Computational noise estimation** (:func:`ecnoise`): loop-free pure-JAX difference
   table estimator of Moré & Wild (2011, *SIAM J. Sci. Comput.* 33(3), 1292-1314,
   doi:10.1137/100786125), matching the MIT-licensed ``POptUS/CNoise`` reference
@@ -39,7 +46,7 @@ References:
       *SIAM J. Sci. Comput.* 33(3), 1292-1314. doi:10.1137/100786125.
     * Hamaguchi, H., Marumo, N., & Takeda, A. (2026). "Practical regularized
       quasi-Newton methods with inexact function values." arXiv:2603.10642v2,
-      Eqs. (2), (3), (13).
+      Eqs. (2) and (3); ``HirokiHamaguchi/qnlab`` ``qnlab/solver/qn_ntrqn.py:110``.
 """
 
 from __future__ import annotations
@@ -189,9 +196,10 @@ def update_no_progress_count(
 ) -> jax.Array:
     """Update the consecutive bitwise-unchanged iterate counter on active lanes.
 
-    Checked every iteration rather than every tenth iteration against a saved checkpoint
-    (cf. alpaqa ``panoc.hpp:52``) so exact stagnation is detected after ``max_no_progress``
-    steps with zero extra checkpoint array in the loop carry.
+    Alpaqa compares consecutive iterates ``curr->x == next->x`` starting on every
+    ``max_no_progress``-th iteration (``panoc.tpp:434-435``, ``panoc.hpp:52``). Checking
+    consecutive iterates every iteration detects exact stagnation after ``max_no_progress``
+    steps and fuses into one elementwise comparison inside XLA.
 
     Args:
         x_prev: Previous iterate array.
@@ -263,22 +271,26 @@ def sufficient_decrease_cushion(
     f_cand: jax.Array,
     eps_f: float | jax.Array | None = None,
 ) -> jax.Array:
-    r"""Evaluate the Hamaguchi, Marumo & Takeda (2026) noise cushion :math:`\Delta_k`.
+    r"""Evaluate the Hamaguchi, Marumo & Takeda (2026) signed Armijo noise cushion :math:`\Delta_k`.
 
-    Implements Eqs. (2), (3), and (13) of arXiv:2603.10642v2:
+    Implements Eq. (3) of arXiv:2603.10642v2 (reference ``HirokiHamaguchi/qnlab``
+    ``qnlab/solver/qn_ntrqn.py:110``, MIT):
 
     .. math::
 
-        \Delta_k = \frac{2\,\varepsilon_f\,\max(1, |f(x_k)|, |f(x_k + \alpha d_k)|)}
+        \Delta_k = \frac{2\,\varepsilon_f\,\max(1, \bar{f}(x_k), -\bar{f}(x_k + \alpha d_k))}
                         {1 - \varepsilon_f}.
 
+    Using the signed terms ``f_curr`` and ``-f_cand`` ensures that an increase in the
+    trial objective value never enlarges the relaxation (Section 3 of arXiv:2603.10642v2).
     When ``eps_f is None`` (the default), returns an exact zero scalar in ``f_curr.dtype``
     with no noise relaxation.
 
     Args:
-        f_curr: Objective (or envelope) value at the current iterate :math:`x_k`.
-        f_cand: Objective (or envelope) value at the trial iterate :math:`x_k + \alpha d_k`.
-        eps_f: Optional traced relative/mixed objective noise bound in ``[0, 1)``.
+        f_curr: Computed objective value at the current iterate :math:`x_k`.
+        f_cand: Computed objective value at the trial iterate :math:`x_k + \alpha d_k`.
+        eps_f: Optional traced mixed relative/absolute objective noise bound in ``[0, 1)``
+            satisfying Eq. (2) (``|f(x) - fbar(x)| <= eps_f * max(1, |f(x)|)``).
 
     Returns:
         Non-negative scalar cushion :math:`\Delta_k` in ``f_curr.dtype``.
@@ -290,18 +302,25 @@ def sufficient_decrease_cushion(
     one = jnp.ones((), dtype=dtype)
     two = jnp.asarray(2.0, dtype=dtype)
     eps_arr = jnp.asarray(eps_f, dtype=dtype)
-    abs_curr = jnp.where(jnp.isfinite(f_curr), jnp.abs(f_curr), zero)
-    abs_cand = jnp.where(jnp.isfinite(f_cand), jnp.abs(f_cand), zero)
-    scale = jnp.maximum(one, jnp.maximum(abs_curr, abs_cand))
+    safe_curr = jnp.where(jnp.isfinite(f_curr), f_curr, zero)
+    safe_neg_cand = jnp.where(jnp.isfinite(f_cand), -f_cand, zero)
+    scale = jnp.maximum(one, jnp.maximum(safe_curr, safe_neg_cand))
     return (two * eps_arr * scale) / (one - eps_arr)
 
 
 def ecnoise(fval: jax.Array) -> tuple[jax.Array, jax.Array]:
-    """Estimate objective noise from equally spaced samples via Moré & Wild (2011) ECNoise.
+    r"""Estimate objective noise from equally spaced samples via Moré & Wild (2011) ECNoise.
 
     Implements Algorithm ECNoise (Moré & Wild 2011, *SIAM J. Sci. Comput.* 33(3),
     1292-1314, doi:10.1137/100786125; reference ``POptUS/CNoise``) in pure, loop-free
     JAX over static-length 1-D sample arrays (``nf >= 4``, typically ``nf = 7``).
+
+    ``ecnoise`` returns Moré & Wild's absolute noise level :math:`\sigma`, whereas
+    :func:`sufficient_decrease_cushion` expects the mixed bound :math:`\varepsilon_f` of
+    Hamaguchi, Marumo & Takeda (2026, Eq. (2):
+    ``|f(x) - fbar(x)| <= eps_f * max(1, |f(x)|)``). Any absolute level
+    ``noise_level < 1`` satisfies Eq. (2) directly with ``eps_f = noise_level``
+    (conservative wherever ``|f(x)| > 1``).
 
     Return codes in ``inform`` follow Moré & Wild (2011):
     * ``1``: noise estimate accepted (first difference order with sign change and a
@@ -315,9 +334,9 @@ def ecnoise(fval: jax.Array) -> tuple[jax.Array, jax.Array]:
             along a line (``nf >= 4``, typically ``nf = 7``).
 
     Returns:
-        Tuple ``(eps_f, inform)`` where ``eps_f`` is the scalar estimated absolute noise
-        level in ``fval.dtype`` (``0.0`` when ``inform != 1``) and ``inform`` is a scalar
-        ``int32`` status code in ``{1, 2, 3}``.
+        Tuple ``(noise_level, inform)`` where ``noise_level`` is the scalar estimated
+        absolute noise level in ``fval.dtype`` (``0.0`` when ``inform != 1``) and
+        ``inform`` is a scalar ``int32`` status code in ``{1, 2, 3}``.
 
     Raises:
         ValueError: If ``fval`` is not 1-D or has fewer than 4 elements.
@@ -389,8 +408,8 @@ def ecnoise(fval: jax.Array) -> tuple[jax.Array, jax.Array]:
             jnp.where(any_ok, jnp.int32(1), jnp.int32(3)),
         ),
     )
-    eps_f = jnp.where(inform == jnp.int32(1), fnoise_cand, zero)
-    return eps_f, inform
+    noise_level = jnp.where(inform == jnp.int32(1), fnoise_cand, zero)
+    return noise_level, inform
 
 
 __all__ = [
