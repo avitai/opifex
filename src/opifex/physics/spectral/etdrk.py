@@ -21,12 +21,17 @@ References:
     FourierFlows.jl ``getetdcoeffs`` (``src/timesteppers.jl``) for retaining
         complex contour means when ``L`` is complex and taking the real part
         only when ``L`` is real.
+    Cross-checked against exponax (github.com/Ceyron/exponax) in the test suite
+        for real operators (Burgers); exponax's ETDRK4 takes the real part of
+        each contour term (``exponax/etdrk/_etdrk_4.py``, ``scan_body``), so it
+        cannot serve as a reference for complex ``L``.
 """
 
 from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import struct
 
 
@@ -85,15 +90,13 @@ def etdrk4_coefficients(
     exp_full = jnp.exp(dt_l)
     exp_half = jnp.exp(dt_l / two_out)
 
-    angles = (
-        jnp.asarray(2.0 * jnp.pi, dtype=real_dtype)
-        * (
-            jnp.arange(1, num_contour_points + 1, dtype=real_dtype)
-            - jnp.asarray(0.5, dtype=real_dtype)
-        )
-        / jnp.asarray(num_contour_points, dtype=real_dtype)
+    angles_np = (
+        2.0
+        * np.pi
+        * (np.arange(1, num_contour_points + 1, dtype=np.float64) - 0.5)
+        / num_contour_points
     )
-    roots = jax.lax.complex(jnp.cos(angles), jnp.sin(angles)).astype(complex_dtype)
+    roots = jnp.asarray(np.exp(1j * angles_np), dtype=complex_dtype)
     # Contour points around each mode: shape (num_contour_points, *L.shape).
     contour = dt_l.astype(complex_dtype)[None, ...] + jnp.asarray(
         contour_radius, dtype=complex_dtype
@@ -102,10 +105,9 @@ def etdrk4_coefficients(
     dt_complex = dt_real.astype(complex_dtype)
 
     def _contour_mean(values: jax.Array) -> jax.Array:
-        mean_val = jnp.mean(values, axis=0)
         if is_complex:
-            return (dt_complex * mean_val).astype(out_dtype)
-        return (dt_real * jnp.real(mean_val)).astype(out_dtype)
+            return (dt_complex * jnp.mean(values, axis=0)).astype(out_dtype)
+        return (dt_real * jnp.mean(jnp.real(values), axis=0)).astype(out_dtype)
 
     one = jnp.asarray(1.0, dtype=complex_dtype)
     two = jnp.asarray(2.0, dtype=complex_dtype)
