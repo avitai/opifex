@@ -39,11 +39,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `opifex.optimization.variational.assimilation`, and `opifex.optimization.control.pytree_mpc`:
   unified `ProximalGradient`, `PANOCPlus`, `LBFGSSolver`, `BFGSSolver`, and variational Adam
   loops onto the shared gradient/proximal stationarity and no-progress stagnation module with
-  uniform default `rtol=None` and traced scalar tolerances. Quasi-Newton `LBFGSSolver` and
-  `BFGSSolver` expose optional traced `eps_f` for the signed Armijo cushion; `ProximalGradient`
-  and `PANOCPlus` use the cited `ProximalAlgorithms.jl` (`fb_tools.jl:40,49`,
-  `panocplus.jl:179-180,217-218`) `10 * eps * (1 + |f|)` IEEE-754 backtracking/FBE tolerances.
-  Removed ad-hoc `STALLED_SUCCESS` heuristics (`4*eps`, `2*eps`, `_STALL_FLOOR_MAX_RATIO`,
+  traced scalar tolerances. Stationarity tolerances now combine additively as
+  `atol + rtol * ||rho(x_0)||_inf` (replacing `max(atol, rtol * ||g_0||_inf)` on `VarConfig`,
+  `LBFGSSolver`, and variational Adam, and replacing `_cauchy_termination` on `BFGSSolver`);
+  default `rtol` changed from `1e-5` (`VarConfig`) and `1e-6` (`LBFGSSolver`, `BFGSSolver`) to
+  `None` uniformly across all five solvers, and `create_lbfgs_solver` now passes `rtol=None`
+  rather than `cfg.tolerance`. Callers passing both `atol` and `rtol` now receive the additive
+  threshold `atol + rtol * ||rho(x_0)||_inf` (larger than `max(...)`) and may stop earlier.
+  Quasi-Newton `LBFGSSolver` and `BFGSSolver` expose optional traced `eps_f` for the signed
+  Armijo cushion; `ProximalGradient` and `PANOCPlus` use the cited `ProximalAlgorithms.jl`
+  (`src/utilities/fb_tools.jl:45,54` and `src/algorithms/panocplus.jl:179-180,217-218` at
+  `84b85b548`) `10 * eps * (1 + |f|)` IEEE-754 backtracking/FBE tolerances. Removed ad-hoc
+  `STALLED_SUCCESS` heuristics (`4*eps`, `2*eps`, `_STALL_FLOOR_MAX_RATIO`,
   `_BACKTRACK_ROUNDOFF_CUSHION`, L-BFGS `64*eps` ULP stall, BFGS `_cauchy_termination`, and
   variational Adam `stalled_at_eps`) so stagnation always reports `Status.STALLED` rather than
   success.
