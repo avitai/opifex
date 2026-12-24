@@ -1072,10 +1072,19 @@ def test_stiff_ode_final_norm_at_zero_is_nan_free_under_debug_nans() -> None:
 
 
 def test_chord_newton_default_atol_not_floored_by_eps_matching_scipy() -> None:
-    """``ChordNewtonConfig.resolve_tolerances`` floors ``rtol`` at ``100 * eps`` only."""
+    """Default ``atol`` is ``max(1e-8, 100 * eps)`` while explicit ``atol`` is never floored."""
+    eps32 = float(jnp.finfo(jnp.float32).eps)
     rtol32, atol32 = stiff_mod.ChordNewtonConfig().resolve_tolerances(jnp.dtype(jnp.float32))
-    assert atol32 == jnp.float32(1e-8)
-    assert rtol32 == jnp.float32(100.0 * float(jnp.finfo(jnp.float32).eps))
+    assert rtol32 == jnp.float32(100.0 * eps32)
+    assert atol32 == jnp.float32(100.0 * eps32)
+    with jax.enable_x64(True):
+        rtol64, atol64 = stiff_mod.ChordNewtonConfig().resolve_tolerances(jnp.dtype(jnp.float64))
+        assert rtol64 == jnp.float64(1e-6)
+        assert atol64 == jnp.float64(1e-8)
+    _, explicit_atol32 = stiff_mod.ChordNewtonConfig(atol=1e-12).resolve_tolerances(
+        jnp.dtype(jnp.float32)
+    )
+    assert explicit_atol32 == jnp.float32(1e-12)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])

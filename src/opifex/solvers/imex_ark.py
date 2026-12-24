@@ -551,7 +551,7 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
 
     Default ``newton_iterations=10`` matches Diffrax and OrdinaryDiffEq.jl; default
     ``newton_rtol`` defaults to ``max(1e-6, 100 * eps)`` (SciPy ``validate_tol``) and
-    ``newton_atol`` defaults to ``1e-8`` with no ``eps`` floor.
+    ``newton_atol`` defaults to ``max(1e-8, 100 * eps)`` (explicit values are never floored).
     Unconverged chord-Newton stages propagate ``NaN`` tangents on the failing lane
     (isolated per lane under :func:`jax.vmap`), following
     :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
