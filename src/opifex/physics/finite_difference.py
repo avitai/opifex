@@ -25,18 +25,15 @@ References:
       199(2), 503-540.
 """
 
-from __future__ import annotations
-
 import math
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
+from jax import Array
+from jax.typing import DTypeLike
 
 
-if TYPE_CHECKING:
-    from jax import Array
-    from jax.typing import DTypeLike
+_VALID_DIRICHLET_FACES: frozenset[str] = frozenset({"x-", "x+", "z-", "z+"})
 
 
 # Mattsson & Nordström (2004) SBP-4-2 homogeneous Neumann boundary rows (4x6),
@@ -130,26 +127,60 @@ def _d2_sbp4_axis1(u: Array, h: float) -> Array:
     return jnp.concatenate((left, interior, right), axis=1) * inv_h2
 
 
-def laplacian_sbp4(u: Array, dx: float, dz: float) -> Array:
-    """Compute the 4th-order Mattsson–Nordström (2004) SBP-4-2 Neumann 2D Laplacian.
+def _validate_dirichlet_faces(dirichlet_faces: tuple[str, ...]) -> frozenset[str]:
+    """Validate static Dirichlet face names and return them as a frozenset."""
+    if not isinstance(dirichlet_faces, tuple):
+        raise TypeError(
+            "dirichlet_faces must be a tuple of face names from ('x-', 'x+', 'z-', 'z+'); "
+            f"got {type(dirichlet_faces).__name__}."
+        )
+    invalid = [face for face in dirichlet_faces if face not in _VALID_DIRICHLET_FACES]
+    if invalid:
+        raise ValueError(
+            f"dirichlet_faces entries must be in {sorted(_VALID_DIRICHLET_FACES)}; got {invalid}."
+        )
+    return frozenset(dirichlet_faces)
+
+
+def laplacian_sbp4(
+    u: Array,
+    dx: float,
+    dz: float,
+    *,
+    dirichlet_faces: tuple[str, ...] = (),
+) -> Array:
+    """Compute the 4th-order Mattsson-Nordstrom (2004) SBP-4-2 2D Laplacian.
 
     Uses fused ``4 x 6`` boundary matrix multiplies with ``jax.lax.Precision.HIGHEST``
     and direct axis-1 slicing (zero full-grid transposes) while preserving exact
     ``H``-self-adjointness (``H L = (H L)^T <= 0`` for ``H`` from
-    :func:`sbp4_norm_weights`), constant nullspace, spectral radius ``<= 16/3`` per
-    axis, and 4th-order global convergence even when ``u'''(x_b) != 0``.
+    :func:`sbp4_norm_weights`), constant nullspace on Neumann faces, spectral radius
+    ``<= 16/3`` per axis, and 4th-order global convergence even when ``u'''(x_b) != 0``.
+
+    When ``dirichlet_faces`` is non-empty, homogeneous or held Dirichlet conditions
+    are imposed strongly by injection (Gao 2023, SIAM J. Sci. Comput. 45(5) B731,
+    Section 2.3, Eqs. 15-16): the SBP-4-2 boundary rows 1 to 3 remain intact acting
+    on the held boundary values, while output rows/columns on the selected Dirichlet
+    faces are zeroed so the reduced operator ``H L`` on non-Dirichlet nodes is
+    symmetric negative definite without increasing the spectral radius.
 
     Args:
         u: 2D array of shape ``(nx, nz)`` with ``nx >= 8`` and ``nz >= 8``.
         dx: Positive grid spacing along axis 0.
         dz: Positive grid spacing along axis 1.
+        dirichlet_faces: Static tuple of Dirichlet face identifiers chosen from
+            ``"x-"`` (axis 0, index 0), ``"x+"`` (axis 0, index -1), ``"z-"``
+            (axis 1, index 0), and ``"z+"`` (axis 1, index -1). Defaults to ``()``
+            (homogeneous Neumann on all four faces).
 
     Returns:
-        Discrete SBP-4-2 Neumann Laplacian with the same shape and dtype as ``u``.
+        Discrete SBP-4-2 Laplacian with the same shape and dtype as ``u``.
 
     Raises:
-        TypeError: If ``u`` does not have a floating or complex dtype.
-        ValueError: If ``u`` is not 2D, has any dimension ``< 8``, or ``dx``/``dz`` <= 0.
+        TypeError: If ``u`` does not have a floating or complex dtype, or if
+            ``dirichlet_faces`` is not a tuple.
+        ValueError: If ``u`` is not 2D, has any dimension ``< 8``, ``dx``/``dz`` <= 0,
+            or ``dirichlet_faces`` contains an unknown face name.
     """
     if not jnp.issubdtype(u.dtype, jnp.inexact):
         raise TypeError(f"laplacian_sbp4 requires a floating or complex dtype, got {u.dtype}.")
@@ -159,7 +190,20 @@ def laplacian_sbp4(u: Array, dx: float, dz: float) -> Array:
         raise ValueError(f"laplacian_sbp4 requires shape >= (8, 8); got {u.shape}.")
     _validate_positive_spacing("dx", dx)
     _validate_positive_spacing("dz", dz)
-    return _d2_sbp4_axis0(u, dx) + _d2_sbp4_axis1(u, dz)
+    faces = _validate_dirichlet_faces(dirichlet_faces)
+    lap = _d2_sbp4_axis0(u, dx) + _d2_sbp4_axis1(u, dz)
+    if not faces:
+        return lap
+    zero = jnp.zeros((), dtype=u.dtype)
+    if "x-" in faces:
+        lap = lap.at[0, :].set(zero)
+    if "x+" in faces:
+        lap = lap.at[-1, :].set(zero)
+    if "z-" in faces:
+        lap = lap.at[:, 0].set(zero)
+    if "z+" in faces:
+        lap = lap.at[:, -1].set(zero)
+    return lap
 
 
 def _d2_symmetric_axis0(u: Array, h: float) -> Array:
