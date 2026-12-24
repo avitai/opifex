@@ -1098,3 +1098,52 @@ def test_optional_mpax_backend_parity_and_infeasibility() -> None:
             condition=1.0,
             what="MPAX m=0 box LP primal",
         )
+
+
+def test_pdhg_power_iteration_handles_nullspace_aligned_constraints_and_hessian() -> None:
+    """PDHG solves QPs whose eq_matrix or quadratic annihilates [1, 2, ..., n]."""
+    with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        # A = [[1, 1, -1]] satisfies A @ [1, 2, 3] == 0 identically (exact 1D soft-CBF equality).
+        q_mat = jnp.zeros((3, 3), dtype=jnp.float64).at[0, 0].set(1.0)
+        lin = jnp.array([-2.0, 0.0, 10.0], dtype=jnp.float64)
+        a_mat = jnp.array([[1.0, 1.0, -1.0]], dtype=jnp.float64)
+        b_vec = jnp.array([1.0], dtype=jnp.float64)
+        lower = jnp.array([-jnp.inf, 0.0, 0.0], dtype=jnp.float64)
+        upper = jnp.array([jnp.inf, jnp.inf, jnp.inf], dtype=jnp.float64)
+
+        sol = solve_qp(
+            QuadraticProgram(
+                quadratic=q_mat,
+                linear=lin,
+                eq_matrix=a_mat,
+                eq_rhs=b_vec,
+                lower=lower,
+                upper=upper,
+            ),
+            _pdhg_method(kkt_reg=0.0, polish=False),
+        )
+        assert bool(is_successful(sol.status))
+        accuracy.assert_forward_error(
+            sol.fields["primal"],
+            jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64),
+            condition=10.0,
+            what="PDHG primal for A=[[1, 1, -1]] without polish",
+        )
+
+        # Symmetric rank-1 Hessian Q = v v^T with v = [1, 1, -1] also annihilates [1, 2, 3].
+        v = jnp.array([1.0, 1.0, -1.0], dtype=jnp.float64)
+        q_null = jnp.outer(v, v)
+        a_empty, b_empty = _empty_eq(3)
+        sol_q = solve_qp(
+            QuadraticProgram(
+                quadratic=q_null,
+                linear=jnp.array([0.0, 0.0, 0.0], dtype=jnp.float64),
+                eq_matrix=a_empty,
+                eq_rhs=b_empty,
+                lower=jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64),
+                upper=jnp.array([2.0, 2.0, 2.0], dtype=jnp.float64),
+            ),
+            _pdhg_method(polish=False),
+        )
+        assert bool(is_successful(sol_q.status))
+        assert float(jnp.abs(jnp.dot(v, sol_q.fields["primal"]))) <= 1e-5

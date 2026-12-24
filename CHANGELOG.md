@@ -65,6 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.solvers.qp._pdhg`: seeded spectral-norm power iteration from the largest-norm
+  row paired with a harmonic row mixture instead of `[1, 2, ..., n]`, preventing zero
+  norm estimates and step-size divergence when `eq_matrix` or `quadratic` annihilates
+  `[1, 2, ..., n]` (for example `[[1, 1, -1]]`).
 - `opifex.physics.spectral.etdrk`: preserve complex Kassam-Trefethen contour means and cast
   all six `ETDRK4Coefficients` fields to `linear_operator.dtype` whenever `linear_operator`
   is complex (taking `jnp.real` only for real-valued operators, matching FourierFlows.jl
