@@ -24,8 +24,6 @@ References:
       *Geophysics* 72(5), SM155-SM167.
 """
 
-from __future__ import annotations
-
 import math
 from dataclasses import dataclass
 
@@ -34,12 +32,23 @@ import jax.numpy as jnp
 from jax import Array
 from jax.typing import DTypeLike
 
+from opifex.physics.boundary import BoundaryFace, validate_boundary_faces
 
-def _rim_integer_distance(n: int, *, skip_low: bool = False) -> Array:
+
+def _rim_integer_distance(
+    n: int,
+    *,
+    skip_low: bool = False,
+    skip_high: bool = False,
+) -> Array:
     """Return integer cell distance from the nearest absorbing boundary."""
     idx = jnp.arange(n, dtype=jnp.int32)
     dist_hi = jnp.int32(n - 1) - idx
-    return dist_hi if skip_low else jnp.minimum(idx, dist_hi)
+    if skip_low:
+        return dist_hi
+    if skip_high:
+        return idx
+    return jnp.minimum(idx, dist_hi)
 
 
 def _normalized_rim_distance(
@@ -48,29 +57,16 @@ def _normalized_rim_distance(
     *,
     dtype: jnp.dtype,
     skip_low: bool = False,
+    skip_high: bool = False,
 ) -> Array:
     """Return normalized depth ``q in [0, 1]`` inside boundary rim (0 in interior, 1 at edge)."""
-    if width <= 0:
+    if width <= 0 or (skip_low and skip_high):
         return jnp.zeros((n,), dtype=dtype)
-    dist = _rim_integer_distance(n, skip_low=skip_low)
+    dist = _rim_integer_distance(n, skip_low=skip_low, skip_high=skip_high)
     zero = jnp.zeros((), dtype=dtype)
     w_arr = jnp.asarray(float(width), dtype=dtype)
     in_rim = dist <= width
     return jnp.where(in_rim, (w_arr - dist.astype(dtype)) / w_arr, zero)
-
-
-def _normalize_free_surface_axes(
-    free_surface_axes: tuple[int, ...],
-    ndim: int,
-) -> set[int]:
-    """Normalize negative axis indices and validate bounds for an ``ndim``-D grid."""
-    normalized: set[int] = set()
-    for ax in free_surface_axes:
-        norm_ax = ax + ndim if ax < 0 else ax
-        if norm_ax < 0 or norm_ax >= ndim:
-            raise ValueError(f"free_surface_axes entry {ax} out of bounds for {ndim}D shape.")
-        normalized.add(norm_ax)
-    return normalized
 
 
 def _validate_finite_bound(name: str, val: float, lower: float, *, strict: bool = False) -> None:
@@ -85,15 +81,15 @@ def _validate_cerjan_args(
     shape: tuple[int, ...],
     width: int,
     decay: float,
-    free_surface_axes: tuple[int, ...],
-) -> set[int]:
-    """Validate Cerjan sponge inputs and return normalized free-surface axis indices."""
+    free_surface_faces: tuple[BoundaryFace, ...],
+) -> frozenset[BoundaryFace]:
+    """Validate Cerjan sponge inputs and return normalized free-surface faces."""
     if not shape or any(dim <= 0 for dim in shape):
         raise ValueError(f"shape must be a non-empty tuple of positive ints; got {shape}.")
     if width < 0:
         raise ValueError(f"width must be >= 0; got {width}.")
     _validate_finite_bound("decay", decay, 0.0)
-    return _normalize_free_surface_axes(free_surface_axes, len(shape))
+    return validate_boundary_faces(free_surface_faces, len(shape), name="free_surface_faces")
 
 
 def cerjan_sponge_profile(
@@ -101,7 +97,7 @@ def cerjan_sponge_profile(
     width: int,
     decay: float = 0.015,
     *,
-    free_surface_axes: tuple[int, ...] = (),
+    free_surface_faces: tuple[BoundaryFace, ...] = (),
     dtype: DTypeLike = jnp.float32,
 ) -> Array:
     r"""Build an ``N``-D Cerjan multiplicative Gaussian absorbing taper in ``(0, 1]``.
@@ -119,14 +115,15 @@ def cerjan_sponge_profile(
         shape: Spatial grid shape ``(n_0, ..., n_{D-1})``.
         width: Absorbing boundary width in grid cells (``0`` returns all ones).
         decay: Non-negative Cerjan Gaussian decay constant (typical value ``0.015``).
-        free_surface_axes: Optional axis indices whose low-index boundary (``idx = 0``)
-            is left undamped (e.g. a free top surface).
+        free_surface_faces: Static tuple of :class:`~opifex.physics.BoundaryFace`
+            identifiers whose boundary rims are left undamped (supporting both
+            low-index ``side=-1`` and high-index ``side=1`` faces).
         dtype: Output floating-point dtype.
 
     Returns:
         Multiplicative taper array of shape ``shape`` with entries in ``(0, 1]``.
     """
-    normalized_free = _validate_cerjan_args(shape, width, decay, free_surface_axes)
+    normalized_free = _validate_cerjan_args(shape, width, decay, free_surface_faces)
     ndim = len(shape)
 
     target_dtype = jnp.dtype(dtype)
@@ -138,7 +135,11 @@ def cerjan_sponge_profile(
     exponent = jnp.zeros(shape, dtype=target_dtype)
     for axis, dim in enumerate(shape):
         q = _normalized_rim_distance(
-            dim, width, dtype=target_dtype, skip_low=(axis in normalized_free)
+            dim,
+            width,
+            dtype=target_dtype,
+            skip_low=(BoundaryFace(axis, -1) in normalized_free),
+            skip_high=(BoundaryFace(axis, 1) in normalized_free),
         )
         # Guard q > 0 before multiplying by scale so large (decay * width) in float16
         # cannot produce inf * 0 = NaN in the undamped interior.

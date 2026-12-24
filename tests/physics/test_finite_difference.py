@@ -12,6 +12,8 @@ from substrax.testing.accuracy import assert_forward_error
 from substrax.testing.compiles import expect_compiles
 
 from opifex.physics import (
+    BoundaryFace,
+    cerjan_sponge_profile,
     laplacian_4th,
     laplacian_sbp4,
     sbp4_norm_weights,
@@ -164,7 +166,12 @@ def test_laplacian_sbp4_dirichlet_face_reproduces_quadratic_and_fourth_order() -
         x = jnp.linspace(0.0, 1.0, n, dtype=jnp.float64)
         u_1d = x * (1.0 - x)
         u_2d = jnp.broadcast_to(u_1d[:, None], (n, 8))
-        lap = laplacian_sbp4(u_2d, h, 1.0, dirichlet_faces=("x-", "x+"))
+        lap = laplacian_sbp4(
+            u_2d,
+            h,
+            1.0,
+            dirichlet_faces=(BoundaryFace(0, -1), BoundaryFace(0, 1)),
+        )
         assert bool(jnp.all(lap[0, :] == 0.0))
         assert bool(jnp.all(lap[-1, :] == 0.0))
         bound = (
@@ -177,12 +184,12 @@ def test_laplacian_sbp4_dirichlet_face_reproduces_quadratic_and_fourth_order() -
         assert float(jnp.max(jnp.abs(lap[1:-1, :] - (-2.0)))) <= bound
 
         # 2. Reduced H * L is symmetric negative definite with no spectral-radius penalty.
-        def _apply_1d(vec: jax.Array, faces: tuple[str, ...]) -> jax.Array:
+        def _apply_1d(vec: jax.Array, faces: tuple[BoundaryFace, ...]) -> jax.Array:
             field = jnp.broadcast_to(vec[:, None], (vec.shape[0], 8))
             return laplacian_sbp4(field, h, 1.0, dirichlet_faces=faces)[:, 0]
 
         op_dir = np.asarray(
-            jax.jacfwd(lambda v: _apply_1d(v, ("x-",)))(jnp.zeros((n,), jnp.float64))
+            jax.jacfwd(lambda v: _apply_1d(v, (BoundaryFace(0, -1),)))(jnp.zeros((n,), jnp.float64))
         )
         op_neu = np.asarray(jax.jacfwd(lambda v: _apply_1d(v, ()))(jnp.zeros((n,), jnp.float64)))
         h_w = np.asarray(sbp4_norm_weights(n, h, dtype=jnp.float64))
@@ -209,7 +216,12 @@ def test_laplacian_sbp4_dirichlet_face_reproduces_quadratic_and_fourth_order() -
 
             def _op(v: jax.Array, h_val: float = hg) -> jax.Array:
                 field = jnp.broadcast_to(v[:, None], (v.shape[0], 8))
-                return laplacian_sbp4(field, h_val, 1.0, dirichlet_faces=("x-", "x+"))[:, 0]
+                return laplacian_sbp4(
+                    field,
+                    h_val,
+                    1.0,
+                    dirichlet_faces=(BoundaryFace(0, -1), BoundaryFace(0, 1)),
+                )[:, 0]
 
             l_mat = jax.jacfwd(_op)(jnp.zeros((n_grid,), dtype=jnp.float64))
             u_int = jnp.linalg.solve(l_mat[1:-1, 1:-1], u_xx[1:-1])
@@ -230,7 +242,12 @@ def test_laplacian_sbp4_dirichlet_faces_transforms_all_faces_and_validation() ->
         rng = np.random.default_rng(71)
         u = jnp.asarray(rng.standard_normal((12, 10)), dtype=jnp.float64)
         v = jnp.asarray(rng.standard_normal((12, 10)), dtype=jnp.float64)
-        faces = ("x-", "x+", "z-", "z+")
+        faces = (
+            BoundaryFace(0, -1),
+            BoundaryFace(0, 1),
+            BoundaryFace(1, -1),
+            BoundaryFace(1, 1),
+        )
 
         jitted = jax.jit(lambda a: laplacian_sbp4(a, 0.25, 0.5, dirichlet_faces=faces))
         out_1 = jitted(u)
@@ -252,7 +269,9 @@ def test_laplacian_sbp4_dirichlet_faces_transforms_all_faces_and_validation() ->
 
         # vmap, grad, jvp, and scan compatibility.
         batch = jnp.stack((u, v), axis=0)
-        batched = jax.vmap(lambda a: laplacian_sbp4(a, 0.25, 0.5, dirichlet_faces=("z-",)))(batch)
+        batched = jax.vmap(
+            lambda a: laplacian_sbp4(a, 0.25, 0.5, dirichlet_faces=(BoundaryFace(1, -1),))
+        )(batch)
         assert bool(jnp.all(batched[:, :, 0] == 0.0))
 
         def _loss(a: jax.Array) -> jax.Array:
@@ -272,13 +291,70 @@ def test_laplacian_sbp4_dirichlet_faces_transforms_all_faces_and_validation() ->
         )
 
         def _scan_step(carry: jax.Array, _: jax.Array) -> tuple[jax.Array, jax.Array]:
-            nxt = carry + 1e-3 * laplacian_sbp4(carry, 0.25, 0.5, dirichlet_faces=("z-",))
+            nxt = carry + 1e-3 * laplacian_sbp4(
+                carry, 0.25, 0.5, dirichlet_faces=(BoundaryFace(1, -1),)
+            )
             return nxt, nxt[0, 0]
 
         final_u, _ = jax.lax.scan(_scan_step, u, jnp.arange(4))
         assert bool(jnp.array_equal(final_u[:, 0], u[:, 0]))
 
     with pytest.raises(ValueError, match="dirichlet_faces"):
-        laplacian_sbp4(jnp.ones((8, 8)), 1.0, 1.0, dirichlet_faces=("y-",))
+        laplacian_sbp4(jnp.ones((8, 8)), 1.0, 1.0, dirichlet_faces=(BoundaryFace(2, -1),))
     with pytest.raises(TypeError, match="tuple"):
-        laplacian_sbp4(jnp.ones((8, 8)), 1.0, 1.0, dirichlet_faces="x-")  # type: ignore[arg-type]
+        laplacian_sbp4(
+            jnp.ones((8, 8)),
+            1.0,
+            1.0,
+            dirichlet_faces=BoundaryFace(0, -1),  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match="BoundaryFace"):
+        laplacian_sbp4(
+            jnp.ones((8, 8)),
+            1.0,
+            1.0,
+            dirichlet_faces=("x-",),  # type: ignore[arg-type]
+        )
+
+
+def test_boundary_face_shared_between_sponge_and_sbp4_and_rejects_invalid() -> None:
+    """One BoundaryFace configures matching undamped sponge and zeroed SBP-4-2 rows."""
+    rng = np.random.default_rng(103)
+    with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        field = jnp.asarray(rng.standard_normal((24, 24)), dtype=jnp.float64)
+
+        for free_face in (
+            BoundaryFace(0, -1),
+            BoundaryFace(0, 1),
+            BoundaryFace(1, -1),
+            BoundaryFace(1, 1),
+        ):
+            taper = cerjan_sponge_profile(
+                field.shape,
+                width=6,
+                decay=0.015,
+                free_surface_faces=(free_face,),
+                dtype=jnp.float64,
+            )
+            lap = laplacian_sbp4(field, 0.5, 0.5, dirichlet_faces=(free_face,))
+            idx = 0 if free_face.side == -1 else -1
+            opp = -1 if free_face.side == -1 else 0
+            if free_face.axis == 0:
+                assert bool(jnp.array_equal(taper[idx, 6:18], jnp.ones((12,), dtype=jnp.float64)))
+                assert float(taper[opp, 12]) < 1.0
+                assert bool(jnp.all(lap[idx, :] == 0.0))
+                assert float(jnp.max(jnp.abs(lap[opp, :]))) > 0.0
+            else:
+                assert bool(jnp.array_equal(taper[6:18, idx], jnp.ones((12,), dtype=jnp.float64)))
+                assert float(taper[12, opp]) < 1.0
+                assert bool(jnp.all(lap[:, idx] == 0.0))
+                assert float(jnp.max(jnp.abs(lap[:, opp]))) > 0.0
+
+    with pytest.raises(ValueError, match="axis"):
+        BoundaryFace(-1, -1)
+    with pytest.raises(ValueError, match="side"):
+        BoundaryFace(0, 0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="axis"):
+        BoundaryFace(True, -1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="side"):
+        BoundaryFace(0, True)  # type: ignore[arg-type]
