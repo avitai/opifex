@@ -77,47 +77,61 @@ class _PDHGState(struct.PyTreeNode):
 
 
 def _estimate_matrix_norm(matrix: jax.Array, n_iters: int = _POWER_ITER_SWEEPS) -> jax.Array:
-    """Estimate spectral norm ``||matrix||_2`` via ``n_iters`` power-iteration sweeps."""
+    """Estimate spectral norm ``||matrix||_2`` via 2-vector block power iteration.
+
+    Starts from the largest-norm row (provably outside ``ker(matrix)`` for every
+    nonzero matrix) paired with a harmonic row mixture ``matrix.T @ (1 / (1..m))``.
+    """
     dtype = matrix.dtype
     if matrix.size == 0:
         return jnp.asarray(0.0, dtype=dtype)
-    n_cols = matrix.shape[1]
     tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
-    # Deterministic non-uniform start vector avoids nullspace cancellation on +/- symmetric rows.
-    idx = jnp.arange(1, n_cols + 1, dtype=dtype)
-    init_v = idx / jnp.linalg.norm(idx)
+    one = jnp.asarray(1.0, dtype=dtype)
+    row_sq = jnp.sum(matrix * matrix, axis=1)
+    v_row = matrix[jnp.argmax(row_sq)]
+    v_row = v_row / jnp.maximum(safe_norm(v_row), tiny)
+    weights = one / jnp.arange(1, matrix.shape[0] + 1, dtype=dtype)
+    v_mix = matrix.T @ weights
+    v_mix = v_mix / jnp.maximum(safe_norm(v_mix), tiny)
+    init_v = jnp.stack((v_row, v_mix), axis=1)
 
     def _step(vec: jax.Array, _: None) -> tuple[jax.Array, None]:
-        """Apply ``matrix.T @ (matrix @ vec)`` and normalize."""
+        """Apply ``matrix.T @ (matrix @ vec)`` and column-normalize."""
         mv = matrix @ vec
         mtmv = matrix.T @ mv
-        norm = jnp.linalg.norm(mtmv)
-        return mtmv / jnp.maximum(norm, tiny), None
+        norms = safe_norm(mtmv, axis=0, keepdims=True)
+        return mtmv / jnp.maximum(norms, tiny), None
 
     v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=n_iters)
     mv_final = matrix @ v_final
-    return jax.lax.stop_gradient(jnp.sqrt(jnp.maximum(jnp.dot(mv_final, mv_final), 0.0)))
+    return jax.lax.stop_gradient(jnp.max(safe_norm(mv_final, axis=0)))
 
 
 def _estimate_symmetric_norm(matrix: jax.Array, n_iters: int = _POWER_ITER_SWEEPS) -> jax.Array:
-    """Estimate spectral norm ``||Q||_2`` of symmetric PSD ``Q`` via power iteration."""
+    """Estimate spectral norm ``||Q||_2`` of symmetric PSD ``Q`` via 2-vector power iteration."""
     dtype = matrix.dtype
     if matrix.size == 0:
         return jnp.asarray(0.0, dtype=dtype)
     n_vars = matrix.shape[0]
     tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
-    idx = jnp.arange(1, n_vars + 1, dtype=dtype)
-    init_v = idx / jnp.linalg.norm(idx)
+    one = jnp.asarray(1.0, dtype=dtype)
+    row_sq = jnp.sum(matrix * matrix, axis=1)
+    v_row = matrix[jnp.argmax(row_sq)]
+    v_row = v_row / jnp.maximum(safe_norm(v_row), tiny)
+    weights = one / jnp.arange(1, n_vars + 1, dtype=dtype)
+    v_mix = matrix @ weights
+    v_mix = v_mix / jnp.maximum(safe_norm(v_mix), tiny)
+    init_v = jnp.stack((v_row, v_mix), axis=1)
 
     def _step(vec: jax.Array, _: None) -> tuple[jax.Array, None]:
-        """Apply ``Q @ vec`` and normalize."""
+        """Apply ``Q @ vec`` and column-normalize."""
         qv = matrix @ vec
-        norm = jnp.linalg.norm(qv)
-        return qv / jnp.maximum(norm, tiny), None
+        norms = safe_norm(qv, axis=0, keepdims=True)
+        return qv / jnp.maximum(norms, tiny), None
 
     v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=n_iters)
     qv_final = matrix @ v_final
-    return jax.lax.stop_gradient(jnp.linalg.norm(qv_final))
+    return jax.lax.stop_gradient(jnp.max(safe_norm(qv_final, axis=0)))
 
 
 def _step_sizes(
