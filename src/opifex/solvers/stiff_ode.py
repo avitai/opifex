@@ -320,11 +320,13 @@ class ChordNewtonConfig:
             :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
         rtol: Optional relative state tolerance (defaults to ``max(1e-6, 100 * eps)``,
             matching SciPy ``validate_tol``, ``scipy/integrate/_ivp/common.py:47-51``).
-        atol: Optional absolute state tolerance (defaults to ``max(1e-8, 100 * eps)``
-            so the unit-scale stopping threshold ``effective_kappa * atol >= 10 * u``
-            remains reachable above single-precision roundoff per Hairer & Wanner
-            (1996, §IV.8, p. 121); explicit ``atol`` values are never floored,
-            matching SciPy ``validate_tol``, ``scipy/integrate/_ivp/common.py:57-58``).
+        atol: Optional absolute state tolerance (defaults to ``max(1e-8, 100 * eps)``;
+            derived for unit-scale components from Hairer & Wanner (1996, §IV.8, p. 121)
+            ``fnewt = max(10 * uround / rtol, min(0.03, rtol ** 0.5))`` (SciPy
+            ``_ivp/radau.py:315``, ``_ivp/bdf.py:217``) so the unit-scale stopping
+            threshold ``effective_kappa * atol >= 10 * u`` stays above ``real_dtype``
+            roundoff; explicit ``atol`` values are never floored, matching SciPy
+            ``validate_tol``, ``scipy/integrate/_ivp/common.py:57-58``).
         kappa: Hairer–Wanner contraction-rate stopping factor (default ``1e-2``).
     """
 
