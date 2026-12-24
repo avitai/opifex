@@ -221,7 +221,8 @@ def _contour_quadrature_condition(
     for g, abs_terms in integrands:
         num = np.mean(abs_terms, axis=0)
         den = np.abs(np.mean(g, axis=0))
-        conds.append(float(np.max(num / np.maximum(den, 1e-30))))
+        assert bool(np.all(den > 0.0)), "contour mean vanished for test operator"
+        conds.append(float(np.max(num / den)))
     return tuple(conds)  # type: ignore[return-value]
 
 
