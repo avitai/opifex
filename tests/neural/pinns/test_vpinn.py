@@ -16,9 +16,9 @@ import jax.numpy as jnp
 import pytest
 from flax import nnx
 
+from opifex.core.quadrature import gauss_legendre_quadrature
 from opifex.neural.pinns.vpinn import (
     create_vpinn,
-    gauss_legendre_quadrature,
     VPINN,
     VPINNConfig,
 )

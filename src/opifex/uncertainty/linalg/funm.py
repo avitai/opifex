@@ -32,16 +32,48 @@ References:
 """
 
 import functools
+import math
 from collections.abc import Callable
 from typing import cast
 
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
+import numpy as np
 
-from opifex.core.quadrature import gauss_legendre_nodes_weights
+from opifex.core.quadrature import gauss_kronrod_nodes_weights
 from opifex.linalg import safe_eigh
 from opifex.uncertainty.linalg.krylov import arnoldi_hessenberg, lanczos_tridiag
+
+
+_BERNSTEIN_RHO_TWO_TO_ONE = 3.0 + 2.0 * math.sqrt(2.0)
+
+
+@functools.lru_cache(maxsize=8)
+def _gauss_order_for_unit_roundoff(unit_roundoff_val: float) -> int:
+    """Derive base Gauss-Legendre order ``n`` from Trefethen ATAP Theorem 19.3 on ``[1, 2]``.
+
+    For ``f'(x) = 1/x`` on a 2:1 pole-adjacent interval ``[1, 2]`` (affine-mapped to
+    ``[-1, 1]`` as ``g(t) = 1 / (3 + t)`` with pole at ``t = -3`` and critical Bernstein
+    ellipse parameter ``rho_max = 3 + 2 sqrt(2)``), Trefethen (*Approximation Theory and
+    Approximation Practice*, Theorem 19.3) bounds the Gauss-Legendre error by
+
+        ``|I - G_n| <= (64 / (15 * (1 - rho^-2))) * M(rho) * rho^(-2n)``
+
+    for every ``1 < rho < rho_max``, where ``M(rho) = max_{z in E_rho} |1 / (3 + z)|
+    = 1 / (3 - (rho + rho^-1) / 2)`` and ``I = log(2)``. Returning the smallest ``n`` whose
+    minimized relative bound is ``<= u`` yields ``n = 3`` (bfloat16), ``4`` (float16),
+    ``6`` (float32), and ``12`` (float64), guaranteeing that the embedded Gauss rule ``G_n``
+    in the ``(G_n, K_{2n+1})`` Gauss-Kronrod pair reaches dtype precision on 2:1 pairs so
+    ``|Q_K - Q_G|`` does not falsely reject ``Q_K``.
+    """
+    rhos = np.linspace(1.1, _BERNSTEIN_RHO_TWO_TO_ONE - 1e-4, 2000)
+    m_rho = 1.0 / (3.0 - 0.5 * (rhos + 1.0 / rhos))
+    prefactor = (64.0 / (15.0 * (1.0 - rhos**-2))) * m_rho / math.log(2.0)
+    for n in range(1, 32):
+        if float(np.min(prefactor * (rhos ** (-2 * n)))) <= unit_roundoff_val:
+            return n
+    return 32
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
@@ -113,17 +145,20 @@ def _loewner_kernel(
     ``arctanh`` / Taylor kernel), :func:`jax.numpy.sqrt` (``1 / (sqrt(a) + sqrt(b))``),
     and :func:`jax.numpy.exp` (``exp(hi) * (-expm1(-(hi - lo))) / (hi - lo)``).
 
-    For arbitrary user-supplied scalar functions, evaluates the Hermite-Genocchi integral
-    ``f[a, b] = integral_0^1 f'(a + s(b - a)) ds`` via Gauss-Legendre quadrature on
-    ``jax.grad(matfun)`` whenever either subtraction ``f(a) - f(b)`` or ``a - b`` has
-    condition number above 8 (``tau = 0.125``, losing at most 3 bits on well-conditioned
-    wide pairs where the direct divided difference ``(f(a) - f(b)) / (a - b)`` is used).
-    The static node count is derived from the Bernstein-ellipse remainder ``rho^(-2k) <= u``
-    for a 2:1 pole-adjacent pair (``rho = (sqrt(2) + 1)/(sqrt(2) - 1) = 5.828``): ``k = 8``
-    in ``float32`` (``5.828^-16 = 5.7e-13 << u32``) and ``k = 16`` in ``float64``
-    (``5.828^-32 = 3.2e-25 << u64``).
+    For arbitrary user-supplied scalar functions, evaluates both the direct divided
+    difference ``(f(a) - f(b)) / (a - b)`` and the Hermite-Genocchi integral
+    ``f[a, b] = integral_0^1 f'(a + s(b - a)) ds`` via a cached ``float64`` Gauss-Kronrod
+    ``(G_n, K_{2n+1})`` rule on ``jax.grad(matfun)``, with ``n`` derived from ``dtype``'s
+    unit roundoff via Trefethen (ATAP, Theorem 19.3) on ``1/x`` over ``[1, 2]``
+    (``n = 3, 4, 6, 12`` for ``bfloat16, float16, float32, float64``). Per pair, selects
+    the candidate with the smaller a-posteriori error estimate (QUADPACK; Piessens et al.
+    1983): the quotient rounding estimate ``e_d = u * (|f(a)| + |f(b)|) / |a - b|`` versus
+    the embedded Gauss-Kronrod error estimate ``e_q = |Q_K - Q_G|``, returning ``Q_K`` on
+    diagonal/equal pairs (where ``Q_K = f'(a)`` exactly).
     """
     dtype = eigvals.dtype
+    u_val = 0.5 * float(jnp.finfo(dtype).eps)
+    u = jnp.asarray(u_val, dtype=dtype)
     one = jnp.ones((), dtype=dtype)
     zero = jnp.zeros((), dtype=dtype)
     a = eigvals[:, None]
@@ -140,22 +175,22 @@ def _loewner_kernel(
 
     f_vals = matfun(eigvals)
     f_diff = f_vals[:, None] - f_vals[None, :]
-    tau = jnp.asarray(0.125, dtype=dtype)
-    well_f = jnp.abs(f_diff) >= tau * (jnp.abs(f_vals[:, None]) + jnp.abs(f_vals[None, :]))
-    well_x = jnp.abs(diff_lam) >= tau * (jnp.abs(a) + jnp.abs(b))
-    use_divdiff = well_f & well_x & (diff_lam != zero)
-    safe_diff = jnp.where(use_divdiff, diff_lam, one)
+    nonzero = diff_lam != zero
+    safe_diff = jnp.where(nonzero, diff_lam, one)
     div_diff = f_diff / safe_diff
+    e_d = u * (jnp.abs(f_vals[:, None]) + jnp.abs(f_vals[None, :])) / jnp.abs(safe_diff)
 
-    n_nodes = 16 if dtype == jnp.float64 else 8
-    xi_np, wi_np = gauss_legendre_nodes_weights(n_nodes)
-    s_nodes = jnp.asarray(0.5 * (xi_np + 1.0), dtype=dtype)
-    s_weights = jnp.asarray(0.5 * wi_np, dtype=dtype)
+    n_gauss = _gauss_order_for_unit_roundoff(u_val)
+    xk_np, wk_np, wge_np = gauss_kronrod_nodes_weights(n_gauss)
+    s_nodes = jnp.asarray(0.5 * (xk_np + 1.0), dtype=dtype)
+    w_kronrod = jnp.asarray(0.5 * wk_np, dtype=dtype)
+    w_err = jnp.asarray(0.5 * (wk_np - wge_np), dtype=dtype)
     scalar_grad = jax.grad(lambda s: jnp.sum(matfun(s)))
     pts = a[..., None] + (b - a)[..., None] * s_nodes[None, None, :]
     f_prime = jax.vmap(jax.vmap(jax.vmap(scalar_grad)))(pts)
-    quad = jnp.sum(f_prime * s_weights[None, None, :], axis=-1)
-    return jnp.where(use_divdiff, div_diff, quad)
+    q_kronrod = jnp.sum(f_prime * w_kronrod[None, None, :], axis=-1)
+    e_q = jnp.abs(jnp.sum(f_prime * w_err[None, None, :], axis=-1))
+    return jnp.where(nonzero & (e_d < e_q), div_diff, q_kronrod)
 
 
 def _sym_funm_jvp(
@@ -202,10 +237,11 @@ def dense_funm_sym_eigh(
     Computes ``U @ diag(matfun(eigvals)) @ U.T`` where ``eigvals, U`` are
     the eigenvalues and orthonormal eigenvectors of ``matrix``, using a
     first-order Daleckii-Krein divided-difference custom JVP with closed-form
-    kernels for ``jnp.log``, ``jnp.sqrt``, and ``jnp.exp`` and a relative
-    ``eps^(1/3)`` midpoint switch for arbitrary scalar functions so first-order
-    derivatives stay accurate across close and repeated eigenvalues. For
-    arbitrary-order derivatives of ``exp(A)``, use :func:`dense_funm_pade_exp`.
+    kernels for ``jnp.log``, ``jnp.sqrt``, and ``jnp.exp`` and an a-posteriori
+    Gauss-Kronrod versus direct divided-difference selector for arbitrary
+    scalar functions so first-order derivatives stay accurate across close,
+    repeated, and wide cancelling eigenvalue pairs. For arbitrary-order
+    derivatives of ``exp(A)``, use :func:`dense_funm_pade_exp`.
     """
     return _sym_funm_impl(matrix, matfun)
 

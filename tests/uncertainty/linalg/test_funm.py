@@ -18,8 +18,6 @@ import numpy as np
 import pytest
 from substrax.testing.accuracy import unit_roundoff
 
-from opifex.core.quadrature import gauss_legendre_nodes_weights
-from opifex.neural.pinns.vpinn import gauss_legendre_quadrature
 from opifex.uncertainty.linalg import (
     dense_funm_pade_exp,
     dense_funm_schur,
@@ -316,8 +314,10 @@ def test_dense_funm_sym_eigh_local_loewner_accuracy_across_scales(dtype: jnp.dty
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
-def test_dense_funm_sym_eigh_generic_gauss_legendre_and_shared_table(dtype: jnp.dtype) -> None:
-    """Generic Loewner Gauss-Legendre kernel matches 60-digit references near zero and wide gaps."""
+def test_dense_funm_sym_eigh_generic_gauss_kronrod_and_wide_cancelling_pairs(
+    dtype: jnp.dtype,
+) -> None:
+    """Generic Loewner Gauss-Kronrod selector is accurate on close, wide, and cancelling pairs."""
     with jax.enable_x64(True):
         u_round = unit_roundoff(dtype)
         probe2 = jnp.array([[0.0, 1.0], [1.0, 0.0]], dtype=dtype)
@@ -328,6 +328,15 @@ def test_dense_funm_sym_eigh_generic_gauss_legendre_and_shared_table(dtype: jnp.
         def _generic_log(x: jax.Array) -> jax.Array:
             return jnp.log(x)
 
+        def _entropy_integrand(x: jax.Array) -> jax.Array:
+            return x * jnp.log(x)
+
+        def _small_power(x: jax.Array) -> jax.Array:
+            return x ** jnp.asarray(0.01, dtype=x.dtype)
+
+        # Close pairs and wide exp pair where quadrature dominates or matches quotient:
+        # for exp, |f'(x)| = exp(x) <= max(|f'(a)|, |f'(b)|); each K_{2n+1} node evaluates
+        # exp(pt) within <= 2 u and weighted sum adds <= 4 u -> <= 8 u * max(|f'(a)|, |f'(b)|).
         for pair_vals in ([0.0, 1e-9], [1e-3, 1e-3 + 2e-8], [-100.0, 0.0]):
             mat_g = jnp.diag(jnp.asarray(pair_vals, dtype=dtype))
             _, df_g = jax.jvp(
@@ -339,9 +348,11 @@ def test_dense_funm_sym_eigh_generic_gauss_legendre_and_shared_table(dtype: jnp.
             ref_g = _decimal_divdiff(
                 float(ev_g[0]), float(ev_g[1]), lambda x: x.exp(), lambda x: x.exp()
             )
-            assert abs(float(df_g[0, 1]) - ref_g) / abs(ref_g) <= 16.0 * u_round
+            # For (-100, 0) quotient error is (|f(a)|+|f(b)|)/|a-b| * u + 3*|ref|*u = 4*|ref|*u;
+            # for close pairs K_{2n+1} sum error on positive exp(x) is <= 8 * u * |ref|.
+            assert abs(float(df_g[0, 1]) - ref_g) <= 8.0 * u_round * abs(ref_g)
 
-        # D3 (1e-8, 2e-8) and wide pole-adjacent ratio (1e-8, 1e-4).
+        # D3 (1e-8, 2e-8) and wide pole-adjacent (1e-8, 1e-4) for generic log:
         for pair_vals in ([1e-8, 2e-8], [1e-8, 1e-4]):
             mat_l = jnp.diag(jnp.asarray(pair_vals, dtype=dtype))
             _, df_l = jax.jvp(
@@ -350,22 +361,76 @@ def test_dense_funm_sym_eigh_generic_gauss_legendre_and_shared_table(dtype: jnp.
                 (probe2,),
             )
             ev_l = np.asarray(jnp.diag(mat_l), dtype=np.float64)
-            ref_l = _decimal_divdiff(
-                float(ev_l[0]),
-                float(ev_l[1]),
-                lambda x: x.ln(),
-                lambda x: decimal.Decimal(1) / x,
-            )
-            assert abs(float(df_l[0, 1]) - ref_l) / abs(ref_l) <= 16.0 * u_round
+            a_v, b_v = float(ev_l[0]), float(ev_l[1])
+            ref_l = _decimal_divdiff(a_v, b_v, lambda x: x.ln(), lambda x: decimal.Decimal(1) / x)
+            # Direct quotient rounding bound: (|log a| + |log b|) / |b - a| * 2u + 3 * |ref| * u
+            # (or 8 * u * |ref| when quadrature wins on 2:1 pair).
+            quot_bound = (
+                2.0 * (abs(np.log(a_v)) + abs(np.log(b_v))) / abs(b_v - a_v) + 3.0 * abs(ref_l)
+            ) * u_round
+            assert abs(float(df_l[0, 1]) - ref_l) <= max(quot_bound, 8.0 * u_round * abs(ref_l))
 
-        # Shared float64 leggauss table serves both funm and vpinn.gauss_legendre_quadrature.
-        xi64, wi64 = gauss_legendre_nodes_weights(8)
-        assert xi64.dtype == np.float64
-        assert wi64.dtype == np.float64
-        pts_vpinn, wts_vpinn = gauss_legendre_quadrature(8)
-        u32 = unit_roundoff(jnp.float32)
-        assert float(jnp.max(jnp.abs(pts_vpinn - jnp.asarray(xi64, dtype=jnp.float32)))) <= u32
-        assert float(jnp.max(jnp.abs(wts_vpinn - jnp.asarray(wi64, dtype=jnp.float32)))) <= u32
+        # Wide cancelling pairs from issue #153 re-check: x*log(x), x**0.01, and generic log
+        # at large magnitude where f(a) - f(b) cancels but |a - b| is wide so the direct
+        # divided difference is accurate to problem conditioning while fixed quadrature fails.
+        wide_cases = [
+            (
+                "x*log(x) (0.01, 0.953)",
+                _entropy_integrand,
+                (0.01, 0.953),
+                lambda d: d * d.ln(),
+                lambda d: d.ln() + decimal.Decimal(1),
+                3.0,
+            ),
+            (
+                "x*log(x) (0.05, 0.835)",
+                _entropy_integrand,
+                (0.05, 0.835),
+                lambda d: d * d.ln(),
+                lambda d: d.ln() + decimal.Decimal(1),
+                3.0,
+            ),
+            (
+                "x**0.01 (1, 1e5)",
+                _small_power,
+                (1.0, 1e5),
+                lambda d: d ** decimal.Decimal("0.01"),
+                lambda d: decimal.Decimal("0.01") * (d ** decimal.Decimal("-0.99")),
+                4.0,
+            ),
+            (
+                "generic log (1e6, 1e7)",
+                _generic_log,
+                (1e6, 1e7),
+                lambda d: d.ln(),
+                lambda d: decimal.Decimal(1) / d,
+                2.0,
+            ),
+        ]
+        for label, fn, pair_vals, f_dec, fp_dec, f_eval_u in wide_cases:
+            mat_w = jnp.diag(jnp.asarray(pair_vals, dtype=dtype))
+            _, df_w = jax.jvp(
+                lambda m, f=fn: dense_funm_sym_eigh(matrix=m, matfun=f),
+                (mat_w,),
+                (probe2,),
+            )
+            ev_w = np.asarray(jnp.diag(mat_w), dtype=np.float64)
+            a_v, b_v = float(ev_w[0]), float(ev_w[1])
+            ref_w = _decimal_divdiff(a_v, b_v, f_dec, fp_dec)
+            with decimal.localcontext() as ctx:
+                ctx.prec = 60
+                da = decimal.Decimal.from_float(a_v)
+                db = decimal.Decimal.from_float(b_v)
+                fa_abs, fb_abs = float(abs(f_dec(da))), float(abs(f_dec(db)))
+                fpa_abs, fpb_abs = float(abs(fp_dec(da))), float(abs(fp_dec(db)))
+            # First-order error bound of (f(b_hat) - f(a_hat)) / (b_hat - a_hat) through eigh:
+            # eigh perturbs each eigenvalue by <= u * max(|a|, |b|), contributing
+            # (|f'(a)| + |f'(b)|) * max(|a|, |b|) / |b - a| * u; evaluating f adds
+            # f_eval_u * (|f(a)| + |f(b)|) / |b - a| * u; subtraction and division add 3 * |ref| * u.
+            eig_pert = (fpa_abs + fpb_abs) * max(abs(a_v), abs(b_v)) / abs(b_v - a_v)
+            quot_pert = f_eval_u * (fa_abs + fb_abs) / abs(b_v - a_v)
+            bound_w = (eig_pert + quot_pert + 3.0 * abs(ref_w)) * u_round
+            assert abs(float(df_w[0, 1]) - ref_w) <= bound_w, f"{label} ({dtype}) exceeded bound"
 
 
 def test_funm_arnoldi_fwd_and_rev_ad_before_and_at_breakdown() -> None:

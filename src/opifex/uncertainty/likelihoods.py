@@ -17,9 +17,10 @@ import numpy as np
 from substrax.math import as_bool_mask, working_float_dtype
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
+from opifex.core.quadrature import gauss_legendre_nodes_weights
 
 
-_GL8_NODES_NP, _GL8_WEIGHTS_NP = np.polynomial.legendre.leggauss(8)
+_GL8_NODES_NP, _GL8_WEIGHTS_NP = gauss_legendre_nodes_weights(8)
 _GL8_HALF_WEIGHTS_NP = 0.5 * _GL8_WEIGHTS_NP
 _INTERVAL_QUADRATURE_CUTOFF: float = 0.5
 _MILLS_CF_CUTOFF: float = -4.0
