@@ -105,7 +105,8 @@ References for the SNGP predictive:
 from __future__ import annotations
 
 import dataclasses
-from typing import Protocol, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Protocol
 
 import jax
 import jax.numpy as jnp
@@ -115,10 +116,6 @@ from substrax.rng import DROPOUT_STREAM, stream_key
 from opifex.core.capabilities import DefaultStrategy, UQCapability
 from opifex.uncertainty.gp.svgp import predict_svgp, SVGPState
 from opifex.uncertainty.types import compose_method_metadata, MetadataItems, PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 # ---------------------------------------------------------------------------
