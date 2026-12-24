@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `factors_imag`), which invalidates saved checkpoints of that module.
 - `opifex.uncertainty.linalg.funm`: changed `funm_arnoldi` from taking a scalar `matfun` to a
   pluggable dense matrix function `dense_funm` (defaulting to GPU-safe `dense_funm_pade_exp`).
+- `opifex.core.solver.projections`: relocated the nine projection functions to canonical
+  `opifex.core.solver.projections` and deleted the `opifex.solvers.projections` re-export
+  module (`opifex.solvers` imports them directly from `opifex.core.solver.projections`).
 
 ### Added
 
