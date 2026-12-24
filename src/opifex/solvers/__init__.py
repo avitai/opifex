@@ -3,6 +3,17 @@
 Exports all unified solvers and wrappers.
 """
 
+from opifex.core.solver.projections import (
+    projection_box,
+    projection_halfspace,
+    projection_hyperplane,
+    projection_l1_ball,
+    projection_l2_ball,
+    projection_metric_simplex,
+    projection_simplex,
+    projection_weighted_mean,
+    projection_weighted_simplex,
+)
 from opifex.solvers._uq_capabilities import SOLVER_CAPABILITIES
 from opifex.solvers.hybrid import additive_hybrid
 from opifex.solvers.imex_ark import (
@@ -37,17 +48,6 @@ from opifex.solvers.pinn import (
     PINNResult,
     PINNSolver,
     poisson_residual,
-)
-from opifex.solvers.projections import (
-    projection_box,
-    projection_halfspace,
-    projection_hyperplane,
-    projection_l1_ball,
-    projection_l2_ball,
-    projection_metric_simplex,
-    projection_simplex,
-    projection_weighted_mean,
-    projection_weighted_simplex,
 )
 from opifex.solvers.proximal_gradient import (
     CompositeOptimizationProblem,
