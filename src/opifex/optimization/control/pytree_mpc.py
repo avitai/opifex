@@ -702,6 +702,25 @@ def _validate_mpc_inputs[U](
         _validate_control_horizon(fallback_controls, expected_horizon=config.horizon)
 
 
+def _apply_cbf_filter[S, U](
+    cbf_filter: Callable[[S, U], tuple[U, jax.Array]],
+    initial_state: S,
+    first_action: U,
+    fb_first: Any,
+    converged: jax.Array,
+) -> tuple[U, jax.Array]:
+    """Apply ``cbf_filter`` with optional fallback selection and fold convergence."""
+    if fb_first is not None:
+        safe_action, cbf_converged = select_converged_or_fallback(
+            lambda pair: cbf_filter(pair[0], pair[1]),
+            (initial_state, first_action),
+            fb_first,
+        )
+    else:
+        safe_action, cbf_converged = cbf_filter(initial_state, first_action)
+    return safe_action, jnp.logical_and(converged, jnp.asarray(cbf_converged, dtype=jnp.bool_))
+
+
 def solve_pytree_mpc[S, U](  # noqa: PLR0913
     initial_state: S,
     initial_controls: U,
@@ -758,11 +777,14 @@ def solve_pytree_mpc[S, U](  # noqa: PLR0913
         equality_constraint_fn: Optional smooth equality constraint
             ``(predicted_states_1_to_H, control_sequence) -> c`` enforcing ``c == 0``.
         fallback_controls: Optional safe fallback control sequence PyTree selected via
-            :func:`substrax.solver.select_converged_or_fallback` on non-convergence.
+            :func:`substrax.solver.select_converged_or_fallback` when the MPC solve fails,
+            with its leading action ``fallback_controls[0]`` also selected through
+            :func:`substrax.solver.select_converged_or_fallback` when ``cbf_filter`` fails.
         cbf_filter: Optional safety filter
             ``(initial_state, first_action) -> (safe_action, cbf_converged)`` applied to
             the receding-horizon action ``u_0*``, folding ``cbf_converged`` into
-            ``PyTreeMPCResult.converged``.
+            ``PyTreeMPCResult.converged`` and falling back to ``fallback_controls[0]``
+            when ``fallback_controls`` is provided and ``cbf_converged`` is ``False``.
 
     Returns:
         :class:`PyTreeMPCResult` containing receding-horizon action ``u_0*``, full optimal
@@ -827,11 +849,13 @@ def solve_pytree_mpc[S, U](  # noqa: PLR0913
 
     problem_args = (initial_state, control_bounds)
     solver_inputs = (initial_controls, initial_state, control_bounds)
+    fb_first: Any = None
     if fallback_controls is not None:
         inexact_dt = infer_inexact_dtype(initial_controls, problem_args)
         fb_controls_typed = jax.tree.map(
             lambda leaf: jnp.asarray(leaf, dtype=inexact_dt), fallback_controls
         )
+        fb_first = jax.tree.map(lambda leaf: leaf[0], fb_controls_typed)
         fb_duals: Any = None
         fb_viol: jax.Array | None = None
         if inequality_constraint_fn is not None or equality_constraint_fn is not None:
@@ -876,8 +900,9 @@ def solve_pytree_mpc[S, U](  # noqa: PLR0913
     obj_val = _ensure_scalar_cost(cost_fn(future_states, opt_controls))
     first_action = jax.tree.map(lambda leaf: leaf[0], opt_controls)
     if cbf_filter is not None:
-        first_action, cbf_converged = cbf_filter(initial_state, first_action)
-        converged = jnp.logical_and(converged, jnp.asarray(cbf_converged, dtype=jnp.bool_))
+        first_action, converged = _apply_cbf_filter(
+            cbf_filter, initial_state, first_action, fb_first, converged
+        )
     return PyTreeMPCResult(
         control_action=first_action,
         control_sequence=opt_controls,

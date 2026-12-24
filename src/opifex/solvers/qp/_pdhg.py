@@ -21,11 +21,14 @@ References:
     * Applegate, D., Hinder, O., Lu, H., & Lubin, M. (2023). "Faster first-order
       primal-dual methods for linear programming using restarts and sharpness."
       *Math. Program.* 201, 133-184.
+    * Kuczyński, J., & Woźniakowski, H. (1992). "Estimating the largest eigenvalue by the
+      power and Lanczos algorithms with a random start." *SIAM J. Matrix Anal. Appl.*
+      13(4), 1094-1122 (Theorem 4.1(a)).
     * Stellato, B., et al. (2020). "OSQP: An operator splitting solver for quadratic
       programs." *Math. Program. Comput.* 12, 637-672 (§5.2).
 """
 
-from __future__ import annotations
+import math
 
 import jax
 import jax.numpy as jnp
@@ -46,7 +49,11 @@ from opifex.solvers.qp._equilibration import (
 
 
 _STEP_SAFETY: float = 0.9
-_POWER_ITER_SWEEPS: int = 20
+# With rel_err = 0.04 on ||A||_2 and ||Q||_2, (1 - 0.04)^2 = 0.9216 > _STEP_SAFETY = 0.9,
+# so tau * (||Q||_2 + sigma * ||A||_2^2) <= 0.9 / 0.9216 = 0.9766 < 1 (Condat-Vu stability).
+_NORM_REL_ERROR: float = 0.04
+_NORM_FAILURE_PROB: float = 1e-4
+_NORM_SEED: int = 0
 _TERMINATION_EVAL_FREQ: int = 64
 _ARTIFICIAL_RESTART_THRESHOLD: float = 0.36
 _SUFFICIENT_REDUCTION: float = 0.2
@@ -76,62 +83,81 @@ class _PDHGState(struct.PyTreeNode):
     dual_infeasible: jax.Array
 
 
-def _estimate_matrix_norm(matrix: jax.Array, n_iters: int = _POWER_ITER_SWEEPS) -> jax.Array:
-    """Estimate spectral norm ``||matrix||_2`` via 2-vector block power iteration.
+def _power_method_failure_probability(
+    dim: int,
+    rel_eigen_err: float,
+    num_iters: int,
+) -> float:
+    """Return Kuczyński & Woźniakowski (1992, Theorem 4.1(a)) power-method failure bound."""
+    if dim <= 1:
+        return 0.0
+    if num_iters < 2:
+        return 1.0
+    coeff = min(0.824, 0.354 / math.sqrt(rel_eigen_err * (num_iters - 1)))
+    return coeff * math.sqrt(dim) * ((1.0 - rel_eigen_err) ** (num_iters - 0.5))
 
-    Starts from the largest-norm row (provably outside ``ker(matrix)`` for every
-    nonzero matrix) paired with a harmonic row mixture ``matrix.T @ (1 / (1..m))``.
+
+def _power_method_sweeps(
+    dim: int,
+    rel_eigen_err: float,
+    failure_prob: float = _NORM_FAILURE_PROB,
+) -> int:
+    """Return sweep count ensuring failure probability <= ``failure_prob``."""
+    if dim <= 1:
+        return 1
+    k = 2
+    while _power_method_failure_probability(dim, rel_eigen_err, k) > failure_prob:
+        k += 1
+    return k
+
+
+def _estimate_matrix_norm(matrix: jax.Array, n_iters: int | None = None) -> jax.Array:
+    """Estimate spectral norm ``||matrix||_2`` via Gaussian-seeded power iteration.
+
+    Uses a fixed-key Gaussian start (zero probability of orthogonality to the top
+    singular vector) and derives the sweep count from Kuczyński & Woźniakowski
+    (1992, Theorem 4.1(a)) for relative singular-value error ``_NORM_REL_ERROR``
+    and failure probability ``_NORM_FAILURE_PROB``.
     """
     dtype = matrix.dtype
     if matrix.size == 0:
         return jnp.asarray(0.0, dtype=dtype)
+    mat = matrix.T if matrix.shape[0] < matrix.shape[1] else matrix
+    dim = mat.shape[1]
+    rel_eigen_err = 1.0 - (1.0 - _NORM_REL_ERROR) ** 2
+    sweeps = _power_method_sweeps(dim, rel_eigen_err) if n_iters is None else n_iters
     tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
-    one = jnp.asarray(1.0, dtype=dtype)
-    row_sq = jnp.sum(matrix * matrix, axis=1)
-    v_row = matrix[jnp.argmax(row_sq)]
-    v_row = v_row / jnp.maximum(safe_norm(v_row), tiny)
-    weights = one / jnp.arange(1, matrix.shape[0] + 1, dtype=dtype)
-    v_mix = matrix.T @ weights
-    v_mix = v_mix / jnp.maximum(safe_norm(v_mix), tiny)
-    init_v = jnp.stack((v_row, v_mix), axis=1)
+    init_v = jax.random.normal(jax.random.key(_NORM_SEED), (dim,), dtype=dtype)
+    init_v = init_v / jnp.maximum(safe_norm(init_v), tiny)
 
     def _step(vec: jax.Array, _: None) -> tuple[jax.Array, None]:
-        """Apply ``matrix.T @ (matrix @ vec)`` and column-normalize."""
-        mv = matrix @ vec
-        mtmv = matrix.T @ mv
-        norms = safe_norm(mtmv, axis=0, keepdims=True)
-        return mtmv / jnp.maximum(norms, tiny), None
+        """Apply ``mat.T @ (mat @ vec)`` and normalize."""
+        mv = mat @ vec
+        mtmv = mat.T @ mv
+        return mtmv / jnp.maximum(safe_norm(mtmv), tiny), None
 
-    v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=n_iters)
-    mv_final = matrix @ v_final
-    return jax.lax.stop_gradient(jnp.max(safe_norm(mv_final, axis=0)))
+    v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=sweeps)
+    return jax.lax.stop_gradient(safe_norm(mat @ v_final))
 
 
-def _estimate_symmetric_norm(matrix: jax.Array, n_iters: int = _POWER_ITER_SWEEPS) -> jax.Array:
-    """Estimate spectral norm ``||Q||_2`` of symmetric PSD ``Q`` via 2-vector power iteration."""
+def _estimate_symmetric_norm(matrix: jax.Array, n_iters: int | None = None) -> jax.Array:
+    """Estimate spectral norm ``||Q||_2`` of symmetric PSD ``Q`` via Gaussian power iteration."""
     dtype = matrix.dtype
     if matrix.size == 0:
         return jnp.asarray(0.0, dtype=dtype)
-    n_vars = matrix.shape[0]
+    dim = matrix.shape[0]
+    sweeps = _power_method_sweeps(dim, _NORM_REL_ERROR) if n_iters is None else n_iters
     tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
-    one = jnp.asarray(1.0, dtype=dtype)
-    row_sq = jnp.sum(matrix * matrix, axis=1)
-    v_row = matrix[jnp.argmax(row_sq)]
-    v_row = v_row / jnp.maximum(safe_norm(v_row), tiny)
-    weights = one / jnp.arange(1, n_vars + 1, dtype=dtype)
-    v_mix = matrix @ weights
-    v_mix = v_mix / jnp.maximum(safe_norm(v_mix), tiny)
-    init_v = jnp.stack((v_row, v_mix), axis=1)
+    init_v = jax.random.normal(jax.random.key(_NORM_SEED), (dim,), dtype=dtype)
+    init_v = init_v / jnp.maximum(safe_norm(init_v), tiny)
 
     def _step(vec: jax.Array, _: None) -> tuple[jax.Array, None]:
-        """Apply ``Q @ vec`` and column-normalize."""
+        """Apply ``Q @ vec`` and normalize."""
         qv = matrix @ vec
-        norms = safe_norm(qv, axis=0, keepdims=True)
-        return qv / jnp.maximum(norms, tiny), None
+        return qv / jnp.maximum(safe_norm(qv), tiny), None
 
-    v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=n_iters)
-    qv_final = matrix @ v_final
-    return jax.lax.stop_gradient(jnp.max(safe_norm(qv_final, axis=0)))
+    v_final, _ = jax.lax.scan(_step, init_v, xs=None, length=sweeps)
+    return jax.lax.stop_gradient(safe_norm(matrix @ v_final))
 
 
 def _step_sizes(

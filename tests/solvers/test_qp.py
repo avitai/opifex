@@ -16,14 +16,11 @@ Validates:
   early-stopping active-set polish, ``SOLVER_CAPABILITIES``, and optional MPAX LP parity.
 """
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.typing import DTypeLike
 from substrax.solver import is_successful, Status
 from substrax.testing import accuracy
 from substrax.testing.traces import TraceCounter
@@ -50,11 +47,13 @@ from opifex.solvers.qp import (
     QPData,
     ruiz_equilibrate,
 )
-from opifex.solvers.qp._pdhg import _initial_primal_weight, run_pdhg
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
+from opifex.solvers.qp._pdhg import (
+    _estimate_matrix_norm,
+    _estimate_symmetric_norm,
+    _initial_primal_weight,
+    _NORM_REL_ERROR,
+    run_pdhg,
+)
 
 
 class _DummyProblem(Problem):
@@ -1147,3 +1146,47 @@ def test_pdhg_power_iteration_handles_nullspace_aligned_constraints_and_hessian(
         )
         assert bool(is_successful(sol_q.status))
         assert float(jnp.abs(jnp.dot(v, sol_q.fields["primal"]))) <= 1e-5
+
+
+def test_pdhg_spectral_norm_and_solve_on_seed_orthogonal_matrix() -> None:
+    """Gaussian power iteration estimates ||A||_2 within _NORM_REL_ERROR and PDHG converges."""
+    a_np = np.array([[0.0, 2.0], [1.2, 0.0], [-1.8, 0.0]], dtype=np.float64)
+    true_norm = float(np.linalg.norm(a_np, 2))
+    q_np = a_np.T @ a_np
+    true_q_norm = float(np.linalg.norm(q_np, 2))
+
+    with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+        for dtype in (jnp.float32, jnp.float64):
+            a_mat = jnp.asarray(a_np, dtype=dtype)
+            est = float(_estimate_matrix_norm(a_mat))
+            rel_err = abs(est - true_norm) / true_norm
+            assert rel_err <= _NORM_REL_ERROR, (
+                f"dtype={dtype}: est={est}, true={true_norm}, rel_err={rel_err}"
+            )
+            q_mat = jnp.asarray(q_np, dtype=dtype)
+            q_est = float(_estimate_symmetric_norm(q_mat))
+            q_rel_err = abs(q_est - true_q_norm) / true_q_norm
+            assert q_rel_err <= _NORM_REL_ERROR, (
+                f"dtype={dtype}: q_est={q_est}, true={true_q_norm}, rel_err={q_rel_err}"
+            )
+
+        # Solve a feasible equality-constrained QP with eq_matrix = A (exact solution x* = [1, 1]):
+        # A @ [1, 1] = [2.0, 1.2, -1.8].
+        a_f64 = jnp.asarray(a_np, dtype=jnp.float64)
+        b_f64 = jnp.array([2.0, 1.2, -1.8], dtype=jnp.float64)
+        prob = QuadraticProgram(
+            quadratic=jnp.eye(2, dtype=jnp.float64),
+            linear=jnp.zeros(2, dtype=jnp.float64),
+            eq_matrix=a_f64,
+            eq_rhs=b_f64,
+            lower=jnp.full(2, -10.0, dtype=jnp.float64),
+            upper=jnp.full(2, 10.0, dtype=jnp.float64),
+        )
+        sol = solve_qp(prob, _pdhg_method(kkt_reg=0.0, polish=False, use_ruiz=False))
+        assert bool(is_successful(sol.status))
+        accuracy.assert_forward_error(
+            sol.fields["primal"],
+            jnp.array([1.0, 1.0], dtype=jnp.float64),
+            condition=float(np.linalg.cond(a_np)),
+            what="PDHG primal for seed-orthogonal A=[[0,2],[1.2,0],[-1.8,0]]",
+        )

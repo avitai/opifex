@@ -690,6 +690,80 @@ class TestPyTreeMPC:
                 slack_quadratic_weight=0.0,
             )
 
+    def test_solve_pytree_mpc_infeasible_cbf_selects_fallback_and_finite_grad(self) -> None:
+        """Failed hard CBF filter with fallback_controls selects fallback_controls[0] and finite AD."""
+        mpc_cfg = PyTreeMPCConfig(horizon=1, max_iterations=80, rtol=1e-12, atol=1e-12)
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
+            a_mat = jnp.array([[1.0]], dtype=jnp.float64)
+            b_infeas = jnp.array([-1.0], dtype=jnp.float64)
+            x0_in = jnp.array([2.0], dtype=jnp.float64)
+
+            def _run_infeas(x0: jax.Array) -> PyTreeMPCResult:
+                fb = (-jnp.asarray(0.25, dtype=x0.dtype) * x0)[None, :]
+                return solve_pytree_mpc(
+                    x0,
+                    jnp.zeros((1, 1), dtype=jnp.float64),
+                    lambda s, u: s + u,
+                    lambda states, ctrls: jnp.sum(states**2) + jnp.sum(ctrls**2),
+                    mpc_cfg,
+                    fallback_controls=fb,
+                    cbf_filter=lambda _s, u0: project_cbf_action(u0, a_mat, b_infeas, lower=0.0),
+                )
+
+            res = jax.jit(_run_infeas)(x0_in)
+            assert not bool(res.converged)
+            assert_forward_error(
+                res.control_action,
+                jnp.array([-0.5], dtype=jnp.float64),
+                condition=2.0,
+                what="solve_pytree_mpc infeasible CBF selects fallback_controls[0]",
+            )
+
+            def _run_feas(x0: jax.Array) -> jax.Array:
+                fb = (-jnp.asarray(0.25, dtype=x0.dtype) * x0)[None, :]
+                out = solve_pytree_mpc(
+                    x0,
+                    jnp.zeros((1, 1), dtype=jnp.float64),
+                    lambda s, u: s + u,
+                    lambda states, ctrls: jnp.sum(states**2) + jnp.sum(ctrls**2),
+                    mpc_cfg,
+                    fallback_controls=fb,
+                    cbf_filter=lambda _s, u0: project_cbf_action(
+                        u0, a_mat, jnp.array([1.0], dtype=jnp.float64), lower=-5.0
+                    ),
+                )
+                return jnp.sum(out.control_action)
+
+            assert_forward_error(
+                jax.grad(_run_feas)(x0_in),
+                jnp.array([-0.5], dtype=jnp.float64),
+                condition=4.0,
+                what="solve_pytree_mpc converged CBF with fallback_controls grad",
+            )
+
+        # Differentiating an unconverged lane runs guard_unconverged_tangents (0/0 during
+        # jax.linearize before select_converged_or_fallback masks it out), so debug_nans stays
+        # off while asserting exact finite reverse- and forward-mode fallback derivatives.
+        with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"):
+            grad_fb = jax.grad(lambda x: jnp.sum(_run_infeas(x).control_action))(x0_in)
+            assert_forward_error(
+                grad_fb,
+                jnp.array([-0.25], dtype=jnp.float64),
+                condition=2.0,
+                what="solve_pytree_mpc infeasible CBF fallback grad",
+            )
+            _, jvp_fb = jax.jvp(
+                lambda x: jnp.sum(_run_infeas(x).control_action),
+                (x0_in,),
+                (jnp.array([1.0], dtype=jnp.float64),),
+            )
+            assert_forward_error(
+                jvp_fb,
+                jnp.asarray(-0.25, dtype=jnp.float64),
+                condition=2.0,
+                what="solve_pytree_mpc infeasible CBF fallback jvp",
+            )
+
     def test_matrix_free_lbfgs_solver_backend_and_implicit_ad(self) -> None:
         """solver='lbfgs' matches closed-form LQR primal and implicit Jacobian under strict mode."""
         with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
