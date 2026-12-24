@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- `opifex.optimization.control.pytree_mpc.project_cbf_action`: removed
+  `slack_penalty`, replaced it with linear and quadratic slack weights
+  `slack_linear_weight` and `slack_quadratic_weight` (both `None` by default for
+  the hard barrier), and changed the return type from `jax.Array` to
+  `tuple[jax.Array, jax.Array]` (`(action, converged)`) with an unmasked primal
+  iterate for direct composition with
+  `substrax.solver.select_converged_or_fallback`. Updated `solve_pytree_mpc`'s
+  `cbf_filter` callback to return `(safe_action, cbf_converged)`, fold
+  `cbf_converged` into `PyTreeMPCResult.converged`, and select
+  `fallback_controls[0]` through `select_converged_or_fallback` when
+  `fallback_controls` is provided and the safety filter fails.
+
 ### Added
 
 - `opifex.solvers.stiff_ode`, `opifex.solvers.ude`: extracted shared real-valued Hairer-Wanner
@@ -34,13 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `opifex.optimization.control.pytree_mpc.project_cbf_action` (breaking): replaced
-  `slack_penalty` with linear and quadratic slack weights `slack_linear_weight` and
-  `slack_quadratic_weight` (both `None` by default for the hard barrier), and changed
-  the return value to `(action, converged)` with an unmasked primal iterate for direct
-  composition with `substrax.solver.select_converged_or_fallback`. Updated
-  `solve_pytree_mpc`'s `cbf_filter` callback to return `(safe_action, cbf_converged)`
-  and fold `cbf_converged` into `PyTreeMPCResult.converged`.
 - `opifex` import architecture: broke the three sibling package import cycles and added an
   `acyclic_siblings` contract for `opifex` in `pyproject.toml` (#154):
   - moved `spectral_normalization` from `opifex.neural.operators.specialized` to
@@ -72,10 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `opifex.solvers.qp._pdhg`: seeded spectral-norm power iteration from the largest-norm
-  row paired with a harmonic row mixture instead of `[1, 2, ..., n]`, preventing zero
-  norm estimates and step-size divergence when `eq_matrix` or `quadratic` annihilates
-  `[1, 2, ..., n]` (for example `[[1, 1, -1]]`).
+- `opifex.solvers.qp._pdhg`: replaced deterministic spectral-norm power-iteration
+  seeds with a fixed-key Gaussian random start and a Kuczyński & Woźniakowski
+  (1992, Theorem 4.1(a)) sweep count targeting relative error `0.04` at failure
+  probability `1e-4` (so `(1 - 0.04)^2 = 0.9216 > _STEP_SAFETY = 0.9`), preventing
+  spectral-norm underestimation and step-size instability on matrices orthogonal to
+  fixed seeds.
 - `opifex.physics.spectral.etdrk`: preserve complex Kassam-Trefethen contour means and cast
   all six `ETDRK4Coefficients` fields to `linear_operator.dtype` whenever `linear_operator`
   is complex (taking `jnp.real` only for real-valued operators, matching FourierFlows.jl
