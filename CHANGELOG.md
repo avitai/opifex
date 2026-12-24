@@ -9,13 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `opifex.solvers.stiff_ode`: evaluate embedded local error estimates at every step of
-  fixed-grid `Rodas4` (Hairer & Wanner 1996 `k_6`), `Ros34PW2` (Rang & Angermann 2005
-  embedded weights), and `Kvaerno3` (Kværnø 2004 stage-3 embedding) with zero extra
-  factorizations or right-hand-side evaluations, reporting the running maximum
-  Hairer-Wanner weighted RMS error norm in `Solution.stats["max_error_norm"]` (following
-  SUNDIALS ARKODE `ARK_ACCUMERROR_MAX`) behind `jax.lax.stop_gradient` and documenting that
-  fixed-grid stepping carries no adaptive accuracy control (#149).
+- `opifex.solvers.stiff_ode`, `opifex.solvers.ude`: extracted shared Hairer-Wanner weighted
+  RMS error norm (`opifex.solvers._error_norm.weighted_rms_error_norm`) and added optional
+  validated `rtol` / `atol` fields (`None` by default for zero overhead) on `Rodas4`,
+  `Ros34PW2`, and `Kvaerno3`. When set, each step evaluates its embedded local error estimate
+  (Hairer & Wanner 1996 `k_6`, Rang & Angermann 2005 embedded weights, Kværnø 2004 / diffrax
+  `b_error` stage-3 embedding) with zero extra factorizations or RHS evaluations and reports
+  the running maximum in `Solution.stats["max_error_norm"]` behind `jax.lax.stop_gradient`,
+  documenting that fixed-grid stepping carries no adaptive accuracy control (#149).
 
 ### Fixed
 
