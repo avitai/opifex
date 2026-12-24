@@ -468,14 +468,14 @@ def dense_tangent_solve(
         lu, piv = jsp_linalg.lu_factor(dense_op)
 
         probe = jnp.linspace(1.0, 2.0, size, dtype=dtype)
-        probe = probe / jnp.linalg.norm(probe)
+        probe = probe / jnp.linalg.norm(probe).astype(dtype)
         for _ in range(2):
             w_vec = jsp_linalg.lu_solve((lu, piv), probe, trans=adj_trans)
             w_norm = jnp.linalg.norm(w_vec)
-            probe_mid = jnp.where(w_norm > 0.0, w_vec / w_norm, probe)
+            probe_mid = jnp.where(w_norm > 0.0, w_vec / w_norm.astype(dtype), probe)
             q_vec = jsp_linalg.lu_solve((lu, piv), probe_mid, trans=0)
             q_norm = jnp.linalg.norm(q_vec)
-            probe = jnp.where(q_norm > 0.0, q_vec / q_norm, probe_mid)
+            probe = jnp.where(q_norm > 0.0, q_vec / q_norm.astype(dtype), probe_mid)
         inv_sigma_min = jnp.linalg.norm(jsp_linalg.lu_solve((lu, piv), probe, trans=adj_trans))
 
         frob_norm = jnp.linalg.norm(dense_op)
