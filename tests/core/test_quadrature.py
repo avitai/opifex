@@ -11,6 +11,7 @@ from opifex.core.quadrature import (
     gauss_kronrod_nodes_weights,
     gauss_legendre_nodes_weights,
     gauss_legendre_quadrature,
+    gauss_order_for_unit_roundoff,
 )
 
 
@@ -43,7 +44,7 @@ def test_gauss_legendre_tables_match_numpy_and_exact_polynomial_degree(n: int) -
     assert float(jnp.max(jnp.abs(wts32 - jnp.asarray(ref_weights, dtype=jnp.float32)))) <= u32
 
 
-@pytest.mark.parametrize("n", [3, 4, 6, 12])
+@pytest.mark.parametrize("n", [2, 3, 5, 7, 11])
 def test_gauss_kronrod_rules_embed_gauss_and_integrate_degree_3n_plus_1(n: int) -> None:
     """``(G_n, K_{2n+1})`` embeds ``G_n`` at odd indices and integrates degree ``3n + 1``."""
     x_k, w_k, w_g_emb = gauss_kronrod_nodes_weights(n)
@@ -69,8 +70,11 @@ def test_gauss_kronrod_rules_embed_gauss_and_integrate_degree_3n_plus_1(n: int) 
 
 
 def test_quadrature_rejects_nonpositive_order() -> None:
-    """Both table constructors raise ``ValueError`` for ``n < 1``."""
+    """Table constructors and order derivation reject non-positive or non-finite inputs."""
     with pytest.raises(ValueError, match="at least 1"):
         gauss_legendre_nodes_weights(0)
     with pytest.raises(ValueError, match="at least 1"):
         gauss_kronrod_nodes_weights(0)
+    for bad in (0.0, -1e-7, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="finite and positive"):
+            gauss_order_for_unit_roundoff(bad)

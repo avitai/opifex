@@ -10,14 +10,17 @@ References
 from __future__ import annotations
 
 import decimal
+import math
 
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
 import numpy as np
 import pytest
+from jaxtyping import DTypeLike
 from substrax.testing.accuracy import unit_roundoff
 
+from opifex.core.quadrature import gauss_legendre_quadrature, gauss_order_for_unit_roundoff
 from opifex.uncertainty.linalg import (
     dense_funm_pade_exp,
     dense_funm_schur,
@@ -370,9 +373,9 @@ def test_dense_funm_sym_eigh_generic_gauss_kronrod_and_wide_cancelling_pairs(
             ) * u_round
             assert abs(float(df_l[0, 1]) - ref_l) <= max(quot_bound, 8.0 * u_round * abs(ref_l))
 
-        # Wide cancelling pairs from issue #153 re-check: x*log(x), x**0.01, and generic log
-        # at large magnitude where f(a) - f(b) cancels but |a - b| is wide so the direct
-        # divided difference is accurate to problem conditioning while fixed quadrature fails.
+        # Wide cancelling pairs (x*log(x), x**0.01, and generic log at large magnitude) where
+        # f(a) - f(b) cancels across a wide interval |a - b| so the direct divided difference
+        # stays accurate to problem conditioning while fixed-order quadrature loses accuracy.
         wide_cases = [
             (
                 "x*log(x) (0.01, 0.953)",
@@ -485,3 +488,84 @@ def test_funm_arnoldi_fwd_and_rev_ad_before_and_at_breakdown() -> None:
         )
         exact_jvp = jsp_linalg.expm(diag_mat) @ tangent_bd
         assert float(jnp.linalg.norm(jvp_bd - exact_jvp)) > 1.0
+
+
+def test_dense_funm_sym_eigh_jvp_kronrod_order_is_minimal_for_model_problem() -> None:
+    """Compiled Loewner Gauss-Kronrod order ``n`` is minimal for ``1/x`` on ``[1, 2]`` per dtype."""
+
+    def _rel_err_one_over_x(order: int) -> float:
+        nodes, weights = gauss_legendre_quadrature(order, dtype=jnp.float64)
+        x_nodes = 1.5 + 0.5 * np.asarray(nodes, dtype=np.float64)
+        val = 0.5 * float(np.sum(np.asarray(weights, dtype=np.float64) / x_nodes))
+        return abs(val - math.log(2.0)) / math.log(2.0)
+
+    def _compiled_kronrod_count(dtype: DTypeLike) -> int:
+        mat = jnp.diag(jnp.asarray([1.0, 2.0, 3.0], dtype=dtype))
+        dmat = jnp.ones((3, 3), dtype=dtype)
+        jaxpr = jax.make_jaxpr(
+            lambda x, dx: jax.jvp(
+                lambda z: dense_funm_sym_eigh(matrix=z, matfun=lambda s: s * jnp.log(s)),
+                (x,),
+                (dx,),
+            )
+        )(mat, dmat)
+        # Extract the (3, 3, 2n + 1) node dimension used inside the generic Loewner kernel.
+        node_dims: set[int] = set()
+        for eqn in jaxpr.jaxpr.eqns:
+            for var in eqn.outvars:
+                shape = getattr(var.aval, "shape", ())
+                if len(shape) == 3 and shape[:2] == (3, 3) and shape[2] >= 5 and shape[2] % 2 == 1:
+                    node_dims.add(int(shape[2]))
+        assert len(node_dims) == 1, (
+            f"expected unique Kronrod node count for {dtype}, got {node_dims}"
+        )
+        return next(iter(node_dims))
+
+    with jax.enable_x64(True):
+        expected = [
+            (jnp.bfloat16, 2),
+            (jnp.float16, 3),
+            (jnp.float32, 5),
+            (jnp.float64, 11),
+        ]
+        for dtype, expected_n in expected:
+            u = float(unit_roundoff(dtype))
+            n = gauss_order_for_unit_roundoff(u)
+            assert n == expected_n, f"{dtype}: expected n={expected_n}, got n={n}"
+            assert _rel_err_one_over_x(n) <= u
+            assert _rel_err_one_over_x(n - 1) > u
+            if dtype in (jnp.float32, jnp.float64):
+                k_nodes = _compiled_kronrod_count(dtype)
+                assert k_nodes == 2 * n + 1, (
+                    f"{dtype}: expected {2 * n + 1} Kronrod nodes in compiled JVP, got {k_nodes}"
+                )
+
+
+@pytest.mark.parametrize(("dtype", "n_gauss"), [(jnp.float32, 5), (jnp.float64, 11)])
+def test_dense_funm_sym_eigh_jvp_temp_memory_below_full_node_array(
+    dtype: DTypeLike, n_gauss: int
+) -> None:
+    """Single-reduction Loewner quadrature keeps CPU compiled temporaries below ``(m, m, 2n + 1)``."""
+    m = 256
+    cpu = jax.devices("cpu")[0]
+    with jax.enable_x64(True), jax.default_device(cpu):
+        mat = jnp.diag(jnp.linspace(0.5, 2.0, m, dtype=dtype))
+        dmat = jnp.ones((m, m), dtype=dtype)
+        compiled = (
+            jax.jit(
+                lambda x, dx: jax.jvp(
+                    lambda z: dense_funm_sym_eigh(matrix=z, matfun=lambda s: s * jnp.log(s)),
+                    (x,),
+                    (dx,),
+                )
+            )
+            .lower(mat, dmat)
+            .compile()
+        )
+    mem = compiled.memory_analysis()
+    assert mem is not None
+    temp_bytes = mem.temp_size_in_bytes
+    full_node_array_bytes = m * m * (2 * n_gauss + 1) * jnp.dtype(dtype).itemsize
+    assert temp_bytes < full_node_array_bytes, (
+        f"{dtype}: temp_size_in_bytes={temp_bytes} >= full node array {full_node_array_bytes}"
+    )

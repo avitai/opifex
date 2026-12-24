@@ -3,10 +3,52 @@
 from __future__ import annotations
 
 import functools
+import math
 
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, DTypeLike
+
+
+_BERNSTEIN_RHO_TWO_TO_ONE = 3.0 + 2.0 * math.sqrt(2.0)
+
+
+@functools.lru_cache(maxsize=16)
+def gauss_order_for_unit_roundoff(unit_roundoff_val: float) -> int:
+    """Derive base Gauss-Legendre order ``n`` from Trefethen ATAP Theorem 19.3 on ``[1, 2]``.
+
+    For ``f'(x) = 1/x`` on a 2:1 pole-adjacent interval ``[1, 2]`` (affine-mapped to
+    ``[-1, 1]`` as ``g(t) = 1 / (3 + t)`` with pole at ``t = -3`` and critical Bernstein
+    ellipse parameter ``rho_max = 3 + 2 sqrt(2)``), Trefethen (*Approximation Theory and
+    Approximation Practice*, Theorem 19.3) bounds the Gauss-Legendre error by
+
+        ``|I - G_n| <= (64 / 15) * M(rho) * rho^(-2n) / (rho^2 - 1)``
+
+    for every ``1 < rho < rho_max``, where ``M(rho) = max_{z in E_rho} |1 / (3 + z)|
+    = 1 / (3 - (rho + rho^-1) / 2)`` and ``I = log(2)``. Returning the smallest ``n`` whose
+    minimized relative bound is ``<= u`` yields ``n = 2`` (bfloat16), ``3`` (float16),
+    ``5`` (float32), and ``11`` (float64), matching the exact minimal ``n`` whose ``G_n``
+    integrates ``1/x`` on ``[1, 2]`` to relative error ``<= u``.
+
+    Args:
+        unit_roundoff_val: Target floating-point unit roundoff ``u = eps / 2``.
+
+    Returns:
+        Positive minimal Gauss-Legendre base order ``n``.
+
+    Raises:
+        ValueError: If ``unit_roundoff_val`` is not finite and strictly positive.
+    """
+    if not math.isfinite(unit_roundoff_val) or unit_roundoff_val <= 0.0:
+        msg = f"unit_roundoff_val must be finite and positive, got {unit_roundoff_val}"
+        raise ValueError(msg)
+    rhos = np.linspace(1.1, _BERNSTEIN_RHO_TWO_TO_ONE - 1e-4, 2000)
+    m_rho = 1.0 / (3.0 - 0.5 * (rhos + 1.0 / rhos))
+    prefactor = (64.0 / (15.0 * (rhos**2 - 1.0))) * m_rho / math.log(2.0)
+    for n in range(1, 32):
+        if float(np.min(prefactor * (rhos ** (-2 * n)))) <= unit_roundoff_val:
+            return n
+    return 32
 
 
 @functools.lru_cache(maxsize=64)
@@ -120,4 +162,5 @@ __all__ = [
     "gauss_kronrod_nodes_weights",
     "gauss_legendre_nodes_weights",
     "gauss_legendre_quadrature",
+    "gauss_order_for_unit_roundoff",
 ]
