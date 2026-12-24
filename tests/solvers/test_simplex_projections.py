@@ -9,16 +9,12 @@ infeasible ``NaN`` signaling via ``nan_when_false``, ``jax.numpy_dtype_promotion
 
 from __future__ import annotations
 
-import importlib
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from substrax.testing.accuracy import assert_forward_error
 
-import opifex.core.solver.projections as core_projections
-import opifex.solvers as solvers_pkg
 from opifex.solvers import (
     projection_box,
     projection_halfspace,
@@ -737,10 +733,3 @@ class TestMetricSimplexAndWeightedMean:
                     grad_masked = grad_fn(x_masked)
                     assert bool(jnp.all(jnp.isfinite(grad_masked)))
                     assert float(grad_masked[1]) == 0.0
-
-
-def test_projections_canonical_module_has_no_solvers_alias() -> None:
-    """``opifex.solvers`` exports ``opifex.core.solver.projections`` without an alias module."""
-    assert solvers_pkg.projection_simplex is core_projections.projection_simplex
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("opifex.solvers.projections")

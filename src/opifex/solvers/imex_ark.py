@@ -345,12 +345,18 @@ def _make_stage_linear_solver(
                     rtol=linear_options.rtol,
                     right_preconditioner=right_precond,
                 )
-            # CVODE (cvLsSolve, CVLS_EPLIN = 0.05) and OrdinaryDiffEq.jl absolute linear
-            # tolerance in Newton weights, expressed in unscaled 2-norm without similarity
-            # scaling A: ||A dz - r||_2 <= 0.05 * kappa_r * min(scale_curr) * sqrt(n)
-            # guarantees ||(A dz - r) / scale_curr||_RMS <= 0.05 * kappa_r while preserving
-            # A's exact spectrum and preconditioner compatibility. Following CVODE SpgmrSolve,
-            # return x = 0 immediately when ||r||_2 <= abs_tol.
+            # SUNDIALS CVODE (src/cvode/cvode_ls.c, cvLsSolve, lines 1688-1708; CVLS_EPLIN = 0.05)
+            # and OrdinaryDiffEq.jl absolute linear tolerance in Newton weights, expressed in
+            # unscaled 2-norm without similarity scaling A:
+            # ||A dz - r||_2 <= 0.05 * kappa_r * min(scale_curr) * sqrt(n) guarantees
+            # ||(A dz - r) / scale_curr||_RMS <= 0.05 * kappa_r while preserving A's exact
+            # spectrum and preconditioner compatibility. Unlike cvLsSolve (which returns x = b
+            # on curiter == 0 and x = 0 after), returning dz = 0 whenever ||r||_2 <= abs_tol
+            # leaves an already-converged z-space stage iterate unchanged at every iteration
+            # without altering the fixed point. Note: under jax.vmap with a batched predicate,
+            # jax.lax.cond lowers to select_n and evaluates both branches (_cond_batching_rule),
+            # so this shortcut skips GMRES only for unbatched/uniform-predicate jit calls;
+            # gradients through the zero branch propagate exact zero tangents.
             r_norm = jnp.linalg.norm(rhs_real).astype(real_dtype)
             sqrt_n = jnp.asarray(math.sqrt(scale_curr.size), dtype=real_dtype)
             abs_tol = lin_abs_tol * jnp.min(scale_curr) * sqrt_n
@@ -544,7 +550,8 @@ class _ImexArkMethodBase(Method[SplitInitialValueProblem]):
     """Shared base configuration and scan driver for IMEX-ARK methods.
 
     Default ``newton_iterations=10`` matches Diffrax and OrdinaryDiffEq.jl; default
-    ``newton_rtol`` and ``newton_atol`` are floored at ``100 * eps`` (SciPy ``validate_tol``).
+    ``newton_rtol`` defaults to ``max(1e-6, 100 * eps)`` (SciPy ``validate_tol``) and
+    ``newton_atol`` defaults to ``1e-8`` with no ``eps`` floor.
     Unconverged chord-Newton stages propagate ``NaN`` tangents on the failing lane
     (isolated per lane under :func:`jax.vmap`), following
     :func:`~opifex.core.solver.implicit.solve_custom_root_with_aux`.
