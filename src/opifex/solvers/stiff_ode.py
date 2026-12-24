@@ -79,6 +79,7 @@ class _RosenbrockTableau:
     nodes: tuple[float, ...]
     d_time: tuple[float, ...]
     b_weights: tuple[float, ...]
+    b_err: tuple[float, ...]
 
 
 # Hairer & Wanner (1996, §IV.7, Table 7.2) 6-stage, 4th-order L-stable Rodas4 tableau.
@@ -116,6 +117,9 @@ _RODAS4_TABLEAU: Final[_RosenbrockTableau] = _RosenbrockTableau(
         1.0,
         1.0,
     ),
+    # Hairer & Wanner (1996, §IV.7, p. 119): embedded 3rd-order solution is u_6, so
+    # y_{n+1} - y_hat_{n+1} = k_6.
+    b_err=(0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
 )
 
 # Rang & Angermann (2005) 4-stage, 3rd-order L-stable W-method Ros34PW2 tableau.
@@ -141,6 +145,9 @@ _ROS34PW2_TABLEAU: Final[_RosenbrockTableau] = _RosenbrockTableau(
         -5.551115123125783e-17,  # float64 rounding residue (-2^-54) of 0
     ),
     b_weights=(4.1847604823191595, -0.28519201735549565, 2.2942803602790414, 1.0),
+    # Rang & Angermann (2005) embedded 2nd-order error weights (OrdinaryDiffEq.jl
+    # ROS34PW2RodasTableau btilde).
+    b_err=(0.2777499476479681, -1.4032398951759992, 1.7726301276675507, 0.5),
 )
 
 # Kværnø (2004, §4) 4-stage, 3rd-order (stage order 2) A-L stable ESDIRK3(2)4L[2]SA
@@ -169,6 +176,14 @@ _KV_WEIGHTS: Final[tuple[float, float, float, float]] = (
     _KV_A41,
     _KV_A42,
     _KV_A43,
+    _KV_GAMMA,
+)
+# Kværnø (2004, §4) ESDIRK3(2)4L[2]SA embedded 2nd-order error weights: stage 3 is the
+# L-stable 2nd-order embedded method (a_31, a_32, gamma, 0), so b - b_hat = b - a_3.
+_KV_ERR_WEIGHTS: Final[tuple[float, float, float, float]] = (
+    _KV_A41 - _KV_A31,
+    _KV_A42 - _KV_A32,
+    _KV_A43 - _KV_GAMMA,
     _KV_GAMMA,
 )
 
@@ -259,14 +274,54 @@ def grid_time_at_index(
     return jnp.where(index == num_steps, t1, t_val)
 
 
+def _default_error_tolerances(dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
+    """Derive ``(rtol, atol)`` from dtype unit roundoff ``u`` (``u^(1/3)``, ``u^(1/2)``)."""
+    u = 0.5 * float(jnp.finfo(dtype).eps)
+    return jnp.asarray(u ** (1.0 / 3.0), dtype=dtype), jnp.asarray(u**0.5, dtype=dtype)
+
+
+def _weighted_rms_error_norm(
+    err_vec: jax.Array,
+    y_prev: jax.Array,
+    y_next: jax.Array,
+    *,
+    rtol: jax.Array,
+    atol: jax.Array,
+) -> jax.Array:
+    """Hairer-Wanner weighted RMS local error norm behind ``lax.stop_gradient``.
+
+    Follows Hairer & Wanner (1996, §II.4), diffrax ``PIDController`` (``stop_gradient`` on
+    the error estimate), and SUNDIALS ARKODE ``ARK_ACCUMERROR_MAX``. Uses max-scaled RMS to
+    avoid squaring overflow on stiff blow-ups and maps non-finite blow-ups to ``+inf`` so the
+    running maximum never collapses to ``NaN``.
+    """
+    dtype = y_next.dtype
+    err_sg = jax.lax.stop_gradient(err_vec)
+    y_prev_sg = jax.lax.stop_gradient(y_prev)
+    y_next_sg = jax.lax.stop_gradient(y_next)
+    scale = atol + rtol * jnp.maximum(jnp.abs(y_prev_sg), jnp.abs(y_next_sg))
+    finite_inputs = jnp.all(jnp.isfinite(err_sg)) & jnp.all(jnp.isfinite(scale))
+    zero = jnp.asarray(0.0, dtype=dtype)
+    one = jnp.asarray(1.0, dtype=dtype)
+    safe_err = jnp.where(finite_inputs, err_sg, zero)
+    safe_scale = jnp.where(finite_inputs, scale, one)
+    ratio = safe_err / safe_scale
+    max_ratio = jnp.max(jnp.abs(ratio))
+    has_pos = max_ratio > zero
+    safe_max = jnp.where(has_pos, max_ratio, one)
+    scaled = ratio / safe_max
+    wrms = jnp.where(has_pos, max_ratio * jnp.sqrt(jnp.mean(scaled * scaled)), zero)
+    return jnp.where(finite_inputs & jnp.isfinite(wrms), wrms, jnp.asarray(jnp.inf, dtype=dtype))
+
+
 def _rosenbrock_single_step(
     rhs_vec: Callable[[jax.Array, jax.Array], jax.Array],
     t_curr: jax.Array,
     t_next: jax.Array,
     y_k: jax.Array,
     tableau: _RosenbrockTableau,
-) -> jax.Array:
-    """Advance one Hairer-Wanner transformed Rosenbrock step with zero ``J @ v`` products."""
+) -> tuple[jax.Array, jax.Array]:
+    """Advance one Hairer-Wanner transformed Rosenbrock step and return ``(y_next, err_vec)``."""
     dt = t_next - t_curr
     dim = y_k.shape[0]
     f0, lin = jax.linearize(rhs_vec, t_curr, y_k)
@@ -294,7 +349,11 @@ def _rosenbrock_single_step(
     y_next = y_k
     for stage_idx, weight in enumerate(tableau.b_weights):
         y_next = y_next + weight * ks[stage_idx]
-    return y_next
+    err_vec = jnp.zeros_like(y_k)
+    for stage_idx, e_weight in enumerate(tableau.b_err):
+        if e_weight != 0.0:
+            err_vec = err_vec + e_weight * ks[stage_idx]
+    return y_next, err_vec
 
 
 # SciPy validate_tol floor (100 * eps; scipy/integrate/_ivp/common.py:47), Hairer & Wanner
@@ -559,8 +618,8 @@ def _kvaerno3_single_step(
     t_next: jax.Array,
     y_k: jax.Array,
     newton_config: ChordNewtonConfig,
-) -> tuple[jax.Array, jax.Array]:
-    """Advance one Kværnø (2004) ESDIRK3(2)4L[2]SA step and return ``(y_next, status)``."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Advance one Kværnø (2004) ESDIRK3(2)4L[2]SA step -> ``(y_next, status, err_vec)``."""
     dt = t_next - t_curr
     dim = y_k.shape[0]
     dtype = y_k.dtype
@@ -606,8 +665,11 @@ def _kvaerno3_single_step(
         stage_ws.append((z_stage - z_base) / gamma_d)
 
     # Kvaerno3 is stiffly accurate (b == last row of A), so y_{k+1} = y_k + z_3 avoids
-    # re-summing O(h * lambda) explicit stage derivatives.
-    return y_k + stage_zs[-1], step_status
+    # re-summing O(h * lambda) explicit stage derivatives; stage_ws[i] = dt * f_i.
+    err_vec = jnp.zeros_like(y_k)
+    for stage_idx, e_weight in enumerate(_KV_ERR_WEIGHTS):
+        err_vec = err_vec + jnp.asarray(e_weight, dtype=dtype) * stage_ws[stage_idx]
+    return y_k + stage_zs[-1], step_status, err_vec
 
 
 @dataclass(frozen=True, slots=True)
@@ -688,7 +750,7 @@ def _execute_stiff_integration(
     problem: InitialValueProblem,
     step_fn: Callable[
         [Callable[[jax.Array, jax.Array], jax.Array], jax.Array, jax.Array, jax.Array],
-        jax.Array,
+        tuple[jax.Array, jax.Array, jax.Array],
     ],
     *,
     num_steps: int,
@@ -697,9 +759,12 @@ def _execute_stiff_integration(
     save: Snapshots,
     checkpoint: bool,
 ) -> Solution:
-    """Shared driver bridging flat vector-field steps to :func:`execute_stiff_scan`."""
+    """Shared driver bridging flat vector-field steps with embedded error norms."""
     dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
-    _, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
+    y0_vec, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
+    t0 = jnp.asarray(problem.t0, dtype=dtype)
+    t1 = jnp.asarray(problem.t1, dtype=dtype)
+    err_rtol, err_atol = _default_error_tolerances(dtype)
 
     def rhs_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
         """Evaluate flattened ODE vector field at ``(tau, u_vec)``."""
@@ -707,31 +772,75 @@ def _execute_stiff_integration(
         dy_flat, _ = ravel_pytree(dy_tree)
         return dy_flat.astype(dtype)
 
-    def step_vec_fn(
-        t_curr: jax.Array,
-        t_next: jax.Array,
-        y_k: jax.Array,
-    ) -> tuple[jax.Array, jax.Array]:
-        return step_fn(rhs_vec, t_curr, t_next, y_k), jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
-
-    return execute_stiff_scan(
-        problem.y0,
-        problem.t0,
-        problem.t1,
-        step_vec_fn,
-        dtype=dtype,
-        schedule=StiffScanSchedule(
+    def advance(state: dict[str, jax.Array], index: jax.Array) -> dict[str, jax.Array]:
+        """Advance ``(y, t, status, max_error_norm)`` across global grid step ``index``."""
+        t_curr = grid_time_at_index(
+            index,
+            t0,
+            t1,
             num_steps=num_steps,
             grid=grid,
             geometric_ratio=geometric_ratio,
-            save=save,
-            checkpoint=checkpoint,
-        ),
+        )
+        t_next = grid_time_at_index(
+            index + 1,
+            t0,
+            t1,
+            num_steps=num_steps,
+            grid=grid,
+            geometric_ratio=geometric_ratio,
+        )
+        y_next, step_status, err_vec = step_fn(rhs_vec, t_curr, t_next, state["y"])
+        step_err = _weighted_rms_error_norm(
+            err_vec, state["y"], y_next, rtol=err_rtol, atol=err_atol
+        )
+        max_err = jnp.maximum(state["max_error_norm"], step_err)
+        return {
+            "y": y_next,
+            "t": t_next,
+            "status": combine_statuses(state["status"], step_status),
+            "max_error_norm": max_err,
+        }
+
+    saved = integrate(
+        advance,
+        {
+            "y": y0_vec,
+            "t": t0,
+            "status": jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
+            "max_error_norm": jnp.asarray(0.0, dtype=dtype),
+        },
+        num_steps=num_steps,
+        save=save,
+        checkpoint=checkpoint,
+    )
+    saved_y_tree = jax.vmap(unravel)(saved["y"])
+    finite_ok = jnp.all(jnp.isfinite(saved["y"])) & jnp.all(jnp.isfinite(saved["t"]))
+    finite_status = jnp.where(
+        finite_ok,
+        jnp.asarray(Status.SUCCESS, dtype=jnp.int32),
+        jnp.asarray(Status.NONFINITE, dtype=jnp.int32),
+    )
+    status = combine_statuses(finite_status, saved["status"][-1])
+    return Solution(
+        fields={"y": saved_y_tree, "t": saved["t"]},
+        metrics={"final_norm": safe_norm(saved["y"][-1])},
+        status=status,
+        stats={
+            "num_steps": jnp.asarray(num_steps, dtype=jnp.int32),
+            "max_error_norm": jax.lax.stop_gradient(saved["max_error_norm"][-1]),
+        },
     )
 
 
 class _RosenbrockMethodBase(Method[InitialValueProblem]):
-    """Shared base configuration and execution path for Rosenbrock-Wanner methods."""
+    """Shared base configuration and execution path for fixed-grid Rosenbrock-Wanner methods.
+
+    Fixed-grid integration performs no adaptive step-size or accuracy control; each step
+    evaluates its embedded local error estimate and reports the running maximum weighted RMS
+    norm in ``Solution.stats["max_error_norm"]`` (following SUNDIALS ARKODE
+    ``ARK_ACCUMERROR_MAX``) behind ``jax.lax.stop_gradient``.
+    """
 
     num_steps: int = struct.field(pytree_node=False, default=128)
     grid: GridKind = struct.field(pytree_node=False, default="uniform")
@@ -747,14 +856,17 @@ class _RosenbrockMethodBase(Method[InitialValueProblem]):
         """Validate static grid parameters and integrate ``problem`` with ``tableau``."""
         validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
 
+        ok_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
+
         def step_fn(
             rhs_vec: Callable[[jax.Array, jax.Array], jax.Array],
             t_curr: jax.Array,
             t_next: jax.Array,
             y_k: jax.Array,
-        ) -> jax.Array:
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
             """Advance one Rosenbrock step using ``tableau``."""
-            return _rosenbrock_single_step(rhs_vec, t_curr, t_next, y_k, tableau)
+            y_next, err_vec = _rosenbrock_single_step(rhs_vec, t_curr, t_next, y_k, tableau)
+            return y_next, ok_status, err_vec
 
         return _execute_stiff_integration(
             problem,
@@ -870,35 +982,24 @@ class Kvaerno3(Method[InitialValueProblem]):
         )
         newton_cfg.validate()
         validate_stiff_schedule(self.num_steps, self.grid, self.geometric_ratio)
-        dtype = infer_inexact_dtype(problem.y0, problem.t0, problem.t1, problem.args)
-        _, unravel = ravel_pytree(cast_inexact_pytree(problem.y0, dtype))
 
-        def rhs_vec(tau: jax.Array, u_vec: jax.Array) -> jax.Array:
-            """Evaluate flattened ODE vector field at ``(tau, u_vec)``."""
-            dy_flat, _ = ravel_pytree(problem.vector_field(tau, unravel(u_vec), problem.args))
-            return dy_flat.astype(dtype)
-
-        def step_vec_fn(
+        def step_fn(
+            rhs_vec: Callable[[jax.Array, jax.Array], jax.Array],
             t_curr: jax.Array,
             t_next: jax.Array,
             y_k: jax.Array,
-        ) -> tuple[jax.Array, jax.Array]:
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
             """Advance one Kvaerno3 step with z-space chord-Newton verification."""
             return _kvaerno3_single_step(rhs_vec, t_curr, t_next, y_k, newton_cfg)
 
-        return execute_stiff_scan(
-            problem.y0,
-            problem.t0,
-            problem.t1,
-            step_vec_fn,
-            dtype=dtype,
-            schedule=StiffScanSchedule(
-                num_steps=self.num_steps,
-                grid=self.grid,
-                geometric_ratio=self.geometric_ratio,
-                save=self.save,
-                checkpoint=self.checkpoint,
-            ),
+        return _execute_stiff_integration(
+            problem,
+            step_fn,
+            num_steps=self.num_steps,
+            grid=self.grid,
+            geometric_ratio=self.geometric_ratio,
+            save=self.save,
+            checkpoint=self.checkpoint,
         )
 
 
@@ -939,7 +1040,7 @@ def _resolve_event_method(
 ) -> tuple[
     Callable[
         [Callable[[jax.Array, jax.Array], jax.Array], jax.Array, jax.Array, jax.Array],
-        tuple[jax.Array, jax.Array],
+        tuple[jax.Array, jax.Array, jax.Array],
     ],
     int,
     GridKind,
@@ -950,11 +1051,18 @@ def _resolve_event_method(
     ok_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
     if isinstance(method, Rodas4):
         validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+
+        def _rodas4_step(
+            rhs: Callable[[jax.Array, jax.Array], jax.Array],
+            t_c: jax.Array,
+            t_n: jax.Array,
+            y_k: jax.Array,
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
+            y_next, err_vec = _rosenbrock_single_step(rhs, t_c, t_n, y_k, _RODAS4_TABLEAU)
+            return y_next, ok_status, err_vec
+
         return (
-            lambda rhs, t_c, t_n, y_k: (
-                _rosenbrock_single_step(rhs, t_c, t_n, y_k, _RODAS4_TABLEAU),
-                ok_status,
-            ),
+            _rodas4_step,
             method.num_steps,
             method.grid,
             method.geometric_ratio,
@@ -962,11 +1070,18 @@ def _resolve_event_method(
         )
     if isinstance(method, Ros34PW2):
         validate_stiff_schedule(method.num_steps, method.grid, method.geometric_ratio)
+
+        def _ros34_step(
+            rhs: Callable[[jax.Array, jax.Array], jax.Array],
+            t_c: jax.Array,
+            t_n: jax.Array,
+            y_k: jax.Array,
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
+            y_next, err_vec = _rosenbrock_single_step(rhs, t_c, t_n, y_k, _ROS34PW2_TABLEAU)
+            return y_next, ok_status, err_vec
+
         return (
-            lambda rhs, t_c, t_n, y_k: (
-                _rosenbrock_single_step(rhs, t_c, t_n, y_k, _ROS34PW2_TABLEAU),
-                ok_status,
-            ),
+            _ros34_step,
             method.num_steps,
             method.grid,
             method.geometric_ratio,
@@ -1154,6 +1269,7 @@ def solve_event_stiff_ode(
         return dy_flat.astype(dtype)
 
     zero_t = jnp.asarray(0.0, dtype=dtype)
+    err_rtol, err_atol = _default_error_tolerances(dtype)
     substep_indices = jnp.arange(steps_per_segment, dtype=jnp.int32)
     dummy_dt = jnp.asarray(1.0e-6, dtype=dtype)
     zero_steps = jnp.asarray(0, dtype=jnp.int32)
@@ -1162,25 +1278,25 @@ def solve_event_stiff_ode(
     ok_status = jnp.asarray(Status.SUCCESS, dtype=jnp.int32)
 
     def _segment_step(
-        carry: tuple[jax.Array, jax.Array, jax.Array],
+        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
         knot: tuple[jax.Array, jax.Array],
-    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
         """Advance across one knot interval, skipping zero-span knots via ``lax.cond``."""
-        y_curr, t_curr, run_status = carry
+        y_curr, t_curr, run_status, max_err_curr = carry
         t_target, delta = knot
         has_span = (t_target - t_curr) > zero_t
         safe_t_target = jnp.where(has_span, t_target, t_curr + dummy_dt)
 
         def _integrate_span(
-            operands: tuple[jax.Array, jax.Array, jax.Array],
-        ) -> tuple[jax.Array, jax.Array]:
-            y_init, t_start, t_end = operands
+            operands: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
+            y_init, t_start, t_end, err_init = operands
 
             def _one_substep(
-                sub_carry: tuple[jax.Array, jax.Array],
+                sub_carry: tuple[jax.Array, jax.Array, jax.Array],
                 idx: jax.Array,
-            ) -> tuple[tuple[jax.Array, jax.Array], None]:
-                y_k, sub_status = sub_carry
+            ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], None]:
+                y_k, sub_status, err_k = sub_carry
                 t_c = grid_time_at_index(
                     idx,
                     t_start,
@@ -1197,31 +1313,34 @@ def solve_event_stiff_ode(
                     grid=grid,
                     geometric_ratio=geometric_ratio,
                 )
-                y_next, st = step_fn(rhs_vec, t_c, t_n, y_k)
-                return (y_next, combine_statuses(sub_status, st)), None
+                y_next, st, err_vec = step_fn(rhs_vec, t_c, t_n, y_k)
+                step_err = _weighted_rms_error_norm(
+                    err_vec, y_k, y_next, rtol=err_rtol, atol=err_atol
+                )
+                return (y_next, combine_statuses(sub_status, st), jnp.maximum(err_k, step_err)), None
 
             substep_kernel = jax.checkpoint(_one_substep) if checkpoint else _one_substep
-            (y_integrated, seg_status), _ = jax.lax.scan(
-                substep_kernel, (y_init, ok_status), substep_indices
+            (y_integrated, seg_status, err_integrated), _ = jax.lax.scan(
+                substep_kernel, (y_init, ok_status, err_init), substep_indices
             )
-            return y_integrated, seg_status
+            return y_integrated, seg_status, err_integrated
 
-        y_advanced, seg_status = jax.lax.cond(
+        y_advanced, seg_status, max_err_next = jax.lax.cond(
             has_span,
             _integrate_span,
-            lambda operands: (operands[0], ok_status),
-            (y_curr, t_curr, safe_t_target),
+            lambda operands: (operands[0], ok_status, operands[3]),
+            (y_curr, t_curr, safe_t_target, max_err_curr),
         )
         y_after = y_advanced + delta
         active_steps = jnp.where(has_span, seg_steps, zero_steps)
         next_status = combine_statuses(run_status, seg_status)
-        return (y_after, jnp.where(has_span, t_target, t_curr), next_status), (
+        return (y_after, jnp.where(has_span, t_target, t_curr), next_status, max_err_next), (
             y_after,
             active_steps,
         )
 
-    (_, _, run_status), (knot_states, active_steps) = jax.lax.scan(
-        _segment_step, (y0_vec, t0_arr, ok_status), (sorted_times, sorted_deltas)
+    (_, _, run_status, max_error_norm), (knot_states, active_steps) = jax.lax.scan(
+        _segment_step, (y0_vec, t0_arr, ok_status, zero_t), (sorted_times, sorted_deltas)
     )
     saved_y_vec = knot_states[save_positions]
     status = _event_schedule_status(t0_arr, save_ts_arr, evt_ts, saved_y_vec, run_status)
@@ -1233,6 +1352,7 @@ def solve_event_stiff_ode(
         stats={
             "num_steps": jnp.sum(active_steps, dtype=jnp.int32),
             "num_segments": jnp.asarray(num_segments, dtype=jnp.int32),
+            "max_error_norm": jax.lax.stop_gradient(max_error_norm),
         },
     )
 
