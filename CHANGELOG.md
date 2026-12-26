@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `opifex.neural.quantum._xc_constraints` (breaking `neural_xc <-> dft`);
   - moved `compose_method_metadata` from `opifex.uncertainty.adapters.base` to
     `opifex.uncertainty.types` (breaking `adapters <-> _predictive / gp`).
+- `opifex.physics.spectral.etdrk`: accumulated the four Kassam-Trefethen contour sums inside
+  `jax.lax.scan` over the contour roots (following `exponax` `etdrk/_etdrk_4.py` `scan_body`
+  while preserving complex contour means for complex operators per `FourierFlows.jl`
+  `getetdcoeffs`), reducing compiled XLA temporary memory from `O(num_contour_points * modes)`
+  to `O(modes)` (1 to 2 complex grids instead of 32 on CPU and 97 on CUDA GPU) (#164).
 - `opifex.solvers.proximal_gradient`, `opifex.solvers.panoc`,
   `opifex.optimization.second_order.lbfgs`, `opifex.optimization.second_order.wrappers`,
   `opifex.optimization.variational.assimilation`, and `opifex.optimization.control.pytree_mpc`:

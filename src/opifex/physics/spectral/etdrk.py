@@ -95,41 +95,47 @@ def etdrk4_coefficients(
         * (np.arange(1, num_contour_points + 1, dtype=np.float64) - 0.5)
         / num_contour_points
     )
-    roots = jnp.asarray(np.exp(1j * angles_np), dtype=complex_dtype)
-    # Contour points around each mode: shape (num_contour_points, *L.shape).
-    contour = dt_l.astype(complex_dtype)[None, ...] + contour_radius * roots.reshape(
-        (num_contour_points,) + (1,) * dt_l.ndim
-    )
+    roots = jnp.asarray(contour_radius * np.exp(1j * angles_np), dtype=complex_dtype)
+    dt_l_complex = dt_l.astype(complex_dtype)
+    zero_acc = jnp.zeros(linear_operator.shape, dtype=out_dtype)
 
-    dt_complex = dt_real.astype(complex_dtype)
-
-    def _contour_mean(values: jax.Array) -> jax.Array:
+    # Accumulate the four Kassam-Trefethen contour sums inside jax.lax.scan (following
+    # exponax/etdrk/_etdrk_4.py scan_body, while retaining the complex contour mean for
+    # complex L per FourierFlows.jl getetdcoeffs) so XLA temporary memory stays O(modes)
+    # instead of materialising (num_contour_points, *L.shape).
+    def _contour_step(
+        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+        root: jax.Array,
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array], None]:
+        acc_q, acc_f1, acc_f2, acc_f3 = carry
+        z = dt_l_complex + root
+        exp_z = jnp.exp(z)
+        z_sq = z * z
+        z_cubed = z_sq * z
+        q_term = (jnp.exp(z / 2.0) - 1.0) / z
+        f1_term = (-4.0 - z + exp_z * (4.0 - 3.0 * z + z_sq)) / z_cubed
+        f2_term = (2.0 + z + exp_z * (-2.0 + z)) / z_cubed
+        f3_term = (-4.0 - 3.0 * z - z_sq + exp_z * (4.0 - z)) / z_cubed
         if is_complex:
-            # Keep a single complex reduction rather than splitting real and imaginary means:
-            # splitting expands peak temporary storage by 5x (80 MiB vs 16 MiB at 32769
-            # complex128 modes), and coefficient construction runs once per dt outside the
-            # time-stepping loop.
-            return (dt_complex * jnp.mean(values, axis=0)).astype(out_dtype)
-        return (dt_real * jnp.mean(jnp.real(values), axis=0)).astype(out_dtype)
+            return (acc_q + q_term, acc_f1 + f1_term, acc_f2 + f2_term, acc_f3 + f3_term), None
+        return (
+            acc_q + jnp.real(q_term),
+            acc_f1 + jnp.real(f1_term),
+            acc_f2 + jnp.real(f2_term),
+            acc_f3 + jnp.real(f3_term),
+        ), None
 
-    coef_q = _contour_mean((jnp.exp(contour / 2.0) - 1.0) / contour)
-    exp_c = jnp.exp(contour)
-    contour_sq = contour * contour
-    contour_cubed = contour_sq * contour
-    coef_f1 = _contour_mean(
-        (-4.0 - contour + exp_c * (4.0 - 3.0 * contour + contour_sq)) / contour_cubed
+    (sum_q, sum_f1, sum_f2, sum_f3), _ = jax.lax.scan(
+        _contour_step, (zero_acc, zero_acc, zero_acc, zero_acc), roots
     )
-    coef_f2 = _contour_mean((2.0 + contour + exp_c * (-2.0 + contour)) / contour_cubed)
-    coef_f3 = _contour_mean(
-        (-4.0 - 3.0 * contour - contour_sq + exp_c * (4.0 - contour)) / contour_cubed
-    )
+    scale = (dt_real / float(num_contour_points)).astype(out_dtype)
     return ETDRK4Coefficients(
         exp_full.astype(out_dtype),
         exp_half.astype(out_dtype),
-        coef_q,
-        coef_f1,
-        coef_f2,
-        coef_f3,
+        (scale * sum_q).astype(out_dtype),
+        (scale * sum_f1).astype(out_dtype),
+        (scale * sum_f2).astype(out_dtype),
+        (scale * sum_f3).astype(out_dtype),
     )
 
 
