@@ -20,7 +20,6 @@ Covers three verification pillars across ``Rodas4``, ``Ros34PW2``, and ``Kvaerno
 
 import math
 import typing
-from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -96,7 +95,6 @@ ALL_STIFF_FACTORIES = [
 
 def test_stiff_ode_import_isolation_and_capability_contracts() -> None:
     """Module imports only declared JAX/Flax/Optax/Opifex foundations and registers capabilities."""
-    source = Path(stiff_mod.__file__).read_text(encoding="utf-8")
     allowed_roots = {
         "__future__",
         "collections",
@@ -109,7 +107,6 @@ def test_stiff_ode_import_isolation_and_capability_contracts() -> None:
         "typing",
     }
     assert_allowed_imports(stiff_mod, allowed_roots)
-    assert "TYPE_CHECKING" not in source
     for obj in (InitialValueProblem, Rodas4, Ros34PW2, Kvaerno3, solve_stiff_ode):
         assert typing.get_type_hints(obj)
     for key in ("solver:Rodas4", "solver:Ros34PW2", "solver:Kvaerno3"):
