@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import mpmath
 import numpy as np
+import pytest
 from substrax.testing import TraceCounter
 from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
 
@@ -476,3 +477,121 @@ class TestETDRK4ComplexAndRealCoefficients:
                     condition=max(float(cond_dir), max_qcond, 1.0),
                     what=f"ETDRK4 grad along {label} against 60-digit mpmath.diff",
                 )
+
+
+class TestETDRK4MemoryBudget:
+    """Verify 3D ETDRK4 coefficient build temporary memory is O(modes), not O(M * modes)."""
+
+    def test_3d_coefficient_build_temp_memory_scales_with_modes_not_contour_points(self) -> None:
+        """Compiled XLA temporary memory stays within the 6-grid scan live-buffer budget.
+
+        Live-buffer count ``k = 6`` for the ``jax.lax.scan`` contour loop:
+        - 1 grid for ``dt * linear_operator`` held live across the scan body;
+        - 1 grid for the per-root contour temporary (``z = dt * L + root`` / ``exp(z)``);
+        - 4 grids worst-case for the four scan carry accumulators ``(q, f1, f2, f3)`` if
+          a backend does not alias carry buffers into outputs.
+        By contrast, materialising ``(num_contour_points, *shape)`` at ``M = 32`` requires
+        at least ``32`` complex grids (``66 MiB`` at ``(64, 64, 33)`` in ``complex128``).
+        """
+        with jax.enable_x64(True):
+            shape = (64, 64, 33)
+            linear = jnp.zeros(shape, dtype=jnp.complex128)
+            compiled = jax.jit(etdrk4_coefficients).lower(linear, jnp.float64(0.05)).compile()
+            mem = compiled.memory_analysis()
+            assert mem is not None
+            one_complex_grid_bytes = int(np.prod(shape)) * np.dtype(np.complex128).itemsize
+            max_live_grids = 6
+            assert mem.temp_size_in_bytes <= max_live_grids * one_complex_grid_bytes, (
+                f"ETDRK4 temp_size_in_bytes={mem.temp_size_in_bytes} exceeds "
+                f"{max_live_grids} * one_complex_grid_bytes="
+                f"{max_live_grids * one_complex_grid_bytes}"
+            )
+
+    def test_single_precision_strict_promotion_jit_vmap_grad_and_trace_count(self) -> None:
+        """``float32`` and ``complex64`` pass ``jit``, ``vmap(dt)``, and ``grad`` under strict promotion."""
+        with jax.numpy_dtype_promotion("strict"):
+            modes = np.arange(1, 9, dtype=np.float32)
+            for label, lin in (
+                ("float32", jnp.asarray(-(modes**2), dtype=jnp.float32)),
+                ("complex64", jnp.asarray(1j * (modes**3), dtype=jnp.complex64)),
+            ):
+                dt = jnp.float32(0.05)
+                counter = TraceCounter()
+
+                def _coeffs_tuple(op: jax.Array, step: jax.Array) -> tuple[jax.Array, ...]:
+                    c = etdrk4_coefficients(op, step)
+                    return (
+                        c.exp_full,
+                        c.exp_half,
+                        c.coef_q,
+                        c.coef_f1,
+                        c.coef_f2,
+                        c.coef_f3,
+                    )
+
+                jitted = jax.jit(counter.wrap(_coeffs_tuple))
+                with counter.expect(new_traces=1):
+                    first = jitted(lin, dt)
+                with counter.expect(new_traces=0):
+                    _ = jitted(lin, jnp.float32(0.08))
+                for arr in first:
+                    assert arr.dtype == lin.dtype
+                    assert bool(jnp.all(jnp.isfinite(arr)))
+
+                dts = jnp.asarray([0.02, 0.05, 0.1], dtype=jnp.float32)
+                vmapped = jax.vmap(lambda s, op=lin: etdrk4_coefficients(op, s))(dts)
+                for idx, step in enumerate(dts):
+                    ref_c = etdrk4_coefficients(lin, step)
+                    for attr in ("exp_full", "exp_half", "coef_q", "coef_f1", "coef_f2", "coef_f3"):
+                        got_v = getattr(vmapped, attr)[idx]
+                        ref_v = getattr(ref_c, attr)
+                        if jnp.iscomplexobj(lin):
+                            assert_forward_error(
+                                (jnp.real(got_v), jnp.imag(got_v)),
+                                (np.real(np.asarray(ref_v)), np.imag(np.asarray(ref_v))),
+                                condition=1.0,
+                                what=f"{label} vmap(dt) {attr}[{idx}]",
+                            )
+                        else:
+                            assert_forward_error(
+                                got_v,
+                                np.asarray(ref_v, dtype=np.float64),
+                                condition=1.0,
+                                what=f"{label} vmap(dt) {attr}[{idx}]",
+                            )
+
+                def _loss(op: jax.Array, step: jax.Array) -> jax.Array:
+                    c = etdrk4_coefficients(op, step)
+                    total = c.exp_full + c.exp_half + c.coef_q + c.coef_f1 + c.coef_f2 + c.coef_f3
+                    return jnp.sum(jnp.real(total) + 0.5 * jnp.imag(total))
+
+                g_lin, g_dt = jax.jit(jax.grad(_loss, argnums=(0, 1)))(lin, dt)
+                assert g_lin.dtype == lin.dtype
+                assert g_dt.dtype == jnp.float32
+                assert bool(jnp.all(jnp.isfinite(g_lin)))
+                assert bool(jnp.isfinite(g_dt))
+
+    def test_real_operator_scans_half_circle_and_rejects_odd_contour_points(self) -> None:
+        """Real ``L`` scans ``M // 2`` upper-half roots (Kassam-Trefethen §2); complex scans ``M``."""
+        real_lin = jnp.asarray([-1.0, -0.1, 0.0], dtype=jnp.float32)
+        complex_lin = jnp.asarray([1j, -2j, 0.0j], dtype=jnp.complex64)
+        dt = jnp.float32(0.05)
+
+        def _scan_lengths(op: jax.Array, m: int) -> list[int]:
+            jaxpr = jax.make_jaxpr(lambda x, s: etdrk4_coefficients(x, s, num_contour_points=m))(
+                op, dt
+            ).jaxpr
+            return [int(eqn.params["length"]) for eqn in jaxpr.eqns if eqn.primitive.name == "scan"]
+
+        assert _scan_lengths(real_lin, 32) == [16]
+        assert _scan_lengths(complex_lin, 32) == [32]
+        assert _scan_lengths(real_lin, 16) == [8]
+        assert _scan_lengths(complex_lin, 16) == [16]
+
+        for bad_val in (0, -2, 1, 3, 31):
+            with pytest.raises(ValueError, match="even integer"):
+                etdrk4_coefficients(real_lin, dt, num_contour_points=bad_val)
+            with pytest.raises(ValueError, match="even integer"):
+                etdrk4_coefficients(complex_lin, dt, num_contour_points=bad_val)
+        with pytest.raises(TypeError, match="num_contour_points"):
+            etdrk4_coefficients(real_lin, dt, num_contour_points=True)
