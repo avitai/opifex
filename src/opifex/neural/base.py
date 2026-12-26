@@ -8,8 +8,6 @@ scientific machine learning with full Flax NNX compliance.
 from __future__ import annotations
 
 # JAX configuration is now handled automatically at import
-# Importing get_activation at the bottom to avoid circular import issues
-# since activations.py might reference base.py for type hints
 from collections.abc import Callable
 from typing import Any
 
@@ -17,7 +15,6 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
-# Import after TYPE_CHECKING to avoid circular imports
 from opifex.neural.activations import get_activation
 
 

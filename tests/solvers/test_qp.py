@@ -16,7 +16,6 @@ Validates:
   early-stopping active-set polish, ``SOLVER_CAPABILITIES``, and optional MPAX LP parity.
 """
 
-from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
