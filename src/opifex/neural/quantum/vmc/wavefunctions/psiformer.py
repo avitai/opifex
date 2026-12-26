@@ -57,12 +57,10 @@ from __future__ import annotations
 import logging
 
 import jax.numpy as jnp
+from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
 from jaxtyping import Array, Float
 
-from opifex.neural.operators.physics.attention import (
-    precision_preserving_dot_product_attention,
-)
 from opifex.neural.quantum.vmc.wavefunctions._blocks import (
     construct_input_features,
     logdet_matmul,
@@ -104,7 +102,7 @@ class _AttentionLayer(nnx.Module):
             out_features=feature_dim,
             use_bias=False,
             decode=False,
-            attention_fn=precision_preserving_dot_product_attention,
+            attention_fn=flash_dot_product_attention,
             rngs=rngs,
         )
         self.mlp_layers = nnx.List([])
