@@ -126,7 +126,10 @@ def etdrk4_coefficients(
         ), None
 
     (sum_q, sum_f1, sum_f2, sum_f3), _ = jax.lax.scan(
-        _contour_step, (zero_acc, zero_acc, zero_acc, zero_acc), roots
+        _contour_step,
+        (zero_acc, zero_acc, zero_acc, zero_acc),
+        roots,
+        unroll=4,
     )
     scale = (dt_real / float(num_contour_points)).astype(out_dtype)
     return ETDRK4Coefficients(
