@@ -12,7 +12,7 @@ License: MIT
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -20,10 +20,6 @@ import optax
 from flax import nnx
 
 from opifex.neural.base import StandardMLP
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 class LearnToOptimize(nnx.Module):

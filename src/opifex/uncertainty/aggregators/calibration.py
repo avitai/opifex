@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
+import jax
 from calibrax.metrics.functional.calibration import (
     expected_calibration_error,
     maximum_calibration_error,
@@ -11,10 +10,6 @@ from calibrax.metrics.functional.calibration import (
 )
 
 from opifex.uncertainty.aggregators.types import CalibrationMetrics
-
-
-if TYPE_CHECKING:
-    import jax
 
 
 class CalibrationAssessment:

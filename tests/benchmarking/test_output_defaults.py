@@ -8,7 +8,7 @@ directory is resolved against the working directory.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -16,10 +16,6 @@ import pytest
 from opifex.benchmarking.benchmark_runner import BenchmarkRunner
 from opifex.benchmarking.evaluation_engine import BenchmarkEvaluator
 from opifex.benchmarking.results_manager import ResultsManager
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 @pytest.fixture

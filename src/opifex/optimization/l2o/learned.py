@@ -16,11 +16,11 @@ variant extends the same scaffolding and is added on top of this base.
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 from flax import nnx, struct
+from jaxtyping import PyTree
 
 from opifex.optimization.l2o.features import (
     ADAFAC_DECAYS,
@@ -38,10 +38,6 @@ from opifex.optimization.l2o.features import (
     update_rms,
 )
 from opifex.optimization.l2o.optimizers import Optimizer
-
-
-if TYPE_CHECKING:
-    from jaxtyping import PyTree
 
 
 # 8 normalised features (grad, param, 6-decay momentum) + 11 tanh time-embedding features.

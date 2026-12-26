@@ -13,14 +13,11 @@ MODERNIZATION APPLIED:
 
 from __future__ import annotations
 
-from typing import Any, Final, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any, Final
 
 import jax
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 # Global registry for custom activation functions

@@ -9,17 +9,13 @@ builds that schedule. The optimizer itself comes from :func:`substrax.optim.crea
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax.numpy as jnp
 import optax
 from substrax.optim import MOMENTUM_TYPES, OPTIMIZER_TYPES, OptimizerConfig
 
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from opifex.core.training.config import OptimizationConfig
+from opifex.core.training.config import OptimizationConfig
 
 
 def _constant_schedule(config: OptimizationConfig) -> optax.Schedule:

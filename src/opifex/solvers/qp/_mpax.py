@@ -13,14 +13,12 @@ References:
 from __future__ import annotations
 
 import functools
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 
-
-if TYPE_CHECKING:
-    from opifex.solvers.qp._equilibration import QPData
+from opifex.solvers.qp._equilibration import QPData
 
 
 @functools.lru_cache(maxsize=1)

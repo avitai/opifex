@@ -15,10 +15,11 @@ only — no inheritance required.
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
+from flax import nnx
 
 from opifex.uncertainty.objectives import ObjectiveConfig, UQLossComponents
 from opifex.uncertainty.protocols import (
@@ -29,10 +30,6 @@ from opifex.uncertainty.protocols import (
     VariationalModule,
 )
 from opifex.uncertainty.types import PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from flax import nnx
 
 
 class _FakeUncertaintyAware:

@@ -8,14 +8,10 @@ All operations are JAX-native and JIT-compatible.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from itertools import combinations_with_replacement
-from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
 
 
 class CandidateLibrary:

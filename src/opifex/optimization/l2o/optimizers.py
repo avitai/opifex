@@ -11,16 +11,13 @@ optimisers (e.g. learned optimisers conditioning on training fraction) know the 
 from __future__ import annotations
 
 import abc
-from typing import Generic, TYPE_CHECKING, TypeVar
+from typing import Generic, TypeVar
 
 import jax
 import jax.numpy as jnp
 import optax
 from flax import struct
-
-
-if TYPE_CHECKING:
-    from jaxtyping import PyTree
+from jaxtyping import PyTree
 
 
 class OptaxOptState(struct.PyTreeNode):
