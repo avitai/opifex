@@ -22,17 +22,12 @@ All tasks in the family must share the optimisee-parameter structure (same model
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 import optax
+from jaxtyping import PyTree
 
-
-if TYPE_CHECKING:
-    from jaxtyping import PyTree
-
-    from opifex.optimization.l2o.core import Task, TaskFamily
+from opifex.optimization.l2o.core import Task, TaskFamily
 
 
 def _sgd_adapt(

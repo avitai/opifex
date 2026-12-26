@@ -18,17 +18,14 @@ References:
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Protocol, runtime_checkable, TYPE_CHECKING
+from typing import Any, Protocol, runtime_checkable
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 from jax import core as jax_core
-
-
-if TYPE_CHECKING:
-    from jax.typing import ArrayLike
+from jax.typing import ArrayLike
 
 
 _HIGHEST = jax.lax.Precision.HIGHEST

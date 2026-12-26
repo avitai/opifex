@@ -25,18 +25,13 @@ in physical coordinates, not pixels.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 from flax import nnx
+from jaxtyping import Array, Float
 
 from opifex.neural.equivariant import PiecewiseLinearBasis
-
-
-if TYPE_CHECKING:
-    from jaxtyping import Array, Float
 
 
 def build_disco_filter(

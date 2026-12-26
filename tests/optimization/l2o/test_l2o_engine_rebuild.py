@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -10,10 +10,6 @@ import jax.numpy as jnp
 from opifex.optimization.l2o.engine import L2OEngine
 from opifex.optimization.l2o.learned import LearnableSGD, MLPLearnedOptimizer
 from opifex.optimization.l2o.tasks import QuadraticTaskFamily
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_engine_meta_trains_and_optimizes() -> None:

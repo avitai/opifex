@@ -17,18 +17,13 @@ from __future__ import annotations
 
 import itertools
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
 
 import jax
 import jax.numpy as jnp
 from flax import nnx
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from flax.typing import PrecisionLike
-    from jax.typing import DTypeLike
+from flax.typing import PrecisionLike
+from jax.typing import DTypeLike
 
 
 def _inverse_softplus(value: float) -> float:

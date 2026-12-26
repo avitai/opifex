@@ -12,18 +12,16 @@ References:
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any
 
 import jax
 import optax
 from flax import nnx
 
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    # Transition function signature: (old_value, new_shape) -> new_value
-    TransitionFn = Callable[[jax.Array, tuple[int, ...]], jax.Array]
+# Transition function signature: (old_value, new_shape) -> new_value
+TransitionFn = Callable[[jax.Array, tuple[int, ...]], jax.Array]
 
 
 class MultilevelAdam:

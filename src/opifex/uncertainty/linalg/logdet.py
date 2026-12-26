@@ -24,17 +24,13 @@ References:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 
 from opifex.uncertainty.linalg.funm import dense_funm_sym_eigh
 from opifex.uncertainty.linalg.krylov import lanczos_tridiag
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def slq_logdet(

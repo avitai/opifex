@@ -56,16 +56,11 @@ from __future__ import annotations
 
 import itertools
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
+import jax
 import jax.numpy as jnp
 import numpy as np
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    import jax
 
 
 #: Floor of torch-harmonics' ``param_grad_ulps``. At this suite's reduction lengths

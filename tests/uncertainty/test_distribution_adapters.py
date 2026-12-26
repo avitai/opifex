@@ -9,10 +9,9 @@ variance populated.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
+from flax import nnx
 
 from opifex.uncertainty.distributions import (
     ArtifexDistributionAdapter,
@@ -20,10 +19,6 @@ from opifex.uncertainty.distributions import (
     from_distribution,
 )
 from opifex.uncertainty.types import PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from flax import nnx
 
 
 class _FakeDistraxNormal:

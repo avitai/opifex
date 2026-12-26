@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import TYPE_CHECKING
+from typing import Any
 
 import pytest
 
@@ -20,10 +20,6 @@ from opifex.mlops.experiment import (
     PhysicsMetadata,
 )
 from opifex.mlops.tracker import ExperimentTracker
-
-
-if TYPE_CHECKING:
-    from typing import Any
 
 
 def _config(**overrides: Any) -> ExperimentConfig:

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax.numpy as jnp
 import pytest
@@ -26,10 +27,6 @@ from opifex.mlops.experiment import (
     PINNMetrics,
 )
 from opifex.mlops.records import flatten_physics_metrics, physics_metadata_params
-
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 
 pytestmark = pytest.mark.asyncio

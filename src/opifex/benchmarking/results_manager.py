@@ -11,9 +11,10 @@ import json
 import logging
 import statistics
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from datetime import datetime, UTC
 from pathlib import Path
-from typing import Any, Literal, TYPE_CHECKING
+from typing import Any, Literal
 
 from calibrax.core import BenchmarkResult, read_metadata
 from calibrax.core.models import Metric, Point, Run, TrendPoint, TrendSeries
@@ -23,10 +24,6 @@ from calibrax.storage.store import Store
 
 from opifex.benchmarking._shared import resolve_benchmark_output_dir
 from opifex.benchmarking.adapters import default_metric_defs, metric_values, results_to_run
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
 
 
 logger = logging.getLogger(__name__)
