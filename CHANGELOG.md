@@ -57,12 +57,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - moved `compose_method_metadata` from `opifex.uncertainty.adapters.base` to
     `opifex.uncertainty.types` (breaking `adapters <-> _predictive / gp`).
 - `opifex.physics.spectral.etdrk`: accumulated the four Kassam-Trefethen contour sums inside
-  `jax.lax.scan` over the contour roots (following `exponax` `etdrk/_etdrk_4.py` `scan_body`
-  while preserving complex contour means for complex operators per `FourierFlows.jl`
-  `getetdcoeffs`), reducing compiled XLA temporary memory from `O(num_contour_points * modes)`
-  to `O(modes)` (within the derived 6-grid budget; coefficient construction on CPU is 1.9 to 5.5
-  times slower and a 1000-step CPU carry-only rollout is 1.25 times slower, while on RTX 4090 GPU
-  coefficients run at 0.93 to 1.12 times and `integrate_etdrk4` runs 1.08 times slower) (#164).
+  `jax.lax.scan` over the contour roots (following `exponax` `etdrk/_etdrk_4.py` `scan_body`,
+  preserving complex contour means for complex operators per `FourierFlows.jl` `getetdcoeffs`,
+  and scanning only the `num_contour_points // 2` upper-half roots for real operators via
+  conjugate symmetry per Kassam & Trefethen 2005, §2, `kursiv.m`; odd or `< 2` values of
+  `num_contour_points` now raise `ValueError` and booleans or non-integers raise `TypeError`),
+  reducing compiled XLA temporary memory from `O(num_contour_points * modes)` to `O(modes)`
+  (within the derived 6-grid budget; on CPU, `float64` real-`L` coefficient construction is
+  `2.22x` and `2.75x` slower at `64x64x33` and `128x128x65`, shows no difference at
+  `256x256x129` because the ranges overlap, and cuts XLA temporary memory `40.2x` at every
+  size; a 1000-step `complex64` carry-only rollout runs at `1.15x`; on RTX 4090 GPU,
+  `float64` real-`L` coefficient construction runs `1.93x` to `2.06x` faster than `main`,
+  the 1000-step carry-only rollout runs at `0.95x`, and `integrate_etdrk4` runs at `1.02x`)
+  (#164).
 - `opifex.solvers.proximal_gradient`, `opifex.solvers.panoc`,
   `opifex.optimization.second_order.lbfgs`, `opifex.optimization.second_order.wrappers`,
   `opifex.optimization.variational.assimilation`, and `opifex.optimization.control.pytree_mpc`:
