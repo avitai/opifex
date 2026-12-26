@@ -22,14 +22,12 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
 from flax.nnx.nn.attention import dot_product_attention_weights
 
 from opifex.neural.base import StandardMLP
 from opifex.neural.dtypes import as_compute_array, canonicalize_dtype
-from opifex.neural.operators.physics.attention import (
-    precision_preserving_dot_product_attention,
-)
 
 
 logger = logging.getLogger(__name__)
@@ -248,7 +246,7 @@ class PhysicsAttention(nnx.Module):
         v = self.to_v(slice_token).transpose(0, 2, 1, 3)
 
         if self.dropout is None:
-            out_slice = precision_preserving_dot_product_attention(
+            out_slice = flash_dot_product_attention(
                 q,
                 k,
                 v,

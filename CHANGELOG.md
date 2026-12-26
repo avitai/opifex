@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- `opifex.neural.operators.physics.attention`: deleted duplicate
+  `precision_preserving_dot_product_attention` and migrated all seven call sites
+  (`PhysicsAwareAttention`, `PhysicsCrossAttention`, `GeometryAttention`,
+  `SpectralMultiHeadAttention`, `PhysicsAttention` in `transolver.py`, `NeuralXCFunctional`, and
+  `PsiFormer`) directly onto `artifex.generative_models.core.layers.flash_attention.flash_dot_product_attention`,
+  which preserves explicit `precision` on `float32` and `bfloat16` contractions as well as
+  `float64` softmax and grouped-query attention (#165).
 - `opifex.physics.absorbing.cerjan_sponge_profile`: replaced
   `free_surface_axes: tuple[int, ...] = ()` with
   `free_surface_faces: tuple[BoundaryFace, ...] = ()` so absorbing layers and

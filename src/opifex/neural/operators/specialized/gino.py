@@ -24,12 +24,10 @@ from collections.abc import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
+from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
 
 from opifex.neural.operators.common.embeddings import SinusoidalEmbedding
-from opifex.neural.operators.physics.attention import (
-    precision_preserving_dot_product_attention,
-)
 
 
 class GeometryEncoder(nnx.Module):
@@ -177,7 +175,7 @@ class GeometryAttention(nnx.Module):
             num_heads=num_heads,
             in_features=feature_dim,
             deterministic=False,
-            attention_fn=precision_preserving_dot_product_attention,
+            attention_fn=flash_dot_product_attention,
             rngs=rngs,
         )
 

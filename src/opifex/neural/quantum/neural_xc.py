@@ -35,11 +35,9 @@ from collections.abc import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
+from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
 
-from opifex.neural.operators.physics.attention import (
-    precision_preserving_dot_product_attention,
-)
 from opifex.neural.quantum._xc_constraints import constrained_xc_energy_density
 
 
@@ -214,7 +212,7 @@ class NeuralXCFunctional(nnx.Module):
                 dropout_rate=dropout_rate,
                 deterministic=False,
                 decode=False,
-                attention_fn=precision_preserving_dot_product_attention,
+                attention_fn=flash_dot_product_attention,
                 rngs=rngs,
             )
 
