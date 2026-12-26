@@ -20,15 +20,12 @@ License: MIT
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import Enum
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 class ConservationLaw(Enum):

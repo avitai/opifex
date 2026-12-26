@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-
-if TYPE_CHECKING:
-    from types import ModuleType
+from types import ModuleType
 
 
 def assert_allowed_imports(module: ModuleType, allowed_roots: set[str]) -> None:

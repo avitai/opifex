@@ -17,15 +17,12 @@ unbounded intervals propagate silently into downstream interval metrics.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final, TYPE_CHECKING
+from typing import Final
 
 import numpy as np
+from jaxtyping import Array, Int
 
 from opifex.uncertainty.conformal.scores import minimum_calibration_size
-
-
-if TYPE_CHECKING:
-    from jaxtyping import Array, Int
 
 
 #: Maximum number of offending group IDs named verbatim before summarising the rest.

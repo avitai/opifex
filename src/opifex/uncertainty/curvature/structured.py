@@ -39,14 +39,11 @@ References:
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable, TYPE_CHECKING
+from typing import Protocol, runtime_checkable
 
 import jax
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
+from jax.typing import DTypeLike
 
 
 @runtime_checkable

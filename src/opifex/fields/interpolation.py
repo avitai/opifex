@@ -21,15 +21,11 @@ and compose with ``jax.jit``, ``jax.vmap``, ``jax.grad``, and ``jax.linear_trans
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from jax import Array
-    from jax.typing import ArrayLike, DTypeLike
+from jax import Array
+from jax.typing import ArrayLike, DTypeLike
 
 
 def _canonical_floating_dtype(dtype: jnp.dtype) -> jnp.dtype:

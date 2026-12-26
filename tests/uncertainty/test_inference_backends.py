@@ -17,11 +17,12 @@ Container patterns: ``BackendDiagnostics`` and fitted ``BackendResult`` are
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import pytest
+from flax import nnx
 
 from opifex.uncertainty.inference_backends import (
     BackendDiagnostics,
@@ -31,10 +32,6 @@ from opifex.uncertainty.inference_backends import (
     UnsupportedBackendError,
 )
 from opifex.uncertainty.types import PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from flax import nnx
 
 
 def _make_predictive_distribution() -> PredictiveDistribution:

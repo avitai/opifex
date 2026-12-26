@@ -13,11 +13,10 @@ learnability and ``jit``/``grad``/``vmap`` are also checked.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jax.typing import DTypeLike
 
 from opifex.geometry.algebra import SO3Group
 from opifex.geometry.algebra.wigner import wigner_d
@@ -27,10 +26,6 @@ from opifex.neural.equivariant import (
     IrrepsArray,
     TensorProduct,
 )
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 
 _RNG = SO3Group()

@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
 from opifex.benchmarking.baseline_repository import BaselineRepository
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 @pytest.fixture

@@ -42,7 +42,7 @@ References
 from __future__ import annotations
 
 import warnings
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -71,10 +71,6 @@ from tests.uncertainty.statespace._accuracy import (
     transition_error,
 )
 from tests.uncertainty.statespace._process_noise_references import REFERENCES
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 # Each entry: (factory, expected_state_dim, kwargs).

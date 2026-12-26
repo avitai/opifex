@@ -18,7 +18,7 @@ Before these predictors used quadrature, their mean errors on the same fits were
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -45,12 +45,7 @@ from opifex.uncertainty.markov import (
     predict_markov_vi_gp,
 )
 from opifex.uncertainty.statespace import matern32_kernel
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 _EPS32 = float(np.finfo(np.float32).eps)

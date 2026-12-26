@@ -20,21 +20,16 @@ The discretisation is the exponential-and-Gramian doubling of Stillfjord & Trona
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.typing import DTypeLike
 from scipy.linalg import expm as scipy_expm
 
 from opifex.uncertainty.statespace import discretize_lti_sde, matern52_kernel
 from tests.uncertainty.statespace._accuracy import scaled_error, transition_error
 from tests.uncertainty.statespace._process_noise_references import REFERENCES
-
-
-if TYPE_CHECKING:
-    from jax.typing import DTypeLike
 
 
 _PRECISIONS = ("float32", "float64")

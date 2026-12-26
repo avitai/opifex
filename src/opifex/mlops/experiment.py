@@ -7,16 +7,13 @@ capabilities for scientific machine learning workflows.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from datetime import datetime
-
-    from flax import nnx
+from flax import nnx
 
 
 class PhysicsDomain(Enum):

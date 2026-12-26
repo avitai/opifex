@@ -9,7 +9,7 @@ paths, and the Student-t label is ``"students_t"``.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
@@ -30,12 +30,7 @@ from opifex.uncertainty.markov import (
     predict_studentst_markov_vi_gp,
 )
 from opifex.uncertainty.statespace import matern32_kernel
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from opifex.uncertainty.types import PredictiveDistribution
+from opifex.uncertainty.types import PredictiveDistribution
 
 
 def _dense_laplace_predictive() -> PredictiveDistribution:

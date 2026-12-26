@@ -21,20 +21,15 @@ synchronous reset would imprint on the meta-loss and lowers the PES gradient var
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 import optax
 from flax import struct
+from jaxtyping import PyTree
 
-
-if TYPE_CHECKING:
-    from jaxtyping import PyTree
-
-    from opifex.optimization.l2o.core import Task, TaskFamily
-    from opifex.optimization.l2o.learned import LearnedOptimizer
-    from opifex.optimization.l2o.optimizers import Optimizer
+from opifex.optimization.l2o.core import Task, TaskFamily
+from opifex.optimization.l2o.learned import LearnedOptimizer
+from opifex.optimization.l2o.optimizers import Optimizer
 
 
 class PESState(struct.PyTreeNode):

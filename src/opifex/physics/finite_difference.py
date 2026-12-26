@@ -28,15 +28,11 @@ References:
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from jax import Array
-    from jax.typing import DTypeLike
+from jax import Array
+from jax.typing import DTypeLike
 
 
 # Mattsson & Nordström (2004) SBP-4-2 homogeneous Neumann boundary rows (4x6),

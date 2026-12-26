@@ -19,8 +19,6 @@ Load-bearing checks (the contracts an ASE calculator must satisfy):
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pytest
 
 
@@ -32,18 +30,14 @@ import numpy as np
 from ase import Atoms
 from ase.calculators.calculator import PropertyNotImplementedError
 from flax import nnx
+from jaxtyping import Array
 
+from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.quantum.protocols import RadiusNeighborList
 from opifex.deployment.ase_calculator import OpifexCalculator
 from opifex.geometry.graph import scatter_sum
 from opifex.neural.atomistic import AtomisticModel
 from opifex.neural.atomistic.heads import EnergyHead, ForcesHead, StressHead
-
-
-if TYPE_CHECKING:
-    from jaxtyping import Array
-
-    from opifex.core.quantum.molecular_system import MolecularSystem
 
 
 _CUTOFF_BOHR = 6.0

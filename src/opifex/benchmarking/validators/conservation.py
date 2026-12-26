@@ -6,8 +6,8 @@ and optionally delegates convergence analysis to calibrax.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -19,10 +19,6 @@ from opifex.core.physics.conservation import (
     mass_violation,
     momentum_violation,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
