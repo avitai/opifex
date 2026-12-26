@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import pytest
 from flax import nnx
 from substrax.testing import TraceCounter
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 from opifex.uncertainty.conformal import (
     CensoredSplitConformalRegressor,

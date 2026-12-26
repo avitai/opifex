@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from opifex.mlops.backends.mlflow_backend import MLflowBackend
-
-
-if TYPE_CHECKING:
-    from opifex.mlops.experiment import Experiment, ExperimentConfig
+from opifex.mlops.experiment import Experiment, ExperimentConfig
 
 
 class ExperimentTracker:

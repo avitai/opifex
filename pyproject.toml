@@ -836,6 +836,9 @@ unfixable = []
   "RUF003" # Mathematical symbols
 ]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.TYPE_CHECKING".msg = "Do not guard imports with TYPE_CHECKING; import-linter enforces acyclic imports at top level."
+
 [tool.ruff.lint.isort]
 combine-as-imports = true
 known-first-party = ["opifex"]

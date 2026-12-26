@@ -4,24 +4,19 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, UTC
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 from flax import nnx
 from substrax.checkpoint import OrbaxCheckpointStore
 from substrax.tracking import MLFlowLogger
 
-from opifex.mlops.experiment import Experiment
+from opifex.mlops.backends.run_logger import RunLogger
+from opifex.mlops.experiment import Experiment, ExperimentConfig, PhysicsMetadata, PhysicsMetrics
 from opifex.mlops.records import flatten_physics_metrics, physics_metadata_params
-
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from opifex.mlops.backends.run_logger import RunLogger
-    from opifex.mlops.experiment import ExperimentConfig, PhysicsMetadata, PhysicsMetrics
 
 
 MODEL_ITEM = "model"

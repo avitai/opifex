@@ -43,8 +43,6 @@ from jaxtyping import Array
 from opifex.core.quantum.molecular_system import MolecularSystem
 from opifex.core.quantum.registry import register_property_head
 from opifex.neural.atomistic.heads.energy import EnergyHead
-
-# Eager (not TYPE_CHECKING): used as a runtime default-argument value below.
 from opifex.neural.atomistic.scale_shift import AtomicScaleShift
 
 

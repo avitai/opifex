@@ -17,8 +17,6 @@ calling their wrapped model. This test module verifies the rewrite:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 from flax import nnx
@@ -29,10 +27,7 @@ from opifex.training.uncertainty_trainers import (
     UncertaintyGuidedTrainer,
 )
 from opifex.uncertainty.aggregators.basic import UncertaintyQuantifier
-
-
-if TYPE_CHECKING:
-    from opifex.uncertainty.aggregators.types import UncertaintyComponents
+from opifex.uncertainty.aggregators.types import UncertaintyComponents
 
 
 class _CountingModel(nnx.Module):

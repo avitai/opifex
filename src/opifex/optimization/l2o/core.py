@@ -15,13 +15,9 @@ aggregated across differently-conditioned tasks is not dominated by the worst-sc
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING
 
 import jax
-
-
-if TYPE_CHECKING:
-    from jaxtyping import Array, Float, PyTree
+from jaxtyping import Array, Float, PyTree
 
 
 class Task(abc.ABC):

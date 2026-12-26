@@ -5,15 +5,11 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import ModuleType
 
 import pytest
 
 from opifex.neural.operators import OPERATOR_REGISTRY
-
-
-if TYPE_CHECKING:
-    from types import ModuleType
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

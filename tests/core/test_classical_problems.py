@@ -11,7 +11,8 @@ Tests extracted from test_problems.py during refactoring.
 
 from __future__ import annotations
 
-from typing import cast, TYPE_CHECKING
+from collections.abc import Callable
+from typing import cast
 
 import jax.numpy as jnp
 
@@ -25,10 +26,6 @@ from opifex.core.problems import (
 )
 from opifex.geometry.base import Geometry
 from opifex.geometry.csg import Rectangle
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 class TestPDEProblem:

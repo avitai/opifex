@@ -18,14 +18,10 @@ References:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def trace_moments(

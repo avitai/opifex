@@ -10,11 +10,8 @@ import dataclasses
 import statistics
 from collections import deque
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
 
-
-if TYPE_CHECKING:
-    from opifex.mlops.experiment import PhysicsMetadata, PhysicsMetrics
+from opifex.mlops.experiment import PhysicsMetadata, PhysicsMetrics
 
 
 type Param = str | int | float | bool

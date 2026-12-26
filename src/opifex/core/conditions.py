@@ -47,7 +47,8 @@ Examples:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -57,10 +58,6 @@ from opifex.core.physics.boundaries import (
     apply_neumann,
     apply_robin,
 )
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
 
 
 __all__ = [

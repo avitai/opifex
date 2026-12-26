@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import matplotlib as mpl
 import pytest
@@ -16,10 +16,6 @@ from calibrax.core import BenchmarkResult, Metadata
 from calibrax.core.models import Metric
 
 from opifex.benchmarking.results_manager import ResultsManager
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 mpl.use("Agg")

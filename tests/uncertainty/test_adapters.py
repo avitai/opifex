@@ -9,10 +9,11 @@ Adapter targets:
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
+from flax import nnx
 
 from opifex.core.capabilities import DefaultStrategy, UQCapability
 from opifex.uncertainty.adapters import (
@@ -21,10 +22,6 @@ from opifex.uncertainty.adapters import (
     ModelUncertaintyAdapterProtocol,
 )
 from opifex.uncertainty.types import PredictiveDistribution
-
-
-if TYPE_CHECKING:
-    from flax import nnx
 
 
 class _FakeArtifexLikeDistribution:

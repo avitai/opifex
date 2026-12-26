@@ -17,11 +17,13 @@ Date: October 2025
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import jax
 import jax.numpy as jnp
+import optax
 from flax import nnx
 from flax.training.dynamic_scale import DynamicScale
 from substrax.optim import create_transformation
@@ -30,12 +32,6 @@ from opifex.core.training.components.lifecycle import TrainingComponent
 from opifex.core.training.components.recovery import ErrorRecoveryManager
 from opifex.core.training.config import OptimizationConfig
 from opifex.core.training.optimizers import optimizer_spec
-
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    import optax
 
 
 class CheckpointComponent(TrainingComponent):

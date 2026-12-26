@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `pyproject.toml`, `src/opifex/`, `tests/`, `scripts/`: removed all 64 `TYPE_CHECKING`
+  import guards (moving type-only imports and type aliases to module top level) and added
+  `typing.TYPE_CHECKING` to `[tool.ruff.lint.flake8-tidy-imports.banned-api]` (`TID251`)
+  so `ruff` rejects any future `TYPE_CHECKING` import or attribute reference (#162).
 - `opifex` import architecture: broke the three sibling package import cycles and added an
   `acyclic_siblings` contract for `opifex` in `pyproject.toml` (#154):
   - moved `spectral_normalization` from `opifex.neural.operators.specialized` to
