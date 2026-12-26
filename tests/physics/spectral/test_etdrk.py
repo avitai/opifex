@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import mpmath
 import numpy as np
+import pytest
 from substrax.testing import TraceCounter
 from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
 
@@ -569,3 +570,28 @@ class TestETDRK4MemoryBudget:
                 assert g_dt.dtype == jnp.float32
                 assert bool(jnp.all(jnp.isfinite(g_lin)))
                 assert bool(jnp.isfinite(g_dt))
+
+    def test_real_operator_scans_half_circle_and_rejects_odd_contour_points(self) -> None:
+        """Real ``L`` scans ``M // 2`` upper-half roots (Kassam-Trefethen §2); complex scans ``M``."""
+        real_lin = jnp.asarray([-1.0, -0.1, 0.0], dtype=jnp.float32)
+        complex_lin = jnp.asarray([1j, -2j, 0.0j], dtype=jnp.complex64)
+        dt = jnp.float32(0.05)
+
+        def _scan_lengths(op: jax.Array, m: int) -> list[int]:
+            jaxpr = jax.make_jaxpr(lambda x, s: etdrk4_coefficients(x, s, num_contour_points=m))(
+                op, dt
+            ).jaxpr
+            return [int(eqn.params["length"]) for eqn in jaxpr.eqns if eqn.primitive.name == "scan"]
+
+        assert _scan_lengths(real_lin, 32) == [16]
+        assert _scan_lengths(complex_lin, 32) == [32]
+        assert _scan_lengths(real_lin, 16) == [8]
+        assert _scan_lengths(complex_lin, 16) == [16]
+
+        for bad_val in (0, -2, 1, 3, 31):
+            with pytest.raises(ValueError, match="even integer"):
+                etdrk4_coefficients(real_lin, dt, num_contour_points=bad_val)
+            with pytest.raises(ValueError, match="even integer"):
+                etdrk4_coefficients(complex_lin, dt, num_contour_points=bad_val)
+        with pytest.raises(TypeError, match="num_contour_points"):
+            etdrk4_coefficients(real_lin, dt, num_contour_points=True)
