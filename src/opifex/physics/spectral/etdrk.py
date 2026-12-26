@@ -27,6 +27,7 @@ References:
         cannot serve as a reference for complex ``L``.
 """
 
+import operator
 from collections.abc import Callable
 
 import jax
@@ -61,23 +62,44 @@ def etdrk4_coefficients(
 
     The ``phi``-functions are averaged over ``num_contour_points`` equally spaced
     points on a circle of radius ``contour_radius`` centred on each ``dt * L``
-    value (Kassam-Trefethen), which removes the cancellation error of the closed
-    forms near ``L = 0`` (e.g. the zero Fourier mode). Following FourierFlows.jl
-    ``getetdcoeffs``, the complex contour mean is preserved whenever
-    ``linear_operator`` is complex (e.g. dispersive operators such as KdV
-    ``L = i k^3``), and the real part is taken only when ``linear_operator`` is
-    real-valued.
+    value (Kassam & Trefethen 2005, §2), which removes the cancellation error of
+    the closed forms near ``L = 0`` (e.g. the zero Fourier mode). Following
+    ``FourierFlows.jl`` ``getetdcoeffs``, the complex contour mean is preserved
+    whenever ``linear_operator`` is complex (e.g. dispersive operators such as
+    KdV ``L = i k^3``), scanning all ``num_contour_points`` roots. When
+    ``linear_operator`` is real-valued, conjugate symmetry reduces the contour
+    average to ``num_contour_points // 2`` upper-half roots at angles
+    ``pi * (j - 1/2) / (num_contour_points // 2)`` (Kassam & Trefethen 2005,
+    §2, ``kursiv.m``) before taking the real part.
 
     Args:
         linear_operator: Fourier-diagonal linear operator ``L`` (any shape).
         dt: Time-step size (scalar float or JAX array).
-        num_contour_points: Number of contour points for the ``phi`` integrals.
+        num_contour_points: Full-circle count of contour points for the ``phi``
+            integrals (must be a positive even integer).
         contour_radius: Radius of the contour circle.
 
     Returns:
         The precomputed :class:`ETDRK4Coefficients`, with every field cast to
         ``linear_operator.dtype``.
+
+    Raises:
+        TypeError: If ``num_contour_points`` is a ``bool`` or not an integer.
+        ValueError: If ``num_contour_points`` is less than ``2`` or odd.
     """
+    if isinstance(num_contour_points, bool):
+        raise TypeError(f"num_contour_points must be an integer, got {num_contour_points!r}")
+    try:
+        contour_count = operator.index(num_contour_points)
+    except TypeError as exc:
+        raise TypeError(
+            f"num_contour_points must be an integer, got {num_contour_points!r}"
+        ) from exc
+    if contour_count < 2 or contour_count % 2 != 0:
+        raise ValueError(
+            f"num_contour_points must be a positive even integer, got {num_contour_points!r}"
+        )
+
     out_dtype = linear_operator.dtype
     is_complex = jnp.iscomplexobj(linear_operator)
     real_dtype = jnp.finfo(out_dtype).dtype
@@ -89,20 +111,25 @@ def etdrk4_coefficients(
     exp_full = jnp.exp(dt_l)
     exp_half = jnp.exp(dt_l / 2.0)
 
-    angles_np = (
-        2.0
-        * np.pi
-        * (np.arange(1, num_contour_points + 1, dtype=np.float64) - 0.5)
-        / num_contour_points
-    )
+    if is_complex:
+        contour_steps = contour_count
+        angles_np = (
+            2.0 * np.pi * (np.arange(1, contour_steps + 1, dtype=np.float64) - 0.5) / contour_steps
+        )
+    else:
+        contour_steps = contour_count // 2
+        angles_np = (
+            np.pi * (np.arange(1, contour_steps + 1, dtype=np.float64) - 0.5) / contour_steps
+        )
     roots = jnp.asarray(contour_radius * np.exp(1j * angles_np), dtype=complex_dtype)
     dt_l_complex = dt_l.astype(complex_dtype)
     zero_acc = jnp.zeros(linear_operator.shape, dtype=out_dtype)
 
     # Accumulate the four Kassam-Trefethen contour sums inside jax.lax.scan (following
     # exponax/etdrk/_etdrk_4.py scan_body, while retaining the complex contour mean for
-    # complex L per FourierFlows.jl getetdcoeffs) so XLA temporary memory stays O(modes)
-    # instead of materialising (num_contour_points, *L.shape).
+    # complex L per FourierFlows.jl getetdcoeffs and exploiting upper-half conjugate
+    # symmetry for real L per Kassam & Trefethen 2005 Section 2 / kursiv.m) so XLA
+    # temporary memory stays O(modes) instead of materialising (M, *L.shape).
     def _contour_step(
         carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
         root: jax.Array,
@@ -130,7 +157,7 @@ def etdrk4_coefficients(
         (zero_acc, zero_acc, zero_acc, zero_acc),
         roots,
     )
-    scale = (dt_real / float(num_contour_points)).astype(out_dtype)
+    scale = (dt_real / float(contour_steps)).astype(out_dtype)
     return ETDRK4Coefficients(
         exp_full.astype(out_dtype),
         exp_half.astype(out_dtype),
