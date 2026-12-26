@@ -6,121 +6,10 @@ and conservation laws for enhanced neural operator learning.
 
 import jax
 import jax.numpy as jnp
+from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
-from flax.nnx.nn.attention import (
-    dot_product_attention_weights,
-    PromoteDtypeFn,
-)
-from flax.nnx.nn.dtypes import promote_dtype as _default_promote_dtype
-from flax.typing import PrecisionLike
 
 from opifex.core.physics.continuity import conservation_residual_loss
-
-
-def precision_preserving_dot_product_attention(
-    query: jax.Array,
-    key: jax.Array,
-    value: jax.Array,
-    bias: jax.Array | None = None,
-    mask: jax.Array | None = None,
-    broadcast_dropout: bool = True,
-    dropout_rng: jax.Array | None = None,
-    dropout_rate: float = 0.0,
-    *,
-    deterministic: bool,
-    dtype: jnp.dtype | None = None,
-    precision: PrecisionLike = None,
-    module: nnx.Module | None = None,
-    promote_dtype: PromoteDtypeFn = _default_promote_dtype,
-    is_causal: bool = False,
-) -> jax.Array:
-    """Dot-product attention keeping ``float64`` softmax accumulators under ``x64``.
-
-    ``flax.nnx.dot_product_attention`` delegates to ``jax.nn.dot_product_attention`` when
-    ``dropout_rate == 0.0 and module is None``, whose XLA lowering accumulates softmax in
-    ``float32``. Routing ``float64`` queries through ``dot_product_attention_weights``
-    preserves full ``float64`` precision (including grouped-query attention when
-    ``query.shape[-2]`` is a multiple of ``key.shape[-2]`` and ``value.shape[-2]``) while
-    retaining the fused kernel for ``float32`` and ``bfloat16``.
-
-    Args:
-        query: Query tensor of shape ``(..., q_length, q_heads, head_dim)``.
-        key: Key tensor of shape ``(..., kv_length, kv_heads, head_dim)``.
-        value: Value tensor of shape ``(..., kv_length, v_heads, v_dim)``.
-        bias: Optional additive attention-logit bias.
-        mask: Optional boolean attention mask.
-        broadcast_dropout: Whether to broadcast dropout masks across batch/head axes.
-        dropout_rng: Optional PRNG key for attention-weight dropout when ``not deterministic``.
-        dropout_rate: Attention-weight dropout probability in ``[0, 1)``.
-        deterministic: If ``True``, disable attention-weight dropout.
-        dtype: Optional computation dtype override.
-        precision: Optional XLA matmul precision specification.
-        module: Optional module for storing intermediate attention weights.
-        promote_dtype: Dtype promotion callable applied to ``(query, key, value)``.
-        is_causal: If ``True``, apply a causal autoregressive attention mask.
-
-    Returns:
-        Attended value tensor of shape ``(..., q_length, q_heads, v_dim)``.
-
-    Raises:
-        ValueError: If ``key`` and ``value`` sequence lengths differ or query head count is not
-            a multiple of key or value head count.
-    """
-    query_p, key_p, value_p = promote_dtype((query, key, value), dtype=dtype)
-    if key_p.shape[-3] != value_p.shape[-3]:
-        raise ValueError(
-            f"k, v lengths must match, but got {key_p.shape[-3]} and {value_p.shape[-3]}."
-        )
-    resolved_dtype = query_p.dtype
-    if resolved_dtype != jnp.float64:
-        return nnx.dot_product_attention(
-            query_p,
-            key_p,
-            value_p,
-            bias=bias,
-            mask=mask,
-            broadcast_dropout=broadcast_dropout,
-            dropout_rng=dropout_rng,
-            dropout_rate=dropout_rate,
-            deterministic=deterministic,
-            dtype=resolved_dtype,
-            precision=precision,
-            module=module,
-            promote_dtype=promote_dtype,
-            is_causal=is_causal,
-        )
-    weights = dot_product_attention_weights(
-        query_p,
-        key_p,
-        bias=bias,
-        mask=mask,
-        broadcast_dropout=broadcast_dropout,
-        dropout_rng=dropout_rng,
-        dropout_rate=dropout_rate,
-        deterministic=deterministic,
-        dtype=resolved_dtype,
-        precision=precision,
-        module=module,
-        promote_dtype=promote_dtype,
-        is_causal=is_causal,
-    )
-    if weights.shape[-3] != value_p.shape[-2]:
-        q_heads = weights.shape[-3]
-        v_heads = value_p.shape[-2]
-        if q_heads % v_heads != 0:
-            raise ValueError(
-                f"Query heads ({q_heads}) must be multiple of Value heads ({v_heads})."
-            )
-        n_rep = q_heads // v_heads
-        grouped_weights = weights.reshape(
-            (*weights.shape[:-3], v_heads, n_rep, *weights.shape[-2:])
-        )
-        expanded_value = jnp.expand_dims(value_p, axis=-2)
-        grouped_out = jnp.einsum(
-            "...hgqk,...kh1d->...qhgd", grouped_weights, expanded_value, precision=precision
-        )
-        return grouped_out.reshape((*grouped_out.shape[:-3], q_heads, grouped_out.shape[-1]))
-    return jnp.einsum("...hqk,...khd->...qhd", weights, value_p, precision=precision)
 
 
 class PhysicsAwareAttention(nnx.Module):
@@ -169,7 +58,7 @@ class PhysicsAwareAttention(nnx.Module):
             dropout_rate=dropout_rate,
             deterministic=False,
             decode=False,
-            attention_fn=precision_preserving_dot_product_attention,
+            attention_fn=flash_dot_product_attention,
             rngs=rngs,
         )
 
@@ -282,7 +171,7 @@ class PhysicsCrossAttention(nnx.Module):
                 dropout_rate=dropout_rate,
                 deterministic=False,
                 decode=False,
-                attention_fn=precision_preserving_dot_product_attention,
+                attention_fn=flash_dot_product_attention,
                 rngs=rngs,
             )
             cross_attention_layers_temp.append(attention_layer)

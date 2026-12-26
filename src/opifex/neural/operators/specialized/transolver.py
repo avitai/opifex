@@ -22,14 +22,11 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
-from flax.nnx.nn.attention import dot_product_attention_weights
 
 from opifex.neural.base import StandardMLP
 from opifex.neural.dtypes import as_compute_array, canonicalize_dtype
-from opifex.neural.operators.physics.attention import (
-    precision_preserving_dot_product_attention,
-)
 
 
 logger = logging.getLogger(__name__)
@@ -201,24 +198,41 @@ class PhysicsAttention(nnx.Module):
             rngs=rngs,
         )
 
-        # Dropout (Artifex pattern: conditional with rate guard)
+        # Dropout wiring follows flax.nnx.MultiHeadAttention (v0.12.12 attention.py:731):
+        # fork the dropout stream only when dropout is active and expose ``deterministic``
+        # plus ``set_view`` so ``.eval()``, ``.train()``, and ``nnx.view`` switch modes cleanly.
         self.dropout_rate = dropout_rate
-        if dropout_rate > 0.0:
-            self.dropout = nnx.Dropout(rate=dropout_rate, rngs=rngs)
-        else:
-            self.dropout: nnx.Dropout | None = None
+        self.deterministic = False
+        self.rngs: nnx.RngStream | None = rngs.dropout.fork() if dropout_rate > 0.0 else None
+
+    def set_view(self, deterministic: bool | None = None) -> None:
+        """Update deterministic mode for ``nnx.view`` (matching ``nnx.MultiHeadAttention``).
+
+        Args:
+            deterministic: When provided, sets whether attention dropout is disabled.
+        """
+        if deterministic is not None:
+            self.deterministic = deterministic
 
     def __call__(
         self,
         x: jax.Array,
+        *,
+        deterministic: bool | None = None,
+        rngs: nnx.Rngs | None = None,
     ) -> jax.Array:
         """Apply physics attention.
 
         Args:
             x: Input tensor of shape ``(B, N, C)``.
+            deterministic: Optional override disabling attention dropout when ``True``.
+            rngs: Optional call-time random number generators for attention dropout.
 
         Returns:
             Output tensor of shape ``(B, N, C)``.
+
+        Raises:
+            ValueError: If dropout is active and no RNG stream is available.
         """
         x = as_compute_array(x, self.compute_dtype)
         B, N, _C = x.shape
@@ -247,23 +261,35 @@ class PhysicsAttention(nnx.Module):
         k = self.to_k(slice_token).transpose(0, 2, 1, 3)
         v = self.to_v(slice_token).transpose(0, 2, 1, 3)
 
-        if self.dropout is None:
-            out_slice = precision_preserving_dot_product_attention(
-                q,
-                k,
-                v,
-                dtype=self.compute_dtype,
-                deterministic=True,
-            ).transpose(0, 2, 1, 3)  # (B, H, G, D)
+        if self.dropout_rate > 0.0:
+            is_deterministic = self.deterministic if deterministic is None else deterministic
+            if not is_deterministic:
+                dropout_stream = (
+                    self.rngs
+                    if rngs is None
+                    else (rngs.dropout if isinstance(rngs, nnx.Rngs) else rngs)
+                )
+                if dropout_stream is None:
+                    raise ValueError(
+                        "'rngs' must be provided when dropout_rate > 0 and deterministic=False."
+                    )
+                dropout_rng = dropout_stream()
+            else:
+                dropout_rng = None
         else:
-            attn_weights = dot_product_attention_weights(
-                q,
-                k,
-                dtype=self.compute_dtype,
-                deterministic=True,
-            )  # (B, H, G, G)
-            attn_weights = self.dropout(attn_weights)
-            out_slice = jnp.einsum("bhqg,bghd->bhqd", attn_weights, v)
+            is_deterministic = True
+            dropout_rng = None
+
+        out_slice = flash_dot_product_attention(
+            q,
+            k,
+            v,
+            dropout_rng=dropout_rng,
+            dropout_rate=self.dropout_rate,
+            broadcast_dropout=False,
+            deterministic=is_deterministic,
+            dtype=self.compute_dtype,
+        ).transpose(0, 2, 1, 3)  # (B, H, G, D)
 
         # --- (3) Deslice ---
         out_x = jnp.einsum("bhgc,bhng->bhnc", out_slice, slice_weights)

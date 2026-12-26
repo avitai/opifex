@@ -9,13 +9,25 @@ import jax.numpy as jnp
 import pytest
 from flax import nnx
 from substrax.testing.accuracy import assert_forward_error
+from substrax.testing.nnx_conformance import (
+    Case,
+    check_eval_deterministic,
+    check_gradient_matches_finite_differences,
+    check_jit_matches_eager,
+    check_rows_independent,
+    check_train_dropout_varies,
+    check_view_matches_modes,
+)
 
+from opifex.neural.operators.common.spectral_normalization import SpectralMultiHeadAttention
 from opifex.neural.operators.physics.attention import (
     PhysicsAwareAttention,
     PhysicsCrossAttention,
-    precision_preserving_dot_product_attention,
 )
 from opifex.neural.operators.specialized.gino import GeometryAttention
+from opifex.neural.operators.specialized.transolver import PhysicsAttention
+from opifex.neural.quantum.neural_xc import NeuralXCFunctional
+from opifex.neural.quantum.vmc.wavefunctions.psiformer import PsiFormer
 
 
 class TestPhysicsAwareAttention:
@@ -295,27 +307,144 @@ class TestPhysicsAwareAttention:
         pca_fresh.eval()
         assert jnp.array_equal(pca_fresh(x), pca_view)
 
-    def test_grouped_query_attention_float64_and_invalid_head_refusals(self) -> None:
-        """precision_preserving_dot_product_attention supports GQA in float64 and refuses invalid heads."""
-        with jax.enable_x64(True):
-            q = 0.2 * jax.random.normal(jax.random.key(20), (2, 5, 4, 8), dtype=jnp.float64)
-            k = 0.2 * jax.random.normal(jax.random.key(21), (2, 7, 2, 8), dtype=jnp.float64)
-            v = 0.2 * jax.random.normal(jax.random.key(22), (2, 7, 2, 8), dtype=jnp.float64)
-            got = precision_preserving_dot_product_attention(q, k, v, deterministic=True)
-            assert got.dtype == jnp.float64
-            assert got.shape == (2, 5, 4, 8)
+    @pytest.mark.parametrize(
+        "module_name",
+        [
+            "PhysicsAwareAttention",
+            "PhysicsCrossAttention",
+            "GeometryAttention",
+            "SpectralMultiHeadAttention",
+            "PhysicsAttention",
+            "NeuralXCFunctional",
+            "PsiFormer",
+        ],
+    )
+    def test_migrated_attention_modules_pass_nnx_conformance(self, module_name: str) -> None:
+        """All seven migrated attention modules pass jit, vmap-rowwise, and float64 FD grad checks."""
 
-            k_rep = jnp.repeat(k, repeats=2, axis=-2)
-            v_rep = jnp.repeat(v, repeats=2, axis=-2)
-            scale = jnp.sqrt(jnp.asarray(8.0, dtype=jnp.float64))
-            w_ref = jax.nn.softmax(jnp.einsum("...qhd,...khd->...hqk", q, k_rep) / scale, axis=-1)
-            ref = jnp.einsum("...hqk,...khd->...qhd", w_ref, v_rep)
-            assert_forward_error(got, ref, condition=1.0, what="GQA float64 dot-product attention")
+        def _physics_attention_case(dtype: jnp.dtype) -> Case:
+            return Case(
+                build=lambda rngs: PhysicsAttention(
+                    dim=16,
+                    num_heads=4,
+                    dim_head=4,
+                    slice_num=6,
+                    dropout_rate=0.0,
+                    compute_dtype=dtype,
+                    param_dtype=dtype,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 8, 16), dtype=dtype),),
+            )
 
-            v_bad_heads = jnp.ones((2, 7, 3, 8), dtype=jnp.float64)
-            with pytest.raises(ValueError, match="Value heads"):
-                precision_preserving_dot_product_attention(q, k, v_bad_heads, deterministic=True)
+        cases: dict[str, Case] = {
+            "PhysicsAwareAttention": Case(
+                build=lambda rngs: PhysicsAwareAttention(
+                    embed_dim=16, num_heads=4, physics_constraints=["mass"], rngs=rngs
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 6, 16)), jnp.ones((2, 1))),
+                call=lambda m, x, p: m(x, physics_info=p),
+            ),
+            "PhysicsCrossAttention": Case(
+                build=lambda rngs: PhysicsCrossAttention(
+                    embed_dim=16,
+                    num_heads=4,
+                    physics_constraints=["mass"],
+                    num_physics_systems=2,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 2, 6, 16)), jnp.ones((2, 1))),
+                call=lambda m, x, p: m(x, physics_info=p),
+            ),
+            "GeometryAttention": Case(
+                build=lambda rngs: GeometryAttention(
+                    feature_dim=16,
+                    geometry_dim=8,
+                    num_heads=4,
+                    use_distance_attention=True,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (
+                    jax.random.normal(jax.random.fold_in(k, 0), (2, 5, 16)),
+                    jax.random.normal(jax.random.fold_in(k, 1), (2, 5, 8)),
+                    jax.random.normal(jax.random.fold_in(k, 2), (2, 5, 3)),
+                ),
+            ),
+            "SpectralMultiHeadAttention": Case(
+                build=lambda rngs: SpectralMultiHeadAttention(
+                    num_heads=4,
+                    in_features=16,
+                    qkv_features=16,
+                    out_features=16,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 6, 16)),),
+            ),
+            "PhysicsAttention": _physics_attention_case(jnp.dtype(jnp.float32)),
+            "NeuralXCFunctional": Case(
+                build=lambda rngs: NeuralXCFunctional(
+                    hidden_sizes=(16, 16),
+                    use_attention=True,
+                    num_attention_heads=4,
+                    use_advanced_features=True,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (
+                    jnp.abs(jax.random.normal(jax.random.fold_in(k, 0), (2, 6))) + 0.5,
+                    jax.random.normal(jax.random.fold_in(k, 1), (2, 6, 3)) + 0.2,
+                ),
+            ),
+            "PsiFormer": Case(
+                build=lambda rngs: PsiFormer(
+                    nspins=(2, 1),
+                    atoms=jnp.array([[0.0, 0.0, 0.0]], dtype=jnp.float32),
+                    charges=jnp.array([3.0], dtype=jnp.float32),
+                    num_layers=1,
+                    num_heads=2,
+                    head_dim=4,
+                    mlp_hidden=(8,),
+                    determinants=1,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 3, 3)) + 0.5,),
+                call=lambda m, pos: jax.vmap(m)(pos)[1],
+            ),
+        }
 
-            v_bad_len = jnp.ones((2, 6, 2, 8), dtype=jnp.float64)
-            with pytest.raises(ValueError, match="lengths must match"):
-                precision_preserving_dot_product_attention(q, k, v_bad_len, deterministic=True)
+        case = cases[module_name]
+        check_jit_matches_eager(case)
+        check_rows_independent(case)
+        if module_name == "PhysicsAttention":
+            # PhysicsAttention defaults compute_dtype=float32; build in float64 for FD grad check.
+            with jax.enable_x64(True):
+                check_gradient_matches_finite_differences(
+                    _physics_attention_case(jnp.dtype(jnp.float64))
+                )
+        else:
+            check_gradient_matches_finite_differences(case)
+
+    def test_physics_attention_dropout_conformance_held_and_call_time_rngs(self) -> None:
+        """PhysicsAttention preserves eval/train/view switching with held and call-time RNGs."""
+        held_case = Case(
+            build=lambda rngs: PhysicsAttention(
+                dim=16, num_heads=4, dim_head=4, slice_num=6, dropout_rate=0.25, rngs=rngs
+            ),
+            inputs=lambda k: (jax.random.normal(k, (2, 8, 16)),),
+            has_dropout=True,
+        )
+        check_eval_deterministic(held_case)
+        check_train_dropout_varies(held_case)
+        check_view_matches_modes(held_case)
+
+        call_time_case = Case(
+            build=lambda rngs: PhysicsAttention(
+                dim=16, num_heads=4, dim_head=4, slice_num=6, dropout_rate=0.25, rngs=rngs
+            ),
+            inputs=lambda k: (jax.random.normal(k, (2, 8, 16)),),
+            call=lambda m, x, *, rngs: m(x, rngs=rngs),
+            has_dropout=True,
+            rng_streams=("dropout",),
+        )
+        check_eval_deterministic(call_time_case)
+        check_train_dropout_varies(call_time_case)
+        check_view_matches_modes(call_time_case)
