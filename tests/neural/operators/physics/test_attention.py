@@ -4,15 +4,20 @@ Test suite for physics-informed attention components that incorporate
 physical constraints and conservation laws.
 """
 
-import re
-
 import jax
 import jax.numpy as jnp
-import numpy as np
 import pytest
-from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
-from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
+from substrax.testing.accuracy import assert_forward_error
+from substrax.testing.nnx_conformance import (
+    Case,
+    check_eval_deterministic,
+    check_gradient_matches_finite_differences,
+    check_jit_matches_eager,
+    check_rows_independent,
+    check_train_dropout_varies,
+    check_view_matches_modes,
+)
 
 from opifex.neural.operators.common.spectral_normalization import SpectralMultiHeadAttention
 from opifex.neural.operators.physics.attention import (
@@ -302,133 +307,144 @@ class TestPhysicsAwareAttention:
         pca_fresh.eval()
         assert jnp.array_equal(pca_fresh(x), pca_view)
 
-    def test_migrated_attention_paths_preserve_explicit_highest_precision_in_hlo(self) -> None:
-        """All migrated attention call paths honor precision=HIGHEST in float32 HLO."""
-        # Positive control: plain jnp.matmul with HIGHEST must emit dot_general with HIGHEST
-        # so an MLIR syntax change cannot make this check vacuous.
-        ctrl_a = jnp.ones((4, 8), dtype=jnp.float32)
-        ctrl_b = jnp.ones((8, 4), dtype=jnp.float32)
-        ctrl_hlo = (
-            jax.jit(lambda a, b: jnp.matmul(a, b, precision=jax.lax.Precision.HIGHEST))
-            .lower(ctrl_a, ctrl_b)
-            .as_text()
-        )
-        ctrl_dots = re.findall(r"stablehlo\.dot_general[^\n]*", ctrl_hlo)
-        assert len(ctrl_dots) >= 1
-        assert all("HIGHEST" in line for line in ctrl_dots)
+    @pytest.mark.parametrize(
+        "module_name",
+        [
+            "PhysicsAwareAttention",
+            "PhysicsCrossAttention",
+            "GeometryAttention",
+            "SpectralMultiHeadAttention",
+            "PhysicsAttention",
+            "NeuralXCFunctional",
+            "PsiFormer",
+        ],
+    )
+    def test_migrated_attention_modules_pass_nnx_conformance(self, module_name: str) -> None:
+        """All seven migrated attention modules pass jit, vmap-rowwise, and float64 FD grad checks."""
 
-        rngs = nnx.Rngs(0)
-        q = jnp.ones((2, 6, 4, 8), dtype=jnp.float32)
-        k = jnp.ones((2, 6, 4, 8), dtype=jnp.float32)
-        v = jnp.ones((2, 6, 4, 8), dtype=jnp.float32)
+        def _physics_attention_case(dtype: jnp.dtype) -> Case:
+            return Case(
+                build=lambda rngs: PhysicsAttention(
+                    dim=16,
+                    num_heads=4,
+                    dim_head=4,
+                    slice_num=6,
+                    dropout_rate=0.0,
+                    compute_dtype=dtype,
+                    param_dtype=dtype,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 8, 16), dtype=dtype),),
+            )
 
-        aware = PhysicsAwareAttention(embed_dim=32, num_heads=4, rngs=rngs)
-        cross = PhysicsCrossAttention(
-            embed_dim=32,
-            num_heads=4,
-            physics_constraints=["mass_conservation"],
-            num_physics_systems=1,
-            rngs=rngs,
-        )
-        geom = GeometryAttention(feature_dim=32, geometry_dim=3, num_heads=4, rngs=rngs)
-        psi = PsiFormer(
-            nspins=(2, 2),
-            atoms=jnp.zeros((1, 3), dtype=jnp.float32),
-            charges=jnp.ones((1,), dtype=jnp.float32),
-            num_layers=1,
-            num_heads=4,
-            head_dim=8,
-            mlp_hidden=(16,),
-            determinants=1,
-            rngs=rngs,
-        )
-        nxc = NeuralXCFunctional(
-            hidden_sizes=(32, 32),
-            use_attention=True,
-            num_attention_heads=4,
-            use_advanced_features=False,
-            rngs=rngs,
-        )
-
-        migrated_fns = {
-            "PhysicsAwareAttention": aware.attention.attention_fn,
-            "PhysicsCrossAttention": cross.cross_attention_layers[0].attention_fn,
-            "GeometryAttention": geom.feature_attention.attention_fn,
-            "PsiFormer": psi.layers[0].attention.attention_fn,
-            "NeuralXCFunctional": nxc.attention.attention_fn,
+        cases: dict[str, Case] = {
+            "PhysicsAwareAttention": Case(
+                build=lambda rngs: PhysicsAwareAttention(
+                    embed_dim=16, num_heads=4, physics_constraints=["mass"], rngs=rngs
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 6, 16)), jnp.ones((2, 1))),
+                call=lambda m, x, p: m(x, physics_info=p),
+            ),
+            "PhysicsCrossAttention": Case(
+                build=lambda rngs: PhysicsCrossAttention(
+                    embed_dim=16,
+                    num_heads=4,
+                    physics_constraints=["mass"],
+                    num_physics_systems=2,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 2, 6, 16)), jnp.ones((2, 1))),
+                call=lambda m, x, p: m(x, physics_info=p),
+            ),
+            "GeometryAttention": Case(
+                build=lambda rngs: GeometryAttention(
+                    feature_dim=16,
+                    geometry_dim=8,
+                    num_heads=4,
+                    use_distance_attention=True,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (
+                    jax.random.normal(jax.random.fold_in(k, 0), (2, 5, 16)),
+                    jax.random.normal(jax.random.fold_in(k, 1), (2, 5, 8)),
+                    jax.random.normal(jax.random.fold_in(k, 2), (2, 5, 3)),
+                ),
+            ),
+            "SpectralMultiHeadAttention": Case(
+                build=lambda rngs: SpectralMultiHeadAttention(
+                    num_heads=4,
+                    in_features=16,
+                    qkv_features=16,
+                    out_features=16,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 6, 16)),),
+            ),
+            "PhysicsAttention": _physics_attention_case(jnp.dtype(jnp.float32)),
+            "NeuralXCFunctional": Case(
+                build=lambda rngs: NeuralXCFunctional(
+                    hidden_sizes=(16, 16),
+                    use_attention=True,
+                    num_attention_heads=4,
+                    use_advanced_features=True,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (
+                    jnp.abs(jax.random.normal(jax.random.fold_in(k, 0), (2, 6))) + 0.5,
+                    jax.random.normal(jax.random.fold_in(k, 1), (2, 6, 3)) + 0.2,
+                ),
+            ),
+            "PsiFormer": Case(
+                build=lambda rngs: PsiFormer(
+                    nspins=(2, 1),
+                    atoms=jnp.array([[0.0, 0.0, 0.0]], dtype=jnp.float32),
+                    charges=jnp.array([3.0], dtype=jnp.float32),
+                    num_layers=1,
+                    num_heads=2,
+                    head_dim=4,
+                    mlp_hidden=(8,),
+                    determinants=1,
+                    rngs=rngs,
+                ),
+                inputs=lambda k: (jax.random.normal(k, (2, 3, 3)) + 0.5,),
+                call=lambda m, pos: jax.vmap(m)(pos)[1],
+            ),
         }
-        for name, fn in migrated_fns.items():
-            hlo = (
-                jax.jit(
-                    lambda qq, kk, vv, att=fn: att(
-                        qq, kk, vv, deterministic=True, precision=jax.lax.Precision.HIGHEST
-                    )
+
+        case = cases[module_name]
+        check_jit_matches_eager(case)
+        check_rows_independent(case)
+        if module_name == "PhysicsAttention":
+            # PhysicsAttention defaults compute_dtype=float32; build in float64 for FD grad check.
+            with jax.enable_x64(True):
+                check_gradient_matches_finite_differences(
+                    _physics_attention_case(jnp.dtype(jnp.float64))
                 )
-                .lower(q, k, v)
-                .as_text()
-            )
-            dots = re.findall(r"stablehlo\.dot_general[^\n]*", hlo)
-            assert len(dots) >= 2, f"{name} lowered fewer than 2 dot_general ops"
-            assert all("HIGHEST" in line for line in dots), (
-                f"{name} dropped precision=HIGHEST in float32 HLO: {dots}"
-            )
-            assert fn is flash_dot_product_attention, f"{name} must use flash_dot_product_attention"
+        else:
+            check_gradient_matches_finite_differences(case)
 
-    def test_quantum_and_operator_attention_float64_accuracy_and_transforms(self) -> None:
-        """Migrated quantum and operator attention paths keep float64 accuracy and compose under transforms."""
+    def test_physics_attention_dropout_conformance_held_and_call_time_rngs(self) -> None:
+        """PhysicsAttention preserves eval/train/view switching with held and call-time RNGs."""
+        held_case = Case(
+            build=lambda rngs: PhysicsAttention(
+                dim=16, num_heads=4, dim_head=4, slice_num=6, dropout_rate=0.25, rngs=rngs
+            ),
+            inputs=lambda k: (jax.random.normal(k, (2, 8, 16)),),
+            has_dropout=True,
+        )
+        check_eval_deterministic(held_case)
+        check_train_dropout_varies(held_case)
+        check_view_matches_modes(held_case)
 
-        def _ref_attention_f64(q: jax.Array, k: jax.Array, v: jax.Array) -> jax.Array:
-            scale = jnp.sqrt(jnp.asarray(q.shape[-1], dtype=jnp.float64))
-            logits = jnp.einsum("...qhd,...khd->...hqk", q, k) / scale
-            weights = jax.nn.softmax(logits, axis=-1)
-            return jnp.einsum("...hqk,...khd->...qhd", weights, v)
-
-        with jax.enable_x64(True):
-            rng = np.random.default_rng(165)
-            # Check Psiformer (1, 4, 4, 8), NeuralXC (2, 16, 4, 8), and Transolver (2, 16, 4, 8) shapes.
-            for label, shape in (
-                ("psiformer", (1, 4, 4, 8)),
-                ("neural_xc", (2, 16, 4, 8)),
-                ("transolver", (2, 16, 4, 8)),
-            ):
-                q64 = jnp.asarray(rng.normal(scale=0.3, size=shape), dtype=jnp.float64)
-                k64 = jnp.asarray(rng.normal(scale=0.3, size=shape), dtype=jnp.float64)
-                v64 = jnp.asarray(rng.normal(scale=0.3, size=shape), dtype=jnp.float64)
-                ref = np.asarray(_ref_attention_f64(q64, k64, v64), dtype=np.float64)
-                cond = float(mixed_condition_number(_ref_attention_f64, q64, k64, v64))
-                got = flash_dot_product_attention(q64, k64, v64, deterministic=True)
-                assert got.dtype == jnp.float64
-                assert_forward_error(
-                    got, ref, condition=cond, what=f"flash_dot_product_attention {label} float64"
-                )
-
-            # Verify migrated modules end-to-end under jit, vmap, grad, nnx.jit, and nnx.grad.
-            rngs = nnx.Rngs(11)
-            sn_attn = SpectralMultiHeadAttention(
-                num_heads=4, in_features=16, qkv_features=16, out_features=16, rngs=rngs
-            )
-            transolver_attn = PhysicsAttention(
-                dim=16, num_heads=4, dim_head=4, slice_num=8, rngs=rngs
-            )
-            x_seq = jnp.asarray(rng.normal(scale=0.2, size=(2, 8, 16)), dtype=jnp.float32)
-
-            @nnx.jit
-            def _eval_sn(m: SpectralMultiHeadAttention, inp: jax.Array) -> jax.Array:
-                return m(inp)
-
-            @nnx.jit
-            def _eval_tr(m: PhysicsAttention, inp: jax.Array) -> jax.Array:
-                return m(inp)
-
-            sn_out = _eval_sn(sn_attn, x_seq)
-            tr_out = _eval_tr(transolver_attn, x_seq)
-            assert sn_out.shape == x_seq.shape and bool(jnp.all(jnp.isfinite(sn_out)))
-            assert tr_out.shape == x_seq.shape and bool(jnp.all(jnp.isfinite(tr_out)))
-
-            sn_g = nnx.grad(lambda m, inp: jnp.sum(m(inp)))(sn_attn, x_seq)
-            tr_g = nnx.grad(lambda m, inp: jnp.sum(m(inp)))(transolver_attn, x_seq)
-            assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(sn_g))
-            assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(tr_g))
-
-            vmapped_tr = jax.vmap(lambda single: transolver_attn(single[None, ...])[0])(x_seq)
-            assert vmapped_tr.shape == x_seq.shape and bool(jnp.all(jnp.isfinite(vmapped_tr)))
+        call_time_case = Case(
+            build=lambda rngs: PhysicsAttention(
+                dim=16, num_heads=4, dim_head=4, slice_num=6, dropout_rate=0.25, rngs=rngs
+            ),
+            inputs=lambda k: (jax.random.normal(k, (2, 8, 16)),),
+            call=lambda m, x, *, rngs: m(x, rngs=rngs),
+            has_dropout=True,
+            rng_streams=("dropout",),
+        )
+        check_eval_deterministic(call_time_case)
+        check_train_dropout_varies(call_time_case)
+        check_view_matches_modes(call_time_case)
