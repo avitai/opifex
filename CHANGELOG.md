@@ -60,7 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `jax.lax.scan` over the contour roots (following `exponax` `etdrk/_etdrk_4.py` `scan_body`
   while preserving complex contour means for complex operators per `FourierFlows.jl`
   `getetdcoeffs`), reducing compiled XLA temporary memory from `O(num_contour_points * modes)`
-  to `O(modes)` (within the derived 6-grid budget) (#164).
+  to `O(modes)` (within the derived 6-grid budget; coefficient construction on CPU is 1.9 to 5.5
+  times slower and a 1000-step CPU carry-only rollout is 1.25 times slower, while on RTX 4090 GPU
+  coefficients run at 0.93 to 1.12 times and `integrate_etdrk4` runs 1.08 times slower) (#164).
 - `opifex.solvers.proximal_gradient`, `opifex.solvers.panoc`,
   `opifex.optimization.second_order.lbfgs`, `opifex.optimization.second_order.wrappers`,
   `opifex.optimization.variational.assimilation`, and `opifex.optimization.control.pytree_mpc`:
