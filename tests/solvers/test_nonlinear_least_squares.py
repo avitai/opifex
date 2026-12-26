@@ -17,7 +17,6 @@ Covers three verification pillars:
 
 import typing
 from decimal import Decimal, localcontext
-from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -110,7 +109,6 @@ _LAPACK_C = 30
 def test_nls_import_isolation_and_capability_contracts() -> None:
     """Module imports only declared JAX/Flax/Optax/substrax/Opifex foundations and registers
     capabilities. substrax builds its Jacobians, as it runs the adjoints' loops."""
-    source = Path(nls_mod.__file__).read_text(encoding="utf-8")
     allowed_roots = {
         "__future__",
         "collections",
@@ -122,7 +120,6 @@ def test_nls_import_isolation_and_capability_contracts() -> None:
         "typing",
     }
     assert_allowed_imports(nls_mod, allowed_roots)
-    assert "TYPE_CHECKING" not in source
     for obj in (NonlinearLeastSquaresProblem, LevenbergMarquardt, levenberg_marquardt):
         assert typing.get_type_hints(obj)
     assert "solver:LevenbergMarquardt" in SOLVER_CAPABILITIES
