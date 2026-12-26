@@ -129,7 +129,6 @@ def etdrk4_coefficients(
         _contour_step,
         (zero_acc, zero_acc, zero_acc, zero_acc),
         roots,
-        unroll=4,
     )
     scale = (dt_real / float(num_contour_points)).astype(out_dtype)
     return ETDRK4Coefficients(
