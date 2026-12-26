@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- `opifex.physics.absorbing.cerjan_sponge_profile`: replaced
+  `free_surface_axes: tuple[int, ...] = ()` with
+  `free_surface_faces: tuple[BoundaryFace, ...] = ()` so absorbing layers and
+  finite-difference operators share one validated boundary-face identifier that
+  also covers high-index faces (`side=1`).
 - `opifex.optimization.control.pytree_mpc.project_cbf_action`: removed
   `slack_penalty`, replaced it with linear and quadratic slack weights
   `slack_linear_weight` and `slack_quadratic_weight` (both `None` by default for
@@ -23,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `opifex.physics.boundary`: added frozen `BoundaryFace(axis, side)` identifier
+  and `validate_boundary_faces` helper, exported from `opifex.physics`.
+- `opifex.physics.finite_difference.laplacian_sbp4`: added static
+  `dirichlet_faces: tuple[BoundaryFace, ...] = ()` selector imposing Dirichlet
+  boundary conditions by strong injection (Gao 2023, Section 2.3, Eqs. 15-16),
+  preserving SBP-4-2 rows 1 to 3, reduced `H`-symmetric negative definiteness,
+  and 4th-order convergence without increasing spectral radius.
 - `opifex.solvers.stiff_ode`, `opifex.solvers.ude`: extracted shared real-valued Hairer-Wanner
   weighted RMS error norm (`opifex.solvers._error_norm.weighted_rms_error_norm`, returning
   `jnp.finfo(dtype).dtype` for both real and complex states matching SciPy `solve_ivp`),

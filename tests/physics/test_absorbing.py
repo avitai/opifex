@@ -10,6 +10,7 @@ import pytest
 from substrax.testing.accuracy import assert_forward_error
 
 from opifex.physics import (
+    BoundaryFace,
     build_cfs_pml_coefficients,
     cerjan_sponge_profile,
     cfs_pml_scaled_derivative,
@@ -24,7 +25,7 @@ class TestSpongeProfiles:
     """Verify Cerjan Gaussian taper and 2nd-order telegrapher damping profiles."""
 
     def test_cerjan_sponge_interior_symmetry_free_surface_and_strict_dtype(self) -> None:
-        """Cerjan profile is 1 in interior, strictly < 1 in rim, and honors free_surface_axes."""
+        """Cerjan profile is 1 in interior, strictly < 1 in rim, and honors free_surface_faces."""
         with jax.enable_x64(True), jax.numpy_dtype_promotion("strict"), jax.debug_nans(True):
             taper = cerjan_sponge_profile((24, 24), width=6, decay=0.015, dtype=jnp.float64)
             assert taper.shape == (24, 24)
@@ -43,12 +44,58 @@ class TestSpongeProfiles:
             assert bool(jnp.array_equal(taper, taper[::-1, :]))
             assert bool(jnp.array_equal(taper, taper[:, ::-1]))
 
-            # Free top surface (axis=1 low index): z=0 interior in x has taper == 1.0.
+            # Free top surface (axis=1, side=-1): z=0 interior in x has taper == 1.0,
+            # while damped z=-1 edge at x=12 (q_x=0, q_z=1) equals exp(-(decay * width)^2).
+            expected_edge = math.exp(-((0.015 * 6.0) ** 2))
             free = cerjan_sponge_profile(
-                (24, 24), width=6, decay=0.015, free_surface_axes=(1,), dtype=jnp.float64
+                (24, 24),
+                width=6,
+                decay=0.015,
+                free_surface_faces=(BoundaryFace(1, -1),),
+                dtype=jnp.float64,
             )
             assert bool(jnp.array_equal(free[6:18, 0], jnp.ones((12,), dtype=jnp.float64)))
-            assert float(free[12, -1]) < 1.0
+            assert_forward_error(
+                free[12, -1],
+                jnp.asarray(expected_edge, dtype=jnp.float64),
+                condition=1.0,
+                what="Cerjan free-low damped z=-1 edge",
+            )
+
+            # Free high-index surface (axis=1, side=1): z=-1 interior in x has taper == 1.0,
+            # while damped z=0 edge at x=12 (q_x=0, q_z=1) equals exp(-(decay * width)^2).
+            free_hi = cerjan_sponge_profile(
+                (24, 24),
+                width=6,
+                decay=0.015,
+                free_surface_faces=(BoundaryFace(1, 1),),
+                dtype=jnp.float64,
+            )
+            assert bool(jnp.array_equal(free_hi[6:18, -1], jnp.ones((12,), dtype=jnp.float64)))
+            assert_forward_error(
+                free_hi[12, 0],
+                jnp.asarray(expected_edge, dtype=jnp.float64),
+                condition=1.0,
+                what="Cerjan free-high damped z=0 edge",
+            )
+
+            # Both faces of axis 1 free: z contributes no damping, matching the 1-D x profile.
+            free_both = cerjan_sponge_profile(
+                (24, 24),
+                width=6,
+                decay=0.015,
+                free_surface_faces=(BoundaryFace(1, -1), BoundaryFace(1, 1)),
+                dtype=jnp.float64,
+            )
+            taper_1d = cerjan_sponge_profile((24,), width=6, decay=0.015, dtype=jnp.float64)
+            assert bool(jnp.array_equal(free_both, jnp.broadcast_to(taper_1d[:, None], (24, 24))))
+            assert bool(jnp.array_equal(free_both[6:18, :], jnp.ones((12, 24), dtype=jnp.float64)))
+            assert_forward_error(
+                free_both[0, :],
+                jnp.full((24,), expected_edge, dtype=jnp.float64),
+                condition=1.0,
+                what="Cerjan both-faces-free x=0 edge",
+            )
 
             # width=0 returns exact ones.
             assert bool(
@@ -270,8 +317,10 @@ class TestCFSPML:
             cerjan_sponge_profile((8, 8), width=-1)
         with pytest.raises(ValueError, match="decay"):
             cerjan_sponge_profile((8, 8), width=2, decay=-0.1)
-        with pytest.raises(ValueError, match="free_surface_axes"):
-            cerjan_sponge_profile((8, 8), width=2, free_surface_axes=(3,))
+        with pytest.raises(ValueError, match="free_surface_faces"):
+            cerjan_sponge_profile((8, 8), width=2, free_surface_faces=(BoundaryFace(3, -1),))
+        with pytest.raises(TypeError, match="free_surface_faces"):
+            cerjan_sponge_profile((8, 8), width=2, free_surface_faces=(1,))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="dt"):
             telegrapher_sponge_profile(8, 8, width=2, alpha=1.0, dt=0.0)
         with pytest.raises(ValueError, match="width"):
