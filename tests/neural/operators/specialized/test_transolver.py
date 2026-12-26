@@ -257,13 +257,11 @@ class TestPhysicsAttention:
             attn_drop.train()
             x_dup = jax.random.normal(jax.random.PRNGKey(5), (2, 12, dim), dtype=jnp.float64)
 
-            # Bind a fresh trace-local Rngs(101) inside each merged call so the dropout mask is
+            # Pass a fixed call-time dropout key inside each evaluation so the dropout mask is
             # identical across every finite-difference and AD evaluation with no cross-trace RngCount
             # mutation. A mutant that halves the gradient while keeping the forward pass fails here.
             def _fixed_mask_loss(mod: PhysicsAttention) -> jax.Array:
-                assert mod.dropout is not None
-                mod.dropout.rngs = nnx.Rngs(101).default
-                return jnp.sum(mod(x_dup) ** 2)
+                return jnp.sum(mod(x_dup, rngs=nnx.Rngs(dropout=jax.random.key(101))) ** 2)
 
             grads = check_parameter_gradients(attn_drop, _fixed_mask_loss)
             for name in ("to_q", "to_k", "to_v", "out_proj"):
