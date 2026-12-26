@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- `opifex.neural.operators.physics.attention`: deleted duplicate
+  `precision_preserving_dot_product_attention` and migrated all seven call sites
+  (`PhysicsAwareAttention`, `PhysicsCrossAttention`, `GeometryAttention`,
+  `SpectralMultiHeadAttention`, `PhysicsAttention` in `transolver.py`, `NeuralXCFunctional`, and
+  `PsiFormer`) directly onto `artifex.generative_models.core.layers.flash_attention.flash_dot_product_attention`,
+  which preserves explicit `precision` on `float32` and `bfloat16` contractions as well as
+  `float64` softmax and grouped-query attention (#165).
 - `opifex.optimization.control.pytree_mpc.project_cbf_action`: removed
   `slack_penalty`, replaced it with linear and quadratic slack weights
   `slack_linear_weight` and `slack_quadratic_weight` (both `None` by default for

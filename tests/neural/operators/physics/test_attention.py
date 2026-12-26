@@ -4,18 +4,25 @@ Test suite for physics-informed attention components that incorporate
 physical constraints and conservation laws.
 """
 
+import re
+
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
+from artifex.generative_models.core.layers.flash_attention import flash_dot_product_attention
 from flax import nnx
-from substrax.testing.accuracy import assert_forward_error
+from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
 
+from opifex.neural.operators.common.spectral_normalization import SpectralMultiHeadAttention
 from opifex.neural.operators.physics.attention import (
     PhysicsAwareAttention,
     PhysicsCrossAttention,
-    precision_preserving_dot_product_attention,
 )
 from opifex.neural.operators.specialized.gino import GeometryAttention
+from opifex.neural.operators.specialized.transolver import PhysicsAttention
+from opifex.neural.quantum.neural_xc import NeuralXCFunctional
+from opifex.neural.quantum.vmc.wavefunctions.psiformer import PsiFormer
 
 
 class TestPhysicsAwareAttention:
@@ -295,27 +302,133 @@ class TestPhysicsAwareAttention:
         pca_fresh.eval()
         assert jnp.array_equal(pca_fresh(x), pca_view)
 
-    def test_grouped_query_attention_float64_and_invalid_head_refusals(self) -> None:
-        """precision_preserving_dot_product_attention supports GQA in float64 and refuses invalid heads."""
+    def test_migrated_attention_paths_preserve_explicit_highest_precision_in_hlo(self) -> None:
+        """All migrated attention call paths honor precision=HIGHEST in float32 HLO."""
+        # Positive control: plain jnp.matmul with HIGHEST must emit dot_general with HIGHEST
+        # so an MLIR syntax change cannot make this check vacuous.
+        ctrl_a = jnp.ones((4, 8), dtype=jnp.float32)
+        ctrl_b = jnp.ones((8, 4), dtype=jnp.float32)
+        ctrl_hlo = (
+            jax.jit(lambda a, b: jnp.matmul(a, b, precision=jax.lax.Precision.HIGHEST))
+            .lower(ctrl_a, ctrl_b)
+            .as_text()
+        )
+        ctrl_dots = re.findall(r"stablehlo\.dot_general[^\n]*", ctrl_hlo)
+        assert len(ctrl_dots) >= 1
+        assert all("HIGHEST" in line for line in ctrl_dots)
+
+        rngs = nnx.Rngs(0)
+        q = jnp.ones((2, 6, 4, 8), dtype=jnp.float32)
+        k = jnp.ones((2, 6, 4, 8), dtype=jnp.float32)
+        v = jnp.ones((2, 6, 4, 8), dtype=jnp.float32)
+
+        aware = PhysicsAwareAttention(embed_dim=32, num_heads=4, rngs=rngs)
+        cross = PhysicsCrossAttention(
+            embed_dim=32,
+            num_heads=4,
+            physics_constraints=["mass_conservation"],
+            num_physics_systems=1,
+            rngs=rngs,
+        )
+        geom = GeometryAttention(feature_dim=32, geometry_dim=3, num_heads=4, rngs=rngs)
+        psi = PsiFormer(
+            nspins=(2, 2),
+            atoms=jnp.zeros((1, 3), dtype=jnp.float32),
+            charges=jnp.ones((1,), dtype=jnp.float32),
+            num_layers=1,
+            num_heads=4,
+            head_dim=8,
+            mlp_hidden=(16,),
+            determinants=1,
+            rngs=rngs,
+        )
+        nxc = NeuralXCFunctional(
+            hidden_sizes=(32, 32),
+            use_attention=True,
+            num_attention_heads=4,
+            use_advanced_features=False,
+            rngs=rngs,
+        )
+
+        migrated_fns = {
+            "PhysicsAwareAttention": aware.attention.attention_fn,
+            "PhysicsCrossAttention": cross.cross_attention_layers[0].attention_fn,
+            "GeometryAttention": geom.feature_attention.attention_fn,
+            "PsiFormer": psi.layers[0].attention.attention_fn,
+            "NeuralXCFunctional": nxc.attention.attention_fn,
+        }
+        for name, fn in migrated_fns.items():
+            hlo = (
+                jax.jit(
+                    lambda qq, kk, vv, att=fn: att(
+                        qq, kk, vv, deterministic=True, precision=jax.lax.Precision.HIGHEST
+                    )
+                )
+                .lower(q, k, v)
+                .as_text()
+            )
+            dots = re.findall(r"stablehlo\.dot_general[^\n]*", hlo)
+            assert len(dots) >= 2, f"{name} lowered fewer than 2 dot_general ops"
+            assert all("HIGHEST" in line for line in dots), (
+                f"{name} dropped precision=HIGHEST in float32 HLO: {dots}"
+            )
+            assert fn is flash_dot_product_attention, f"{name} must use flash_dot_product_attention"
+
+    def test_quantum_and_operator_attention_float64_accuracy_and_transforms(self) -> None:
+        """Migrated quantum and operator attention paths keep float64 accuracy and compose under transforms."""
+
+        def _ref_attention_f64(q: jax.Array, k: jax.Array, v: jax.Array) -> jax.Array:
+            scale = jnp.sqrt(jnp.asarray(q.shape[-1], dtype=jnp.float64))
+            logits = jnp.einsum("...qhd,...khd->...hqk", q, k) / scale
+            weights = jax.nn.softmax(logits, axis=-1)
+            return jnp.einsum("...hqk,...khd->...qhd", weights, v)
+
         with jax.enable_x64(True):
-            q = 0.2 * jax.random.normal(jax.random.key(20), (2, 5, 4, 8), dtype=jnp.float64)
-            k = 0.2 * jax.random.normal(jax.random.key(21), (2, 7, 2, 8), dtype=jnp.float64)
-            v = 0.2 * jax.random.normal(jax.random.key(22), (2, 7, 2, 8), dtype=jnp.float64)
-            got = precision_preserving_dot_product_attention(q, k, v, deterministic=True)
-            assert got.dtype == jnp.float64
-            assert got.shape == (2, 5, 4, 8)
+            rng = np.random.default_rng(165)
+            # Check Psiformer (1, 4, 4, 8), NeuralXC (2, 16, 4, 8), and Transolver (2, 16, 4, 8) shapes.
+            for label, shape in (
+                ("psiformer", (1, 4, 4, 8)),
+                ("neural_xc", (2, 16, 4, 8)),
+                ("transolver", (2, 16, 4, 8)),
+            ):
+                q64 = jnp.asarray(rng.normal(scale=0.3, size=shape), dtype=jnp.float64)
+                k64 = jnp.asarray(rng.normal(scale=0.3, size=shape), dtype=jnp.float64)
+                v64 = jnp.asarray(rng.normal(scale=0.3, size=shape), dtype=jnp.float64)
+                ref = np.asarray(_ref_attention_f64(q64, k64, v64), dtype=np.float64)
+                cond = float(mixed_condition_number(_ref_attention_f64, q64, k64, v64))
+                got = flash_dot_product_attention(q64, k64, v64, deterministic=True)
+                assert got.dtype == jnp.float64
+                assert_forward_error(
+                    got, ref, condition=cond, what=f"flash_dot_product_attention {label} float64"
+                )
 
-            k_rep = jnp.repeat(k, repeats=2, axis=-2)
-            v_rep = jnp.repeat(v, repeats=2, axis=-2)
-            scale = jnp.sqrt(jnp.asarray(8.0, dtype=jnp.float64))
-            w_ref = jax.nn.softmax(jnp.einsum("...qhd,...khd->...hqk", q, k_rep) / scale, axis=-1)
-            ref = jnp.einsum("...hqk,...khd->...qhd", w_ref, v_rep)
-            assert_forward_error(got, ref, condition=1.0, what="GQA float64 dot-product attention")
+            # Verify migrated modules end-to-end under jit, vmap, grad, nnx.jit, and nnx.grad.
+            rngs = nnx.Rngs(11)
+            sn_attn = SpectralMultiHeadAttention(
+                num_heads=4, in_features=16, qkv_features=16, out_features=16, rngs=rngs
+            )
+            transolver_attn = PhysicsAttention(
+                dim=16, num_heads=4, dim_head=4, slice_num=8, rngs=rngs
+            )
+            x_seq = jnp.asarray(rng.normal(scale=0.2, size=(2, 8, 16)), dtype=jnp.float32)
 
-            v_bad_heads = jnp.ones((2, 7, 3, 8), dtype=jnp.float64)
-            with pytest.raises(ValueError, match="Value heads"):
-                precision_preserving_dot_product_attention(q, k, v_bad_heads, deterministic=True)
+            @nnx.jit
+            def _eval_sn(m: SpectralMultiHeadAttention, inp: jax.Array) -> jax.Array:
+                return m(inp)
 
-            v_bad_len = jnp.ones((2, 6, 2, 8), dtype=jnp.float64)
-            with pytest.raises(ValueError, match="lengths must match"):
-                precision_preserving_dot_product_attention(q, k, v_bad_len, deterministic=True)
+            @nnx.jit
+            def _eval_tr(m: PhysicsAttention, inp: jax.Array) -> jax.Array:
+                return m(inp)
+
+            sn_out = _eval_sn(sn_attn, x_seq)
+            tr_out = _eval_tr(transolver_attn, x_seq)
+            assert sn_out.shape == x_seq.shape and bool(jnp.all(jnp.isfinite(sn_out)))
+            assert tr_out.shape == x_seq.shape and bool(jnp.all(jnp.isfinite(tr_out)))
+
+            sn_g = nnx.grad(lambda m, inp: jnp.sum(m(inp)))(sn_attn, x_seq)
+            tr_g = nnx.grad(lambda m, inp: jnp.sum(m(inp)))(transolver_attn, x_seq)
+            assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(sn_g))
+            assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in jax.tree.leaves(tr_g))
+
+            vmapped_tr = jax.vmap(lambda single: transolver_attn(single[None, ...])[0])(x_seq)
+            assert vmapped_tr.shape == x_seq.shape and bool(jnp.all(jnp.isfinite(vmapped_tr)))
