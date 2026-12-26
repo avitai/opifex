@@ -57,12 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - moved `compose_method_metadata` from `opifex.uncertainty.adapters.base` to
     `opifex.uncertainty.types` (breaking `adapters <-> _predictive / gp`).
 - `opifex.physics.spectral.etdrk`: accumulated the four Kassam-Trefethen contour sums inside
-  `jax.lax.scan(..., unroll=4)` over the contour roots (following `exponax` `etdrk/_etdrk_4.py`
-  `scan_body` while preserving complex contour means for complex operators per `FourierFlows.jl`
+  `jax.lax.scan` over the contour roots (following `exponax` `etdrk/_etdrk_4.py` `scan_body`
+  while preserving complex contour means for complex operators per `FourierFlows.jl`
   `getetdcoeffs`), reducing compiled XLA temporary memory from `O(num_contour_points * modes)`
-  to `O(modes)` (5.0 grids vs 32.0 on CPU and 1.0 to 2.0 grids vs 97.0 on CUDA GPU, within the
-  derived 6-grid budget) while beating vectorized runtime on `256x256x129` CPU builds and
-  1000-step GPU `integrate_etdrk4` rollouts (#164).
+  to `O(modes)` (within the derived 6-grid budget) (#164).
 - `opifex.solvers.proximal_gradient`, `opifex.solvers.panoc`,
   `opifex.optimization.second_order.lbfgs`, `opifex.optimization.second_order.wrappers`,
   `opifex.optimization.variational.assimilation`, and `opifex.optimization.control.pytree_mpc`:
