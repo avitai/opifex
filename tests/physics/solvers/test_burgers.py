@@ -1,7 +1,4 @@
-"""Tests for Burgers2DSolver implementation.
-
-Following TDD principles and JAX/Flax NNX guidelines from critical_technical_guidelines.md
-"""
+"""Tests for Burgers2DSolver implementation."""
 
 import jax
 import jax.numpy as jnp
