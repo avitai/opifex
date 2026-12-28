@@ -16,11 +16,13 @@ Algorithms
 
 Degenerate / lucky-breakdown handling
 -------------------------------------
-When the iterate produces a residual whose norm is below ``_BREAKDOWN_EPS``,
+When the iterate produces a residual whose norm is at or below
+``finfo(dtype).eps * _BREAKDOWN_EPS_SCALE * max_j ||A v_j||``,
 the Krylov subspace is A-invariant and the algorithm has found an exact
 decomposition for the steps completed (Saad, *Iterative Methods*, §6.5;
-Golub & Van Loan, §10.1.4 — *lucky breakdown*). Because static loop bounds
-forbid early termination under ``jax.jit``, we mask via ``jnp.where``:
+Golub & Van Loan, §10.1.4 — *lucky breakdown*; PROPACK ``dlanbpro.F`` running
+operator-norm bound). Because static loop bounds forbid early termination
+under ``jax.jit``, we mask via ``jnp.where``:
 
 * the off-diagonal (or sub-Hessenberg) entry is set to zero;
 * the next basis vector is set to the zero vector;
@@ -48,37 +50,49 @@ from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
+from substrax.math import scaled_norm
 
 from opifex.linalg import orthogonalize_icgs2
 
 
 _BREAKDOWN_EPS_SCALE = 100.0
-"""Multiplicative slack above the dtype's machine epsilon for breakdown.
+"""Multiplicative slack above the dtype's machine epsilon for relative breakdown.
 
-The breakdown threshold is set to ``finfo(dtype).eps * _BREAKDOWN_EPS_SCALE``
-to absorb the cumulative rounding error that the Lanczos / Arnoldi /
-Golub-Kahan recurrences incur while iterating against an exactly
-A-invariant subspace. The value ``100`` is conservative: for ``float32``
-it yields ``≈ 1.2e-5`` which catches the worst observed roundoff on the
-opifex lucky-breakdown unit tests while leaving plenty of headroom for
-genuine small-but-nonzero residuals.
+The breakdown threshold is ``finfo(dtype).eps * _BREAKDOWN_EPS_SCALE * max_image_norm``,
+where ``max_image_norm`` is the running maximum Euclidean norm of the operator
+images seen across steps so far (following PROPACK ``dlanbpro.F``). Scaling by the
+running maximum keeps Krylov factorisations invariant under operator rescaling
+while detecting breakdown even when the current basis vector lies near the null
+space and ``||A v_k||`` is itself rounding noise.
 """
 
 
-def _safe_normalise(vector: jax.Array) -> tuple[jax.Array, jax.Array]:
-    """Normalise a vector with safe handling of zero norm (lucky breakdown).
+def _safe_normalise(
+    vector: jax.Array,
+    *,
+    image_norm: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Normalise a vector with scale-relative lucky-breakdown handling.
 
-    Returns ``(unit, norm)``. When ``norm`` falls at or below the
-    dtype-aware breakdown threshold the returned unit vector is zero and
-    the returned norm is exactly zero. Otherwise ``unit = vector / norm``.
+    Returns ``(unit, norm)``. When ``image_norm`` is provided, breakdown is declared
+    whenever ``norm <= finfo(dtype).eps * _BREAKDOWN_EPS_SCALE * image_norm``,
+    returning a zero unit vector and zero norm. When ``image_norm`` is ``None``
+    (starting vectors and unsubtracted initial images), the vector is treated as
+    zero only when ``norm == 0``.
 
     This pattern keeps the function ``jax.jit`` compatible (no Python-side
     branching) while propagating zero entries that downstream code can
     detect as breakdown markers.
     """
-    norm = jnp.asarray(jnp.linalg.norm(vector))
-    eps = jnp.finfo(norm.dtype).eps * _BREAKDOWN_EPS_SCALE
-    is_nonzero = norm > eps
+    norm = jnp.asarray(scaled_norm(vector))
+    if image_norm is None:
+        tol = jnp.zeros((), dtype=norm.dtype)
+    else:
+        tol = (
+            jnp.asarray(jnp.finfo(norm.dtype).eps * _BREAKDOWN_EPS_SCALE, dtype=norm.dtype)
+            * image_norm
+        )
+    is_nonzero = norm > tol
     safe_norm = jnp.where(is_nonzero, norm, jnp.asarray(1.0, dtype=norm.dtype))
     unit = jnp.where(is_nonzero, vector / safe_norm, jnp.zeros_like(vector))
     reported_norm = jnp.where(is_nonzero, norm, jnp.zeros_like(norm))
@@ -112,7 +126,8 @@ def lanczos_tridiag(
     first_image = matvec(init_unit)
     first_alpha = jnp.dot(init_unit, first_image)
     residual = first_image - first_alpha * init_unit
-    second_unit, first_beta = _safe_normalise(residual)
+    first_image_norm = jnp.asarray(scaled_norm(first_image))
+    second_unit, first_beta = _safe_normalise(residual, image_norm=first_image_norm)
 
     basis = jnp.zeros((num_matvecs, dim), dtype=init_vec.dtype)
     basis = basis.at[0].set(init_unit)
@@ -122,15 +137,17 @@ def lanczos_tridiag(
         basis = basis.at[1].set(second_unit)
 
     def body(
-        step: int, state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
-    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        step: int,
+        state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
         """Perform one Lanczos iteration, extending the tridiagonal factorisation."""
-        basis_state, diag_state, off_diag_state, current_unit, previous_unit = state
+        basis_state, diag_state, off_diag_state, current_unit, previous_unit, max_img_norm = state
         image = matvec(current_unit)
+        max_img_norm = jnp.maximum(max_img_norm, jnp.asarray(scaled_norm(image)))
         alpha = jnp.dot(current_unit, image)
         previous_beta = off_diag_state[step - 1]
         residual = image - alpha * current_unit - previous_beta * previous_unit
-        next_unit, beta = _safe_normalise(residual)
+        next_unit, beta = _safe_normalise(residual, image_norm=max_img_norm)
         diag_state = diag_state.at[step].set(alpha)
         off_diag_state = jax.lax.cond(
             step < num_matvecs - 1,
@@ -144,10 +161,13 @@ def lanczos_tridiag(
             lambda b: b,
             basis_state,
         )
-        return basis_state, diag_state, off_diag_state, next_unit, current_unit
+        return basis_state, diag_state, off_diag_state, next_unit, current_unit, max_img_norm
 
-    basis, diag, off_diag, _, _ = jax.lax.fori_loop(
-        1, num_matvecs, body, (basis, diag, off_diag, second_unit, init_unit)
+    basis, diag, off_diag, _, _, _ = jax.lax.fori_loop(
+        1,
+        num_matvecs,
+        body,
+        (basis, diag, off_diag, second_unit, init_unit, first_image_norm),
     )
     return basis.T, diag, off_diag
 
@@ -175,16 +195,20 @@ def arnoldi_hessenberg(
 
     basis = jnp.zeros((num_matvecs, dim), dtype=init_vec.dtype).at[0].set(init_unit)
     hessenberg = jnp.zeros((num_matvecs, num_matvecs), dtype=init_vec.dtype)
+    init_max_img_norm = jnp.zeros((), dtype=jnp.real(init_unit).dtype)
 
-    def body(step: int, state: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+    def body(
+        step: int, state: tuple[jax.Array, jax.Array, jax.Array]
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Perform one Arnoldi iteration with two-pass ICGS reorthogonalisation."""
-        basis_state, hessenberg_state = state
+        basis_state, hessenberg_state, max_img_norm = state
         current_unit = basis_state[step]
         image = matvec(current_unit)
+        max_img_norm = jnp.maximum(max_img_norm, jnp.asarray(scaled_norm(image)))
         index_mask = jnp.arange(num_matvecs) <= step
         # Two-pass iterated classical Gram-Schmidt (ICGS) at Precision.HIGHEST.
         masked_coeffs, residual = orthogonalize_icgs2(basis_state, image, index_mask)
-        next_unit, beta = _safe_normalise(residual)
+        next_unit, beta = _safe_normalise(residual, image_norm=max_img_norm)
         hessenberg_state = hessenberg_state.at[:, step].set(masked_coeffs)
         hessenberg_state = jax.lax.cond(
             step < num_matvecs - 1,
@@ -198,9 +222,11 @@ def arnoldi_hessenberg(
             lambda b: b,
             basis_state,
         )
-        return basis_state, hessenberg_state
+        return basis_state, hessenberg_state, max_img_norm
 
-    basis, hessenberg = jax.lax.fori_loop(0, num_matvecs, body, (basis, hessenberg))
+    basis, hessenberg, _ = jax.lax.fori_loop(
+        0, num_matvecs, body, (basis, hessenberg, init_max_img_norm)
+    )
     return basis.T, hessenberg
 
 
@@ -239,25 +265,29 @@ def golub_kahan_bidiag(
     off_diag = jnp.zeros((num_matvecs,), dtype=init_vec.dtype)
 
     def body(
-        step: int, state: tuple[jax.Array, jax.Array, jax.Array, jax.Array]
-    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        step: int, state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
         """Perform one Golub-Kahan iteration, extending the bidiagonalisation."""
-        left_state, right_state, diag_state, off_diag_state = state
+        left_state, right_state, diag_state, off_diag_state, max_img_norm = state
         previous_right = right_state[step - 1]
         previous_left = left_state[step - 1]
         previous_alpha = diag_state[step - 1]
-        right_unnorm = matvec_transpose(previous_left) - previous_alpha * previous_right
-        new_right, beta = _safe_normalise(right_unnorm)
-        left_unnorm = matvec(new_right) - beta * previous_left
-        new_left, alpha = _safe_normalise(left_unnorm)
+        at_left = matvec_transpose(previous_left)
+        max_img_norm = jnp.maximum(max_img_norm, jnp.asarray(scaled_norm(at_left)))
+        right_unnorm = at_left - previous_alpha * previous_right
+        new_right, beta = _safe_normalise(right_unnorm, image_norm=max_img_norm)
+        a_right = matvec(new_right)
+        max_img_norm = jnp.maximum(max_img_norm, jnp.asarray(scaled_norm(a_right)))
+        left_unnorm = a_right - beta * previous_left
+        new_left, alpha = _safe_normalise(left_unnorm, image_norm=max_img_norm)
         off_diag_state = off_diag_state.at[step - 1].set(beta)
         diag_state = diag_state.at[step].set(alpha)
         right_state = right_state.at[step].set(new_right)
         left_state = left_state.at[step].set(new_left)
-        return left_state, right_state, diag_state, off_diag_state
+        return left_state, right_state, diag_state, off_diag_state, max_img_norm
 
-    left_basis, right_basis, diag, off_diag = jax.lax.fori_loop(
-        1, num_matvecs, body, (left_basis, right_basis, diag, off_diag)
+    left_basis, right_basis, diag, off_diag, _ = jax.lax.fori_loop(
+        1, num_matvecs, body, (left_basis, right_basis, diag, off_diag, first_alpha)
     )
     bidiag = jnp.diag(diag) + jnp.diag(off_diag[:-1], k=1)
     return left_basis.T, right_basis.T, bidiag

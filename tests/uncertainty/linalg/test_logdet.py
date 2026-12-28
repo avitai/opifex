@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
 
+from opifex.core.quadrature import gauss_legendre_quadrature
 from opifex.uncertainty.linalg import slq_logdet
 
 
@@ -90,3 +93,69 @@ def test_slq_logdet_is_jit_compatible() -> None:
     )
     estimate = jitted(jax.random.PRNGKey(4))
     assert jnp.isfinite(estimate)
+
+
+def test_slq_logdet_gradient_at_breakdown_matches_dense_reference() -> None:
+    """``slq_logdet`` gradient at Krylov breakdown matches the dense probe-averaged reference."""
+    dim = 6
+    num_samples = 8
+    num_matvecs = 6
+    key = jax.random.key(0)
+    bernoulli = jax.random.bernoulli(key, shape=(num_samples, dim))
+    probes_f32 = 2.0 * bernoulli.astype(jnp.float32) - 1.0
+
+    with jax.enable_x64(True):
+        nodes_gl, weights_gl = gauss_legendre_quadrature(32, dtype=jnp.float64)
+        s_nodes = 0.5 * (nodes_gl + 1.0)
+        s_weights = 0.5 * weights_gl
+        eye64 = jnp.eye(dim, dtype=jnp.float64)
+        probes64 = jnp.asarray(np.asarray(probes_f32, dtype=np.float64), dtype=jnp.float64)
+        probe_cov64 = (probes64.T @ probes64) / float(num_samples)
+
+    def _dense_grad64(mat: jax.Array) -> jax.Array:
+        # Higham, Functions of Matrices (2008), Theorem 11.10: the Fréchet derivative
+        # adjoint of tr(cov @ log(mat)) is integral_0^1 (s(M - I) + I)^{-1} cov
+        # (s(M - I) + I)^{-1} ds, smooth across repeated eigenvalues.
+        sym = 0.5 * (mat + mat.T)
+
+        def _integrand(s: jax.Array) -> jax.Array:
+            shifted = s * (sym - eye64) + eye64
+            left = jnp.linalg.solve(shifted, probe_cov64)
+            return jnp.linalg.solve(shifted, left.T).T
+
+        vals = jax.vmap(_integrand)(s_nodes)
+        return jnp.tensordot(s_weights, vals, axes=(0, 0))
+
+    cases = [
+        ("scaled_identity_2I", 2.0 * jnp.eye(dim, dtype=jnp.float32)),
+        (
+            "two_distinct_eigenvalues",
+            jnp.diag(jnp.array([2.0, 2.0, 2.0, 5.0, 5.0, 5.0], dtype=jnp.float32)),
+        ),
+    ]
+
+    for label, matrix in cases:
+
+        def _slq_loss(mat: jax.Array) -> jax.Array:
+            sym = 0.5 * (mat + mat.T)
+            return slq_logdet(
+                matvec=lambda v: sym @ v,
+                dim=dim,
+                num_samples=num_samples,
+                num_matvecs=num_matvecs,
+                key=key,
+            )
+
+        grad_slq = jax.grad(_slq_loss)(matrix)
+
+        with jax.enable_x64(True):
+            mat64 = jnp.asarray(np.asarray(matrix, dtype=np.float64), dtype=jnp.float64)
+            expected_grad = _dense_grad64(mat64)
+            cond = float(mixed_condition_number(_dense_grad64, mat64))
+
+        assert_forward_error(
+            grad_slq,
+            expected_grad,
+            condition=cond,
+            what=f"grad(slq_logdet) {label}",
+        )
