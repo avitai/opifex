@@ -14,6 +14,9 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from packaging.requirements import Requirement
+from packaging.version import Version
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -125,3 +128,14 @@ def test_exponax_lives_in_benchmark_group_not_test_extra() -> None:
     assert "exponax" not in test_reqs
     benchmark_group = manifest.get("dependency-groups", {}).get("benchmark", [])
     assert "exponax" in _requirement_names(benchmark_group)
+
+
+def test_jax_is_capped_below_0_12_2_until_flax_5709_releases() -> None:
+    """Cap jax and jax[cuda12] below 0.12.2 until a flax release ships b3243f77."""
+    project = _pyproject()["project"]
+    declared = [*project["dependencies"], *project["optional-dependencies"][CUDA_EXTRA]]
+    jax_reqs = [req for req in map(Requirement, declared) if req.name == "jax"]
+    assert len(jax_reqs) == 2
+    for req in jax_reqs:
+        assert Version("0.12.1") in req.specifier
+        assert Version("0.12.2") not in req.specifier

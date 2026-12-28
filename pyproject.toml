@@ -17,7 +17,11 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 dependencies = [
-  "jax>=0.12.1",
+  # Cap below 0.12.2 until a flax release ships commit b3243f77 for google/flax#5709
+  # (jax 0.12.2 removed jax._src.tree_util._registry, imported by flax 0.12.12);
+  # tracked in avitai/substrax#186. When a flax release contains b3243f77, raise the
+  # flax floor to that release and drop this cap in the same change across every repository.
+  "jax>=0.12.1,<0.12.2",
   # 0.12.9 subclasses jax.experimental.hijax.HiPrimitive, which jax exports only up to
   # 0.11.1, so importing flax.nnx fails with 0.12.9 on jax>=0.11.2; 0.12.10 is the first
   # release that picks the primitive name dynamically for the installed jax.
@@ -121,7 +125,10 @@ cuda12 = [
   # lockstep a manual pin was there to guarantee is enforced upstream. An exact pin here also
   # governed everything else, because uv resolves ONE universal lockfile across all extras:
   # it held dev, test and docs at jax 0.8.0 while no workflow installs this extra at all.
-  "jax[cuda12]>=0.12.1",
+  # Capped below 0.12.2 until a flax release contains b3243f77 for google/flax#5709
+  # (tracked in avitai/substrax#186); when that flax release ships, raise the flax floor
+  # to it and drop this cap in the same change across every repository.
+  "jax[cuda12]>=0.12.1,<0.12.2",
   # The floors below are STRICTER than jax-cuda12-plugin[with-cuda] requires and are kept
   # deliberately; curand and nvtx are not in with-cuda at all. Do not delete them as
   # duplicates.

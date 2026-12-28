@@ -337,3 +337,23 @@ def test_every_pinned_setup_uv_satisfies_required_version() -> None:
     assert incompatible == [], (
         f"setup-uv version pins below [tool.uv] required-version ({required}): {incompatible}"
     )
+
+
+def test_publish_workflow_verifies_unlocked_fresh_wheel_install() -> None:
+    """publish.yml checks an unlocked fresh-wheel import before creating releases or uploading."""
+    jobs = _workflow_jobs("publish.yml")
+    assert "verify-fresh-install" in jobs
+    verify = jobs["verify-fresh-install"]
+    assert verify["needs"] == "build"
+    steps = verify["steps"]
+    assert not any(str(step.get("uses", "")).startswith("actions/checkout@") for step in steps)
+    run_text = "\n".join(_run_lines(verify))
+    assert "uv run --isolated --no-project --no-config" in run_text
+    assert "import opifex" in run_text
+    assert "from flax import nnx" in run_text
+
+    for dependent in ("create-github-release", "publish-testpypi", "publish-pypi"):
+        raw_needs = jobs[dependent]["needs"]
+        dep_needs = [raw_needs] if isinstance(raw_needs, str) else list(raw_needs)
+        assert "verify-fresh-install" in dep_needs, dependent
+    assert "needs.verify-fresh-install.result == 'success'" in str(jobs["publish-pypi"]["if"])
