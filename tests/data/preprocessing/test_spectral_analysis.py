@@ -1,7 +1,4 @@
-"""Tests for spectral analysis preprocessing utilities.
-
-Following TDD principles and JAX/Flax NNX guidelines from critical_technical_guidelines.md
-"""
+"""Tests for spectral analysis preprocessing utilities."""
 
 import jax
 import jax.numpy as jnp
