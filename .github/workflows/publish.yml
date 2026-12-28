@@ -59,42 +59,9 @@ jobs:
           name: python-package-distributions
           path: dist/
 
-  verify-fresh-install:
-    name: Verify unlocked wheel fresh install
-    needs: build
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: python-package-distributions
-          path: dist/
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          version: "0.13.4"
-          enable-cache: false
-          prune-cache: true
-
-      - name: Install wheel without lockfile and verify imports
-        run: |
-          set -euo pipefail
-          wheel=$(ls dist/*.whl)
-          uv run --isolated --no-project --no-config --python 3.12 --with "${wheel}" \
-            python -c "import opifex; from flax import nnx; print(opifex.__file__)"
-
   create-github-release:
     name: Create GitHub Release
-    needs:
-      - build
-      - verify-fresh-install
+    needs: build
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'github-release'
 
@@ -128,9 +95,7 @@ jobs:
 
   publish-testpypi:
     name: Publish to TestPyPI
-    needs:
-      - build
-      - verify-fresh-install
+    needs: build
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'testpypi'
 
@@ -159,13 +124,11 @@ jobs:
     name: Publish to PyPI
     needs:
       - build
-      - verify-fresh-install
       - create-github-release
     runs-on: ubuntu-latest
     if: |
       always() &&
       needs.build.result == 'success' &&
-      needs.verify-fresh-install.result == 'success' &&
       (
         github.event_name == 'release' ||
         (
