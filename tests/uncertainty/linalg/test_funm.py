@@ -18,7 +18,11 @@ import jax.scipy.linalg as jsp_linalg
 import numpy as np
 import pytest
 from jaxtyping import DTypeLike
-from substrax.testing.accuracy import unit_roundoff
+from substrax.testing.accuracy import (
+    assert_forward_error,
+    mixed_condition_number,
+    unit_roundoff,
+)
 
 from opifex.core.quadrature import gauss_legendre_quadrature, gauss_order_for_unit_roundoff
 from opifex.uncertainty.linalg import (
@@ -436,6 +440,43 @@ def test_dense_funm_sym_eigh_generic_gauss_kronrod_and_wide_cancelling_pairs(
             assert abs(float(df_w[0, 1]) - ref_w) <= bound_w, f"{label} ({dtype}) exceeded bound"
 
 
+@pytest.mark.parametrize("scale", [1e-30, 1e-22, 1.0, 1e20, 1e30])
+def test_funm_lanczos_sym_and_arnoldi_init_vec_scale_invariance(scale: float) -> None:
+    """``funm_lanczos_sym`` and ``funm_arnoldi`` stay accurate across extreme ``init_vec`` scales."""
+    rng = np.random.default_rng(2026)
+    raw = rng.standard_normal((6, 6)) * 0.25
+    sym64 = 0.5 * (raw + raw.T)
+    b_unit64 = rng.standard_normal(6)
+    b_scaled32 = jnp.asarray(b_unit64, dtype=jnp.float32) * jnp.float32(scale)
+    sym32 = jnp.asarray(sym64, dtype=jnp.float32)
+
+    with jax.enable_x64(True):
+        sym64_j = jnp.asarray(sym64, dtype=jnp.float64)
+        b_scaled64 = jnp.asarray(np.asarray(b_scaled32, dtype=np.float64), dtype=jnp.float64)
+        ref = jsp_linalg.expm(sym64_j) @ b_scaled64
+        kappa = float(
+            mixed_condition_number(lambda m, v: jsp_linalg.expm(m) @ v, sym64_j, b_scaled64)
+        )
+
+    got_lanczos = funm_lanczos_sym(
+        matvec=lambda v: sym32 @ v,
+        init_vec=b_scaled32,
+        num_matvecs=6,
+        matfun=jnp.exp,
+    )
+    got_arnoldi = funm_arnoldi(
+        matvec=lambda v: sym32 @ v,
+        init_vec=b_scaled32,
+        num_matvecs=6,
+    )
+    assert_forward_error(
+        got_lanczos, ref, condition=kappa, what=f"funm_lanczos_sym init_vec scale={scale:g}"
+    )
+    assert_forward_error(
+        got_arnoldi, ref, condition=kappa, what=f"funm_arnoldi init_vec scale={scale:g}"
+    )
+
+
 def test_funm_arnoldi_fwd_and_rev_ad_before_and_at_breakdown() -> None:
     """``funm_arnoldi`` forward and reverse AD match FD without breakdown; breakdown is documented."""
     with jax.enable_x64(True):
@@ -464,22 +505,46 @@ def test_funm_arnoldi_fwd_and_rev_ad_before_and_at_breakdown() -> None:
             assert abs(ad_rev - fd) / max(abs(fd), 1.0) < 1e-7
             assert abs(float(jvp_ad) - fd) / max(abs(fd), 1.0) < 1e-7
 
-        # Documented breakdown contract: on an exact invariant subspace (exact zero residual),
-        # forward value stays exact, reverse-mode VJP hits 0/0 (NaN), and forward-mode JVP
-        # drops the zero-residual branch (diverges from true expm(A) @ d).
+        # At exact invariant-subspace breakdown, the primal value stays exact.
         diag_mat = jnp.diag(jnp.array([1.0, 2.0, 3.0], dtype=jnp.float64))
         eig_vec = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
         out_bd = funm_arnoldi(matvec=lambda x: diag_mat @ x, init_vec=eig_vec, num_matvecs=3)
         np.testing.assert_allclose(
             np.asarray(out_bd), np.asarray(jnp.exp(1.0) * eig_vec), rtol=1e-12, atol=1e-12
         )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Reverse-mode AD through Krylov factors at breakdown is tracked in #173",
+)
+def test_funm_arnoldi_rev_ad_at_breakdown_matches_exact_expm() -> None:
+    """Reverse-mode gradient of ``funm_arnoldi`` at breakdown should match ``expm``."""
+    with jax.enable_x64(True):
+        diag_mat = jnp.diag(jnp.array([1.0, 2.0, 3.0], dtype=jnp.float64))
+        eig_vec = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
         grad_bd = jax.grad(
             lambda v: jnp.sum(
                 funm_arnoldi(matvec=lambda x: diag_mat @ x, init_vec=v, num_matvecs=3)
             )
         )(eig_vec)
-        assert bool(jnp.any(jnp.isnan(grad_bd)))
+        exact_grad = jsp_linalg.expm(diag_mat).T @ jnp.ones((3,), dtype=jnp.float64)
+        np.testing.assert_allclose(
+            np.asarray(grad_bd), np.asarray(exact_grad), rtol=1e-10, atol=1e-10
+        )
 
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Forward-mode AD through Krylov factors at breakdown is tracked in #173",
+)
+def test_funm_arnoldi_fwd_ad_at_breakdown_matches_exact_expm() -> None:
+    """Forward-mode JVP of ``funm_arnoldi`` at breakdown should match ``expm``."""
+    with jax.enable_x64(True):
+        diag_mat = jnp.diag(jnp.array([1.0, 2.0, 3.0], dtype=jnp.float64))
+        eig_vec = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float64)
         tangent_bd = jnp.array([0.0, 1.0, 0.0], dtype=jnp.float64)
         _, jvp_bd = jax.jvp(
             lambda v: funm_arnoldi(matvec=lambda x: diag_mat @ x, init_vec=v, num_matvecs=3),
@@ -487,7 +552,9 @@ def test_funm_arnoldi_fwd_and_rev_ad_before_and_at_breakdown() -> None:
             (tangent_bd,),
         )
         exact_jvp = jsp_linalg.expm(diag_mat) @ tangent_bd
-        assert float(jnp.linalg.norm(jvp_bd - exact_jvp)) > 1.0
+        np.testing.assert_allclose(
+            np.asarray(jvp_bd), np.asarray(exact_jvp), rtol=1e-10, atol=1e-10
+        )
 
 
 def test_dense_funm_sym_eigh_jvp_kronrod_order_is_minimal_for_model_problem() -> None:

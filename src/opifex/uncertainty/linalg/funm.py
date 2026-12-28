@@ -38,6 +38,7 @@ from typing import cast
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsp_linalg
+from substrax.math import scaled_norm
 
 from opifex.core.quadrature import gauss_kronrod_nodes_weights, gauss_order_for_unit_roundoff
 from opifex.linalg import safe_eigh
@@ -254,6 +255,16 @@ def funm_lanczos_sym(
 
     Pipeline: Lanczos → tridiagonal ``T`` → dense ``f(T)`` → lift.
 
+    Note:
+        Forward values remain exact through lucky/exact Krylov breakdown (for
+        functions analytic at the padded spectrum; see #175 for functions
+        singular at zero). Both forward-mode (:func:`jax.jvp`) and reverse-mode
+        (:func:`jax.grad`) differentiation require no invariant-subspace breakdown
+        (``num_matvecs`` strictly below the breakdown dimension): at exact breakdown,
+        differentiating through the masked Krylov factors can produce wrong or NaN
+        derivatives (tracked in #173 and #175). On non-breakdown inputs, both
+        forward and reverse derivatives remain exact.
+
     Args:
         matvec: symmetric matvec callable.
         init_vec: vector ``v`` such that the function returns ``f(A) @ v``.
@@ -264,7 +275,7 @@ def funm_lanczos_sym(
     Returns:
         The approximation of ``matfun(A) @ init_vec`` as a ``(dim,)`` array.
     """
-    length = jnp.linalg.norm(init_vec)
+    length = scaled_norm(init_vec)
     basis, diag, off_diag = lanczos_tridiag(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
@@ -296,10 +307,11 @@ def funm_arnoldi(
         ``num_matvecs == dim``). Both forward-mode (:func:`jax.jvp`) and reverse-mode
         (:func:`jax.grad`) differentiation require no invariant-subspace breakdown
         (``num_matvecs`` strictly below the breakdown dimension): at exact breakdown,
-        forward-mode tangents drop the zero-residual branch (producing inaccurate
-        tangents) and reverse-mode VJP hits a ``0 / 0`` norm derivative (``NaN``). On
-        non-breakdown inputs (including full-rank ``num_matvecs == dim``), both forward
-        and reverse derivatives remain exact.
+        the zero-residual branch is masked out in both modes, and differentiating
+        through the masked Krylov factors can produce wrong or NaN derivatives
+        (tracked in #173). On non-breakdown inputs (including
+        full-rank ``num_matvecs == dim``), both forward and reverse derivatives
+        remain exact.
 
     Args:
         matvec: callable mapping ``(dim,)`` to ``(dim,)``.
@@ -311,7 +323,7 @@ def funm_arnoldi(
     Returns:
         The approximation of ``f(A) @ init_vec`` matching ``init_vec.dtype``.
     """
-    length = jnp.linalg.norm(init_vec)
+    length = scaled_norm(init_vec)
     basis, hessenberg = arnoldi_hessenberg(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )

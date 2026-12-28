@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `opifex.uncertainty.linalg.{krylov,funm}`: made lucky-breakdown detection in `lanczos_tridiag`,
+  `arnoldi_hessenberg`, and `golub_kahan_bidiag` scale-relative against the running maximum
+  operator image norm (`finfo(dtype).eps * 100 * max_j ||image_j||`, following PROPACK
+  `dlanbpro.F`) using `substrax.math.scaled_norm`, switched `funm_lanczos_sym` and `funm_arnoldi`
+  starting-vector norms to `substrax.math.scaled_norm`, and treated starting vectors as zero only
+  when their norm is exactly zero, so small-scale operators, low-rank operators, and extreme-scale
+  starting vectors remain scale-invariant and `slq_logdet` gradients at breakdown match the dense
+  reference instead of returning `NaN` (#171).
+
 ### Changed
 
 - CI: migrated `.github/workflows/publish.yml` to call `avitai/substrax`'s shared
