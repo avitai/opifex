@@ -11,8 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dependencies: capped `jax>=0.12.1,<0.12.2` and `jax[cuda12]>=0.12.1,<0.12.2` until a
   `flax` release ships commit `b3243f77` for `google/flax#5709` (tracked in
-  `avitai/substrax#186`), relocked `uv.lock`, and added the unlocked `verify-fresh-install`
-  wheel-import gate to `.github/workflows/publish.yml`.
+  `avitai/substrax#186`), and relocked `uv.lock`.
 
 ### Breaking
 
