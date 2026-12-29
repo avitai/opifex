@@ -683,3 +683,69 @@ def test_low_rank_operator_breakdown_uses_running_max_image_norm(
         assert bool(jnp.all(gk_diag[:rank] > 0.0)), (dim, rank, scale, seed, gk_diag)
         assert bool(jnp.all(gk_diag[rank:] == 0.0)), (dim, rank, scale, seed, gk_diag)
         assert bool(jnp.all(gk_super[rank:] == 0.0)), (dim, rank, scale, seed, gk_super)
+
+
+def test_krylov_factorisations_promote_to_operator_float64_dtype_and_keep_float32() -> None:
+    """All three factorisations resolve working dtype from init_vec and operator image."""
+    with jax.enable_x64(True):
+        mat64 = jnp.diag(jnp.asarray([1.0, 2.0, 3.0, 4.0], dtype=jnp.float64))
+        nonsym64 = jnp.asarray(
+            [
+                [2.0, 0.5, 0.1, 0.0],
+                [0.2, 3.0, 0.4, 0.1],
+                [0.0, 0.3, 4.0, 0.2],
+                [0.1, 0.0, 0.3, 5.0],
+            ],
+            dtype=jnp.float64,
+        )
+        v32 = jnp.asarray([1.0, 0.5, -0.5, 0.25], dtype=jnp.float32)
+
+        l_basis, l_diag, l_off = lanczos_tridiag(
+            matvec=lambda x: mat64 @ x, init_vec=v32, num_matvecs=4
+        )
+        assert l_basis.dtype == jnp.float64
+        assert l_diag.dtype == jnp.float64
+        assert l_off.dtype == jnp.float64
+
+        a_basis, a_hess = arnoldi_hessenberg(
+            matvec=lambda x: nonsym64 @ x, init_vec=v32, num_matvecs=4
+        )
+        assert a_basis.dtype == jnp.float64
+        assert a_hess.dtype == jnp.float64
+
+        gk_left, gk_right, gk_bidiag = golub_kahan_bidiag(
+            matvec=lambda x: nonsym64 @ x,
+            matvec_transpose=lambda x: nonsym64.T @ x,
+            init_vec=v32,
+            num_matvecs=4,
+        )
+        assert gk_left.dtype == jnp.float64
+        assert gk_right.dtype == jnp.float64
+        assert gk_bidiag.dtype == jnp.float64
+
+        # Float32 operators still return float32 factors.
+        mat32 = mat64.astype(jnp.float32)
+        nonsym32 = nonsym64.astype(jnp.float32)
+        l32_basis, l32_diag, l32_off = lanczos_tridiag(
+            matvec=lambda x: mat32 @ x, init_vec=v32, num_matvecs=4
+        )
+        assert (l32_basis.dtype, l32_diag.dtype, l32_off.dtype) == (
+            jnp.float32,
+            jnp.float32,
+            jnp.float32,
+        )
+        a32_basis, a32_hess = arnoldi_hessenberg(
+            matvec=lambda x: nonsym32 @ x, init_vec=v32, num_matvecs=4
+        )
+        assert (a32_basis.dtype, a32_hess.dtype) == (jnp.float32, jnp.float32)
+        gk32_l, gk32_r, gk32_b = golub_kahan_bidiag(
+            matvec=lambda x: nonsym32 @ x,
+            matvec_transpose=lambda x: nonsym32.T @ x,
+            init_vec=v32,
+            num_matvecs=4,
+        )
+        assert (gk32_l.dtype, gk32_r.dtype, gk32_b.dtype) == (
+            jnp.float32,
+            jnp.float32,
+            jnp.float32,
+        )

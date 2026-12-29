@@ -636,3 +636,50 @@ def test_dense_funm_sym_eigh_jvp_temp_memory_below_full_node_array(
     assert temp_bytes < full_node_array_bytes, (
         f"{dtype}: temp_size_in_bytes={temp_bytes} >= full node array {full_node_array_bytes}"
     )
+
+
+def test_funm_lanczos_and_arnoldi_preserve_float64_precision_with_float32_init_vec() -> None:
+    """``funm_lanczos_sym`` and ``funm_arnoldi`` take norm in working dtype and return basis dtype."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(174)
+        q, _ = np.linalg.qr(rng.standard_normal((6, 6)))
+        sym64 = jnp.asarray((q * np.linspace(0.5, 2.5, 6)) @ q.T, dtype=jnp.float64)
+        sym64 = 0.5 * (sym64 + sym64.T)
+        nonsym64 = jnp.asarray(0.25 * rng.standard_normal((6, 6)) + np.eye(6), dtype=jnp.float64)
+        # Non-power-of-two float32 vector whose float32 norm differs from its float64 norm (~1e-8).
+        v32 = jnp.asarray([1.1, -0.7, 0.3, 1.9, -0.5, 0.8], dtype=jnp.float32)
+        v64 = v32.astype(jnp.float64)
+
+        def _dense_exp(mat: jax.Array, vec: jax.Array) -> jax.Array:
+            return jsp_linalg.expm(mat) @ vec
+
+        ref_sym = _dense_exp(sym64, v64)
+        cond_sym = float(mixed_condition_number(_dense_exp, sym64, v64))
+        got_sym = funm_lanczos_sym(
+            matvec=lambda x: sym64 @ x,
+            init_vec=v32,
+            num_matvecs=6,
+            matfun=jnp.exp,
+        )
+        assert got_sym.dtype == jnp.float64
+        assert_forward_error(
+            got_sym,
+            ref_sym,
+            condition=max(cond_sym, 1.0),
+            what="funm_lanczos_sym float32 init_vec + float64 operator",
+        )
+
+        ref_nonsym = _dense_exp(nonsym64, v64)
+        cond_nonsym = float(mixed_condition_number(_dense_exp, nonsym64, v64))
+        got_nonsym = funm_arnoldi(
+            matvec=lambda x: nonsym64 @ x,
+            init_vec=v32,
+            num_matvecs=6,
+        )
+        assert got_nonsym.dtype == jnp.float64
+        assert_forward_error(
+            got_nonsym,
+            ref_nonsym,
+            condition=max(cond_nonsym, 1.0),
+            what="funm_arnoldi float32 init_vec + float64 operator",
+        )

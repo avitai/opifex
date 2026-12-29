@@ -159,3 +159,43 @@ def test_slq_logdet_gradient_at_breakdown_matches_dense_reference() -> None:
             condition=cond,
             what=f"grad(slq_logdet) {label}",
         )
+
+
+def test_slq_logdet_handles_float64_operator_and_preserves_float32_operator() -> None:
+    """``slq_logdet`` promotes to float64 for float64 operators and stays float32 for float32."""
+    from substrax.testing.accuracy import assert_forward_error
+
+    with jax.enable_x64(True):
+        # Diagonal SPD matrix at full depth: every Rademacher probe recovers the exact
+        # quadratic form v^T log(A) v = sum(log(eigvals)) with zero probe variance.
+        eigvals64 = jnp.arange(1.0, 7.0, dtype=jnp.float64)
+        mat64 = jnp.diag(eigvals64)
+        exact_logdet64 = jnp.sum(jnp.log(eigvals64))
+
+        estimate64 = slq_logdet(
+            matvec=lambda v: mat64 @ v,
+            dim=6,
+            num_samples=6,
+            num_matvecs=6,
+            key=jax.random.key(0),
+        )
+        assert estimate64.dtype == jnp.float64
+        # Condition number of sum(log(lambda_i)) wrt lambda_i: sum(1) / |sum(log(lambda_i))|.
+        cond = float(jnp.sum(jnp.ones_like(eigvals64)) / jnp.abs(exact_logdet64))
+        assert_forward_error(
+            estimate64,
+            exact_logdet64,
+            condition=max(cond, 1.0),
+            what="float64 slq_logdet on diagonal SPD matrix at full depth",
+        )
+
+        # Float32 operator still returns float32 even when x64 is enabled.
+        mat32 = jnp.diag(jnp.arange(1.0, 7.0, dtype=jnp.float32))
+        estimate32 = slq_logdet(
+            matvec=lambda v: mat32 @ v,
+            dim=6,
+            num_samples=6,
+            num_matvecs=6,
+            key=jax.random.key(0),
+        )
+        assert estimate32.dtype == jnp.float32

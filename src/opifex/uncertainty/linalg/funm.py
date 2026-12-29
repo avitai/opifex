@@ -275,10 +275,10 @@ def funm_lanczos_sym(
     Returns:
         The approximation of ``matfun(A) @ init_vec`` as a ``(dim,)`` array.
     """
-    length = scaled_norm(init_vec)
     basis, diag, off_diag = lanczos_tridiag(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
+    length = scaled_norm(init_vec.astype(basis.dtype))
     tridiagonal = jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
     transformed = dense_funm_sym_eigh(matrix=tridiagonal, matfun=matfun)
     return length * jnp.matmul(
@@ -321,21 +321,21 @@ def funm_arnoldi(
             upper Hessenberg projection (default :func:`dense_funm_pade_exp`).
 
     Returns:
-        The approximation of ``f(A) @ init_vec`` matching ``init_vec.dtype``.
+        The approximation of ``f(A) @ init_vec`` in the resolved Krylov working dtype.
     """
-    length = scaled_norm(init_vec)
     basis, hessenberg = arnoldi_hessenberg(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
+    length = scaled_norm(init_vec.astype(basis.dtype))
     transformed = dense_funm(hessenberg)
     result = length * jnp.matmul(
         basis.astype(transformed.dtype),
         transformed[:, 0],
         precision=jax.lax.Precision.HIGHEST,
     )
-    if jnp.iscomplexobj(init_vec):
-        return result.astype(init_vec.dtype)
-    return jnp.real(result).astype(init_vec.dtype)
+    if jnp.iscomplexobj(basis):
+        return result.astype(basis.dtype)
+    return jnp.real(result).astype(basis.dtype)
 
 
 def funm_chebyshev(

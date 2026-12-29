@@ -60,10 +60,11 @@ def slq_logdet(
 
     def per_probe_estimate(probe: jax.Array) -> jax.Array:
         """Return the Lanczos-quadrature log-determinant estimate for one probe vector."""
-        length = jnp.linalg.norm(probe)
         _basis, diag, off_diag = lanczos_tridiag(
             matvec=matvec, init_vec=probe, num_matvecs=num_matvecs
         )
+        work_dtype = diag.dtype
+        length = jnp.linalg.norm(probe.astype(work_dtype))
         # Lucky-breakdown handling under static-shape constraints.
         #
         # When Lanczos hits an A-invariant subspace at step k (signalled
@@ -88,14 +89,16 @@ def slq_logdet(
         # JIT-friendly re-expression of "use the truncated Lanczos
         # space", with no approximation introduced.
         connected_prefix = jnp.cumprod(off_diag != 0.0)
-        diag_active_mask = jnp.concatenate([jnp.ones(1), connected_prefix]) > 0
-        completed_diag = jnp.where(diag_active_mask, diag, 1.0)
-        off_diag_arr = jnp.asarray(off_diag)
+        diag_active_mask = (
+            jnp.concatenate([jnp.ones(1, dtype=connected_prefix.dtype), connected_prefix]) > 0
+        )
+        completed_diag = jnp.where(diag_active_mask, diag, jnp.ones((), dtype=work_dtype))
+        off_diag_arr = jnp.asarray(off_diag, dtype=work_dtype)
         tridiagonal = (
             jnp.diag(completed_diag) + jnp.diag(off_diag_arr, k=1) + jnp.diag(off_diag_arr, k=-1)
         )
         log_tridiagonal = dense_funm_sym_eigh(matrix=tridiagonal, matfun=jnp.log)
-        e1 = jnp.eye(num_matvecs)[0, :]
+        e1 = jnp.eye(num_matvecs, dtype=work_dtype)[0, :]
         return length**2 * (e1 @ log_tridiagonal @ e1)
 
     estimates = jax.vmap(per_probe_estimate)(probes)
