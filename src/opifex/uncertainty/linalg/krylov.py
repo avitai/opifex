@@ -67,6 +67,20 @@ space and ``||A v_k||`` is itself rounding noise.
 """
 
 
+def _resolve_krylov_dtype(
+    init_vec: jax.Array,
+    matvec: Callable[[jax.Array], jax.Array],
+    matvec_transpose: Callable[[jax.Array], jax.Array] | None = None,
+) -> jnp.dtype:
+    """Resolve the working dtype from ``init_vec`` and operator image dtypes without evaluating."""
+    image_struct = jax.eval_shape(matvec, init_vec)
+    dtypes = [init_vec.dtype, image_struct.dtype]
+    if matvec_transpose is not None:
+        transpose_struct = jax.eval_shape(matvec_transpose, image_struct)
+        dtypes.append(transpose_struct.dtype)
+    return jnp.result_type(*dtypes)
+
+
 def _safe_normalise(
     vector: jax.Array,
     *,
@@ -121,6 +135,8 @@ def lanczos_tridiag(
         diagonal of the tridiagonal projection, and ``off_diag`` is
         ``(num_matvecs - 1,)`` containing the sub/super-diagonal.
     """
+    work_dtype = _resolve_krylov_dtype(init_vec, matvec)
+    init_vec = jnp.asarray(init_vec, dtype=work_dtype)
     dim = init_vec.shape[0]
     init_unit, _ = _safe_normalise(init_vec)
     first_image = matvec(init_unit)
@@ -129,10 +145,10 @@ def lanczos_tridiag(
     first_image_norm = jnp.asarray(scaled_norm(first_image))
     second_unit, first_beta = _safe_normalise(residual, image_norm=first_image_norm)
 
-    basis = jnp.zeros((num_matvecs, dim), dtype=init_vec.dtype)
+    basis = jnp.zeros((num_matvecs, dim), dtype=work_dtype)
     basis = basis.at[0].set(init_unit)
-    diag = jnp.zeros((num_matvecs,), dtype=init_vec.dtype).at[0].set(first_alpha)
-    off_diag = jnp.zeros((num_matvecs - 1,), dtype=init_vec.dtype).at[0].set(first_beta)
+    diag = jnp.zeros((num_matvecs,), dtype=work_dtype).at[0].set(first_alpha)
+    off_diag = jnp.zeros((num_matvecs - 1,), dtype=work_dtype).at[0].set(first_beta)
     if num_matvecs > 1:
         basis = basis.at[1].set(second_unit)
 
@@ -190,11 +206,13 @@ def arnoldi_hessenberg(
         orthonormal and ``hessenberg`` is ``(num_matvecs, num_matvecs)``
         upper Hessenberg.
     """
+    work_dtype = _resolve_krylov_dtype(init_vec, matvec)
+    init_vec = jnp.asarray(init_vec, dtype=work_dtype)
     dim = init_vec.shape[0]
     init_unit, _ = _safe_normalise(init_vec)
 
-    basis = jnp.zeros((num_matvecs, dim), dtype=init_vec.dtype).at[0].set(init_unit)
-    hessenberg = jnp.zeros((num_matvecs, num_matvecs), dtype=init_vec.dtype)
+    basis = jnp.zeros((num_matvecs, dim), dtype=work_dtype).at[0].set(init_unit)
+    hessenberg = jnp.zeros((num_matvecs, num_matvecs), dtype=work_dtype)
     init_max_img_norm = jnp.zeros((), dtype=jnp.real(init_unit).dtype)
 
     def body(
@@ -212,7 +230,7 @@ def arnoldi_hessenberg(
         hessenberg_state = hessenberg_state.at[:, step].set(masked_coeffs)
         hessenberg_state = jax.lax.cond(
             step < num_matvecs - 1,
-            lambda h: h.at[step + 1, step].set(beta.astype(init_vec.dtype)),
+            lambda h: h.at[step + 1, step].set(beta.astype(work_dtype)),
             lambda h: h,
             hessenberg_state,
         )
@@ -253,16 +271,18 @@ def golub_kahan_bidiag(
         ``bidiag`` is ``(num_matvecs, num_matvecs)`` upper bidiagonal.
         The singular values of ``bidiag`` match those of ``A``.
     """
+    work_dtype = _resolve_krylov_dtype(init_vec, matvec, matvec_transpose)
+    init_vec = jnp.asarray(init_vec, dtype=work_dtype)
     dim_cols = init_vec.shape[0]
     right_init, _ = _safe_normalise(init_vec)
     left_unnorm = matvec(right_init)
     dim_rows = left_unnorm.shape[0]
     left_init, first_alpha = _safe_normalise(left_unnorm)
 
-    left_basis = jnp.zeros((num_matvecs, dim_rows), dtype=init_vec.dtype).at[0].set(left_init)
-    right_basis = jnp.zeros((num_matvecs, dim_cols), dtype=init_vec.dtype).at[0].set(right_init)
-    diag = jnp.zeros((num_matvecs,), dtype=init_vec.dtype).at[0].set(first_alpha)
-    off_diag = jnp.zeros((num_matvecs,), dtype=init_vec.dtype)
+    left_basis = jnp.zeros((num_matvecs, dim_rows), dtype=work_dtype).at[0].set(left_init)
+    right_basis = jnp.zeros((num_matvecs, dim_cols), dtype=work_dtype).at[0].set(right_init)
+    diag = jnp.zeros((num_matvecs,), dtype=work_dtype).at[0].set(first_alpha)
+    off_diag = jnp.zeros((num_matvecs,), dtype=work_dtype)
 
     def body(
         step: int, state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.uncertainty.linalg.{krylov,funm,logdet}`: resolve the Krylov working dtype once from
+  `jnp.result_type` of `init_vec` and `jax.eval_shape(matvec, init_vec)` (plus
+  `matvec_transpose` in `golub_kahan_bidiag`), cast `init_vec` to it before taking norms in
+  `slq_logdet`, `funm_lanczos_sym`, and `funm_arnoldi`, and return `funm_arnoldi` in the basis
+  dtype so `slq_logdet`, `funm_lanczos_sym`, `funm_arnoldi`, `lanczos_tridiag`,
+  `arnoldi_hessenberg`, and `golub_kahan_bidiag` preserve full `float64` precision on `float64`
+  operators without carry-dtype `TypeError` while keeping `float32` operators in `float32` (#174).
 - `opifex.uncertainty.linalg.{krylov,funm}`: made lucky-breakdown detection in `lanczos_tridiag`,
   `arnoldi_hessenberg`, and `golub_kahan_bidiag` scale-relative against the running maximum
   operator image norm (`finfo(dtype).eps * 100 * max_j ||image_j||`, following PROPACK
