@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI: migrated `.github/workflows/publish.yml` to call `avitai/substrax`'s shared
+  `python-gates.yml` (`only-build: true`) and `check-release` action pinned at `v0.1.56`
+  (`da9b24fcd5c1c1b2b703204eb8c161701b1af549`) as the single build producer before TestPyPI
+  and PyPI upload, pinned `uv` to `0.13.4` in `.github/workflows/upstream-compat.yml`, and
+  tightened `tests/packaging/test_ci_workflow_contracts.py` to enforce exact `setup-uv`
+  version pins and single-build publishing.
 - Dependencies: capped `jax>=0.12.1,<0.12.2` and `jax[cuda12]>=0.12.1,<0.12.2` until a
   `flax` release ships commit `b3243f77` for `google/flax#5709` (tracked in
   `avitai/substrax#186`), and relocked `uv.lock`.

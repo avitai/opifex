@@ -5,6 +5,9 @@
 #   repo:avitai/opifex:environment:pypi     (project opifex, workflow publish.yml)
 #   repo:avitai/opifex:environment:testpypi (TestPyPI)
 # registered at https://pypi.org/manage/account/publishing/. No API token is stored.
+#
+# The shared build gate builds and checks the distributions and uploads them as
+# `python-package-distributions`; nothing in this workflow builds distributions itself.
 
 name: Publish to PyPI
 
@@ -29,39 +32,41 @@ on:
         type: string
 
 jobs:
-  build:
-    name: Build distribution
+  verify-fresh-install:
+    name: Build and verify unlocked wheel fresh install
+    uses: avitai/substrax/.github/workflows/python-gates.yml@da9b24fcd5c1c1b2b703204eb8c161701b1af549
+    with:
+      package: opifex
+      import-modules: opifex opifex.neural flax.nnx
+      only-build: true
+
+  # A release must run from the tag v<version> of the distributions built above; a manual
+  # github-release dispatch also names that exact tag. TestPyPI trials may run from any ref.
+  check-release:
+    name: The version matches the tag
+    needs: verify-fresh-install
     runs-on: ubuntu-latest
+    if: github.event_name == 'release' || github.event.inputs.target == 'pypi' || github.event.inputs.target == 'github-release'
+
+    permissions:
+      contents: read
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          prune-cache: true
-          version: "0.13.4"
-
-      - name: Build package
-        run: uv build
-
-      - name: Check package
-        run: uvx twine check --strict dist/*
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
         with:
           name: python-package-distributions
           path: dist/
 
+      - name: The version matches the tag
+        uses: avitai/substrax/.github/actions/check-release@da9b24fcd5c1c1b2b703204eb8c161701b1af549
+        with:
+          target: ${{ github.event.inputs.target }}
+          version-tag: ${{ github.event.inputs.version_tag }}
+
   create-github-release:
     name: Create GitHub Release
-    needs: build
+    needs: check-release
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'github-release'
 
@@ -69,24 +74,6 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Validate release tag
-        env:
-          RELEASE_TAG: ${{ github.event.inputs.version_tag }}
-        run: |
-          if [[ -z "${RELEASE_TAG}" ]]; then
-            echo "version_tag is required when target=github-release" >&2
-            exit 1
-          fi
-          git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null || {
-            echo "Release tag ${RELEASE_TAG} does not exist" >&2
-            exit 1
-          }
-
       - name: Create release with generated notes
         uses: softprops/action-gh-release@v2
         with:
@@ -95,7 +82,7 @@ jobs:
 
   publish-testpypi:
     name: Publish to TestPyPI
-    needs: build
+    needs: verify-fresh-install
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'testpypi'
 
@@ -108,7 +95,7 @@ jobs:
 
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: python-package-distributions
           path: dist/
@@ -123,22 +110,14 @@ jobs:
   publish-pypi:
     name: Publish to PyPI
     needs:
-      - build
+      - verify-fresh-install
+      - check-release
       - create-github-release
     runs-on: ubuntu-latest
     if: |
       always() &&
-      needs.build.result == 'success' &&
-      (
-        github.event_name == 'release' ||
-        (
-          github.event_name == 'workflow_dispatch' &&
-          (
-            github.event.inputs.target == 'pypi' ||
-            github.event.inputs.target == 'github-release'
-          )
-        )
-      ) &&
+      needs.verify-fresh-install.result == 'success' &&
+      needs.check-release.result == 'success' &&
       (
         needs.create-github-release.result == 'success' ||
         needs.create-github-release.result == 'skipped'
@@ -153,7 +132,7 @@ jobs:
 
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: python-package-distributions
           path: dist/

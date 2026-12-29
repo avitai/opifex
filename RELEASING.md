@@ -76,15 +76,15 @@ also runs the PyPI upload path.
    gh workflow run publish.yml --ref vX.Y.Z -f target=github-release -f version_tag=vX.Y.Z
    ```
 
-   Run it from the tag, not from `main`. The `build` job checks out the ref the workflow
-   was dispatched on without naming one, so the version in the artifact is whatever
-   `pyproject.toml` says *at that ref* — the tag pins it, a branch does not.
+   Run it from the tag, not from `main`. The shared `verify-fresh-install` gate builds the
+   `python-package-distributions` artifact from the ref the workflow was dispatched on and
+   verifies an unlocked fresh wheel install, and `check-release` confirms that the built wheel
+   version matches `refs/tags/v<version>` before `create-github-release` or `publish-pypi` runs.
 
-   The workflow verifies that the tag exists, creates the GitHub Release with
-   generated release notes, then publishes to PyPI. `target=github-release` does all
-   three in one run, and the PyPI upload has no `skip-existing`, so a version that has
-   already been published cannot be re-run. Check <https://pypi.org/project/opifex/>
-   before dispatching.
+   The workflow creates the GitHub Release with generated release notes, then publishes the
+   checked distributions to PyPI. `target=github-release` does all three in one run, and the
+   PyPI upload has no `skip-existing`, so a version that has already been published cannot be
+   re-run. Check <https://pypi.org/project/opifex/> before dispatching.
 
 ## Downstream Import Check
 
