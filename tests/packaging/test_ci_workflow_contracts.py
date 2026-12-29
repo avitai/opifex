@@ -315,25 +315,164 @@ def test_upstream_compat_is_scheduled_only_and_bypasses_cooldown() -> None:
         )
 
 
-def test_every_pinned_setup_uv_satisfies_required_version() -> None:
-    """Every pinned setup-uv step across workflows/actions satisfies [tool.uv] required-version."""
+EXACT_SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+FORBIDDEN_UV_VERSION = "0.14.0"
+PUBLISH_WORKFLOW = WORKFLOWS / "publish.yml"
+PUBLISH_ARTIFACT = "python-package-distributions"
+PUBLISHERS = ("publish-testpypi", "publish-pypi")
+PUBLISH_BUILDS = re.compile(
+    r"\bpython -m build\b|\buv build\b|\bactions/setup-python@|\bactions/upload-artifact@"
+)
+
+
+def _load_publish_workflow() -> dict[str, Any]:
+    """Load publish.yml with BaseLoader so ``on:`` stays a string."""
+    return yaml.load(PUBLISH_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)  # noqa: S506  # BaseLoader keeps `on:` a string
+
+
+def _needs_set(job: dict[str, Any]) -> set[str]:
+    raw_needs = job["needs"]
+    return {raw_needs} if isinstance(raw_needs, str) else set(raw_needs)
+
+
+def _builds(step: dict[str, Any]) -> bool:
+    """Whether a step builds distributions; a comment line runs nothing."""
+    commands = [
+        line for line in str(step.get("run", "")).splitlines() if not line.lstrip().startswith("#")
+    ]
+    return bool(PUBLISH_BUILDS.search(" ".join([str(step.get("uses", "")), *commands])))
+
+
+def test_every_setup_uv_step_pins_version() -> None:
+    """Every setup-uv step pins an exact X.Y.Z version satisfying required-version and != 0.14.0."""
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     required = SpecifierSet(pyproject["tool"]["uv"]["required-version"])
 
     steps = _setup_uv_steps()
     assert steps, "no setup-uv step found; the contract is reading the wrong files"
-    pinned_checked = 0
-    incompatible: list[str] = []
+    problems: list[str] = []
     for location, step in steps:
         pinned = (step.get("with") or {}).get("version")
-        if pinned is not None:
-            pinned_checked += 1
-            if Version(str(pinned)) not in required:
-                incompatible.append(f"{location}={pinned}")
+        if pinned is None:
+            problems.append(f"{location}: missing version pin")
+            continue
+        version_str = str(pinned)
+        if not EXACT_SEMVER.fullmatch(version_str):
+            problems.append(f"{location}: non-exact version {version_str!r}")
+        elif version_str == FORBIDDEN_UV_VERSION:
+            problems.append(f"{location}: pinned to forbidden uv {FORBIDDEN_UV_VERSION}")
+        elif Version(version_str) not in required:
+            problems.append(f"{location}: {version_str} outside {required}")
 
-    assert pinned_checked >= 1, (
-        "no pinned setup-uv step found; publish.yml is expected to pin a uv version"
+    assert problems == [], f"setup-uv version pin issues: {problems}"
+
+
+@pytest.mark.parametrize(
+    ("step", "builds"),
+    [
+        ({"run": "uv build\ntwine check dist/*"}, True),
+        ({"run": "python -m build --sdist"}, True),
+        ({"uses": "actions/upload-artifact@v7"}, True),
+        ({"run": "  # python -m build comment\nls dist"}, False),
+    ],
+)
+def test_a_build_step_is_told_from_a_comment_naming_one(
+    step: dict[str, Any], *, builds: bool
+) -> None:
+    assert _builds(step) is builds
+
+
+def test_the_publishing_workflow_builds_nothing_itself() -> None:
+    """A release ships the distributions the shared gate built, not a second build of its own."""
+    jobs = _load_publish_workflow()["jobs"]
+    building = [
+        f"{name}: {step.get('uses', step.get('run', ''))}"
+        for name, job in jobs.items()
+        for step in job.get("steps", [])
+        if _builds(step)
+    ]
+
+    assert building == []
+
+
+@pytest.mark.parametrize("job", PUBLISHERS)
+def test_each_index_receives_the_distributions_ci_built(job: str) -> None:
+    """Each publish job downloads the checked distributions artifact from the shared gate."""
+    spec = _load_publish_workflow()["jobs"][job]
+    download = next(
+        step
+        for step in spec["steps"]
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
     )
-    assert incompatible == [], (
-        f"setup-uv version pins below [tool.uv] required-version ({required}): {incompatible}"
+
+    assert "verify-fresh-install" in _needs_set(spec)
+    assert download["with"]["name"] == PUBLISH_ARTIFACT
+    assert download["with"]["path"] == "dist/"
+
+
+def test_every_release_checks_the_distributions_against_its_tag() -> None:
+    """A release or PyPI run checks the version against the tag using substrax's shared action."""
+    jobs = _load_publish_workflow()["jobs"]
+    gate_sha = str(jobs["verify-fresh-install"]["uses"]).rsplit("@", maxsplit=1)[1]
+    check = jobs["check-release"]
+    steps = check["steps"]
+    download = next(
+        step for step in steps if str(step.get("uses", "")).startswith("actions/download-artifact@")
     )
+    verify = next(
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("avitai/substrax/.github/actions/check-release@")
+    )
+
+    assert _needs_set(check) == {"verify-fresh-install"}
+    assert check["if"] == (
+        "github.event_name == 'release' || github.event.inputs.target == 'pypi' || "
+        "github.event.inputs.target == 'github-release'"
+    )
+    assert download["with"] == {"name": PUBLISH_ARTIFACT, "path": "dist/"}
+    assert verify["uses"] == f"avitai/substrax/.github/actions/check-release@{gate_sha}"
+    assert verify["with"] == {
+        "target": "${{ github.event.inputs.target }}",
+        "version-tag": "${{ github.event.inputs.version_tag }}",
+    }
+    assert "run" not in verify
+
+
+def test_publish_workflow_verifies_unlocked_fresh_wheel_install() -> None:
+    """Publish must call substrax's shared python-gates build gate before upload."""
+    jobs = _load_publish_workflow()["jobs"]
+    verify = jobs["verify-fresh-install"]
+
+    uses = str(verify.get("uses", ""))
+    assert re.fullmatch(
+        r"avitai/substrax/\.github/workflows/python-gates\.yml@[0-9a-f]{40}",
+        uses,
+    ), f"verify-fresh-install must call python-gates.yml pinned by full commit SHA, got {uses!r}"
+    assert "steps" not in verify
+    params = verify.get("with") or {}
+    assert params.get("package") == "opifex"
+    assert params.get("only-build") == "true"
+    modules = str(params.get("import-modules", "")).split()
+    assert "opifex" in modules
+    assert "flax.nnx" in modules
+
+    for downstream in ("check-release", "publish-testpypi", "publish-pypi"):
+        assert "verify-fresh-install" in _needs_set(jobs[downstream]), downstream
+
+
+def test_publish_pypi_waits_for_manual_release_creation() -> None:
+    """PyPI publishing waits for the gate, tag check, and manual release creation."""
+    publish_job = _load_publish_workflow()["jobs"]["publish-pypi"]
+    condition = publish_job["if"]
+
+    assert publish_job["needs"] == [
+        "verify-fresh-install",
+        "check-release",
+        "create-github-release",
+    ]
+    assert "needs.build.result" not in condition
+    assert "needs.verify-fresh-install.result == 'success'" in condition
+    assert "needs.check-release.result == 'success'" in condition
+    assert "needs.create-github-release.result == 'success'" in condition
+    assert "needs.create-github-release.result == 'skipped'" in condition
