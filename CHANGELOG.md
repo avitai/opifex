@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Tests (`tests/conftest.py`): removed unconditional per-test `gc.collect()` from
+  `pytest_runtest_teardown` and added module-boundary `jax.clear_caches()` plus
+  `gc.collect()` after 50 tests (leaving end-of-session clearing to
+  `cleanup_test_session`), so macOS CI shards keep bounded host footprint without
+  per-test heap walks or intra-module recompilation (#182).
 - `opifex.uncertainty.linalg.{krylov,funm,logdet}`: extracted block-diagonal Krylov
   projection completion into shared `complete_krylov_projection` (detecting the active
   prefix via `jnp.cumprod` over subdiagonal entries, filling inactive trailing diagonal
@@ -24,7 +29,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reortho: bool = False` option to `lanczos_tridiag` enabled by `eigh_partial`, preventing ghost
   copies of converged leading singular/eigenvalues in `svd_partial` and `eigh_partial` while
   keeping `funm_lanczos_sym` and `slq_logdet` on the un-reorthogonalised fast path (#178).
-
 - `opifex.uncertainty.linalg.{krylov,funm,logdet,eig}`: resolve the Krylov working dtype once from
   `jnp.result_type` of `init_vec` and `jax.eval_shape(matvec, init_vec)` (plus
   `matvec_transpose` in `golub_kahan_bidiag`), conjugate the Lanczos inner product with
