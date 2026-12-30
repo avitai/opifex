@@ -3,8 +3,9 @@
 Algorithms
 ----------
 * ``lanczos_tridiag`` — Lanczos 1950. Builds an orthonormal basis ``V`` of
-  the Krylov subspace ``span{v, A v, A^2 v, ...}`` for a symmetric operator
-  ``A`` together with a tridiagonal matrix ``T`` such that ``A V ≈ V T``.
+  the Krylov subspace ``span{v, A v, A^2 v, ...}`` for a symmetric or
+  Hermitian operator ``A`` together with a real tridiagonal matrix ``T``
+  such that ``A V ≈ V T``.
   Forward pass uses ``jax.lax.fori_loop`` so the iteration count is static
   but the loop runs in a single XLA kernel.
 * ``arnoldi_hessenberg`` — Arnoldi 1951. The non-symmetric analogue:
@@ -119,36 +120,36 @@ def lanczos_tridiag(
     init_vec: jax.Array,
     num_matvecs: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Lanczos tridiagonalisation of a symmetric matrix-free operator.
+    """Lanczos tridiagonalisation of a symmetric or Hermitian matrix-free operator.
 
     Args:
         matvec: callable mapping ``(dim,)`` to ``(dim,)``. Must be symmetric
-            for the tridiagonal output to be accurate; non-symmetric inputs
-            yield a still-orthogonal basis but the projection is no longer
+            or Hermitian for the tridiagonal output to be accurate; non-Hermitian
+            inputs yield a still-orthogonal basis but the projection is no longer
             tridiagonal.
         init_vec: starting vector of shape ``(dim,)``. Normalised internally.
         num_matvecs: number of Lanczos iterations. Static.
 
     Returns:
         ``(basis, diag, off_diag)`` where ``basis`` is ``(dim, num_matvecs)``
-        orthonormal, ``diag`` is ``(num_matvecs,)`` containing the main
+        orthonormal, ``diag`` is ``(num_matvecs,)`` containing the real main
         diagonal of the tridiagonal projection, and ``off_diag`` is
-        ``(num_matvecs - 1,)`` containing the sub/super-diagonal.
+        ``(num_matvecs - 1,)`` containing the real sub/super-diagonal.
     """
     work_dtype = _resolve_krylov_dtype(init_vec, matvec)
     init_vec = jnp.asarray(init_vec, dtype=work_dtype)
     dim = init_vec.shape[0]
     init_unit, _ = _safe_normalise(init_vec)
     first_image = matvec(init_unit)
-    first_alpha = jnp.dot(init_unit, first_image)
+    first_alpha = jnp.real(jnp.vdot(init_unit, first_image, precision=jax.lax.Precision.HIGHEST))
     residual = first_image - first_alpha * init_unit
     first_image_norm = jnp.asarray(scaled_norm(first_image))
     second_unit, first_beta = _safe_normalise(residual, image_norm=first_image_norm)
 
     basis = jnp.zeros((num_matvecs, dim), dtype=work_dtype)
     basis = basis.at[0].set(init_unit)
-    diag = jnp.zeros((num_matvecs,), dtype=work_dtype).at[0].set(first_alpha)
-    off_diag = jnp.zeros((num_matvecs - 1,), dtype=work_dtype).at[0].set(first_beta)
+    diag = jnp.zeros((num_matvecs,), dtype=first_alpha.dtype).at[0].set(first_alpha)
+    off_diag = jnp.zeros((num_matvecs - 1,), dtype=first_beta.dtype).at[0].set(first_beta)
     if num_matvecs > 1:
         basis = basis.at[1].set(second_unit)
 
@@ -160,7 +161,7 @@ def lanczos_tridiag(
         basis_state, diag_state, off_diag_state, current_unit, previous_unit, max_img_norm = state
         image = matvec(current_unit)
         max_img_norm = jnp.maximum(max_img_norm, jnp.asarray(scaled_norm(image)))
-        alpha = jnp.dot(current_unit, image)
+        alpha = jnp.real(jnp.vdot(current_unit, image, precision=jax.lax.Precision.HIGHEST))
         previous_beta = off_diag_state[step - 1]
         residual = image - alpha * current_unit - previous_beta * previous_unit
         next_unit, beta = _safe_normalise(residual, image_norm=max_img_norm)
@@ -259,9 +260,11 @@ def golub_kahan_bidiag(
 
     Args:
         matvec: callable mapping ``(dim,)`` to ``(dim,)`` (``A @ v``).
-        matvec_transpose: callable mapping ``(dim,)`` to ``(dim,)``
-            (``A.T @ v``). Required because bidiagonalisation alternates
-            between primal and adjoint applications.
+        matvec_transpose: callable mapping ``(dim_rows,)`` to ``(dim_cols,)``
+            computing the conjugate transpose (``A.conj().T @ v``, equal to
+            ``A.T @ v`` for real operators). Required because
+            bidiagonalisation alternates between primal and adjoint
+            applications.
         init_vec: starting vector of shape ``(dim,)``. Normalised internally.
         num_matvecs: number of bidiagonal iterations. Static.
 
