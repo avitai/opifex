@@ -119,6 +119,7 @@ def lanczos_tridiag(
     matvec: Callable[[jax.Array], jax.Array],
     init_vec: jax.Array,
     num_matvecs: int,
+    reortho: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Lanczos tridiagonalisation of a symmetric or Hermitian matrix-free operator.
 
@@ -129,6 +130,12 @@ def lanczos_tridiag(
             tridiagonal.
         init_vec: starting vector of shape ``(dim,)``. Normalised internally.
         num_matvecs: number of Lanczos iterations. Static.
+        reortho: if ``True``, apply full two-pass ICGS reorthogonalisation
+            (:func:`opifex.linalg.orthogonalize_icgs2`) against all prior basis
+            vectors at every step so converged Ritz values do not reappear as
+            ghost copies (needed by :func:`eigh_partial`; left ``False`` by
+            default for quadratic-form and matrix-function callers such as
+            :func:`funm_lanczos_sym` and :func:`slq_logdet`). Static.
 
     Returns:
         ``(basis, diag, off_diag)`` where ``basis`` is ``(dim, num_matvecs)``
@@ -143,6 +150,11 @@ def lanczos_tridiag(
     first_image = matvec(init_unit)
     first_alpha = jnp.real(jnp.vdot(init_unit, first_image, precision=jax.lax.Precision.HIGHEST))
     residual = first_image - first_alpha * init_unit
+    if reortho:
+        residual = (
+            residual
+            - jnp.vdot(init_unit, residual, precision=jax.lax.Precision.HIGHEST) * init_unit
+        )
     first_image_norm = jnp.asarray(scaled_norm(first_image))
     second_unit, first_beta = _safe_normalise(residual, image_norm=first_image_norm)
 
@@ -164,6 +176,9 @@ def lanczos_tridiag(
         alpha = jnp.real(jnp.vdot(current_unit, image, precision=jax.lax.Precision.HIGHEST))
         previous_beta = off_diag_state[step - 1]
         residual = image - alpha * current_unit - previous_beta * previous_unit
+        if reortho:
+            active_mask = jnp.arange(num_matvecs) <= step
+            _, residual = orthogonalize_icgs2(basis_state, residual, active_mask)
         next_unit, beta = _safe_normalise(residual, image_norm=max_img_norm)
         diag_state = diag_state.at[step].set(alpha)
         off_diag_state = jax.lax.cond(
@@ -290,18 +305,21 @@ def golub_kahan_bidiag(
     def body(
         step: int, state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-        """Perform one Golub-Kahan iteration, extending the bidiagonalisation."""
+        """Perform one Golub-Kahan iteration with full two-pass ICGS reorthogonalisation."""
         left_state, right_state, diag_state, off_diag_state, max_img_norm = state
         previous_right = right_state[step - 1]
         previous_left = left_state[step - 1]
         previous_alpha = diag_state[step - 1]
+        active_mask = jnp.arange(num_matvecs) < step
         at_left = matvec_transpose(previous_left)
         max_img_norm = jnp.maximum(max_img_norm, jnp.asarray(scaled_norm(at_left)))
         right_unnorm = at_left - previous_alpha * previous_right
+        _, right_unnorm = orthogonalize_icgs2(right_state, right_unnorm, active_mask)
         new_right, beta = _safe_normalise(right_unnorm, image_norm=max_img_norm)
         a_right = matvec(new_right)
         max_img_norm = jnp.maximum(max_img_norm, jnp.asarray(scaled_norm(a_right)))
         left_unnorm = a_right - beta * previous_left
+        _, left_unnorm = orthogonalize_icgs2(left_state, left_unnorm, active_mask)
         new_left, alpha = _safe_normalise(left_unnorm, image_norm=max_img_norm)
         off_diag_state = off_diag_state.at[step - 1].set(beta)
         diag_state = diag_state.at[step].set(alpha)

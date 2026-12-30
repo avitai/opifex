@@ -239,3 +239,39 @@ def test_slq_logdet_complex_hermitian_block_operator_matches_exact_real_value() 
             condition=max(cond, 1.0),
             what="complex128 Hermitian block-diagonal slq_logdet",
         )
+
+
+def test_slq_logdet_fast_decaying_positive_spectrum_matches_dense_probes() -> None:
+    """``slq_logdet`` at 30 steps matches dense probe averages on fast-decaying positive spectra."""
+    dim = 300
+    depth = 30
+    num_samples = 8
+    key = jax.random.key(178)
+    bernoulli = jax.random.bernoulli(key, shape=(num_samples, dim))
+    probes_np = 2.0 * np.asarray(bernoulli, dtype=np.float64) - 1.0
+
+    rng = np.random.default_rng(1784)
+    q, _ = np.linalg.qr(rng.standard_normal((dim, dim)))
+    for label, eigs in (
+        ("0.5^i + 1e-3", np.array([0.5**i + 1e-3 for i in range(dim)], dtype=np.float64)),
+        ("0.8^i + 1e-3", np.array([0.8**i + 1e-3 for i in range(dim)], dtype=np.float64)),
+    ):
+        mat64 = 0.5 * ((q * eigs) @ q.T + ((q * eigs) @ q.T).T)
+        mat32 = jnp.asarray(mat64, dtype=jnp.float32)
+        log_mat64 = (q * np.log(eigs)) @ q.T
+        dense_probe_mean = float(np.mean([p @ (log_mat64 @ p) for p in probes_np]))
+        cond = float(np.sum(eigs[0] / eigs) / abs(np.sum(np.log(eigs))))
+
+        est = slq_logdet(
+            matvec=lambda v, m=mat32: m @ v,
+            dim=dim,
+            num_samples=num_samples,
+            num_matvecs=depth,
+            key=key,
+        )
+        assert_forward_error(
+            est,
+            np.float64(dense_probe_mean),
+            condition=max(cond, 1.0),
+            what=f"slq_logdet depth=30 on {label}",
+        )

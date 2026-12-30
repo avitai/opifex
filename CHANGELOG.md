@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `opifex.uncertainty.linalg.{krylov,eig}`: applied full two-pass ICGS reorthogonalisation
+  (`opifex.linalg.orthogonalize_icgs2`) to both bases in `golub_kahan_bidiag` and added a static
+  `reortho: bool = False` option to `lanczos_tridiag` enabled by `eigh_partial`, preventing ghost
+  copies of converged leading singular/eigenvalues in `svd_partial` and `eigh_partial` while
+  keeping `funm_lanczos_sym` and `slq_logdet` on the un-reorthogonalised fast path (#178).
+
 - `opifex.uncertainty.linalg.{krylov,funm,logdet,eig}`: resolve the Krylov working dtype once from
   `jnp.result_type` of `init_vec` and `jax.eval_shape(matvec, init_vec)` (plus
   `matvec_transpose` in `golub_kahan_bidiag`), conjugate the Lanczos inner product with
