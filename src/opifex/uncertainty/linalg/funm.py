@@ -15,7 +15,7 @@ Algorithms
 * ``dense_funm_schur`` — general dense ``f(H)`` via Schur–Parlett
   (:func:`jax.scipy.linalg.funm`); **CPU-only** because XLA's ``schur`` primitive
   has no CUDA/TPU lowering.
-* ``funm_lanczos_sym`` — symmetric Krylov projection: Lanczos →
+* ``funm_lanczos_sym`` — symmetric or Hermitian Krylov projection: Lanczos →
   tridiagonal ``T`` → dense ``f(T)`` → lift via ``length * Q @ f(T) @ e_1``.
 * ``funm_arnoldi`` — non-symmetric Krylov projection via Arnoldi accepting a
   pluggable ``dense_funm`` (defaulting to :func:`dense_funm_pade_exp`, following
@@ -251,7 +251,7 @@ def funm_lanczos_sym(
     num_matvecs: int,
     matfun: Callable[[jax.Array], jax.Array],
 ) -> jax.Array:
-    """Compute ``matfun(A) @ init_vec`` via Lanczos for symmetric ``A``.
+    """Compute ``matfun(A) @ init_vec`` via Lanczos for symmetric or Hermitian ``A``.
 
     Pipeline: Lanczos → tridiagonal ``T`` → dense ``f(T)`` → lift.
 
@@ -266,7 +266,7 @@ def funm_lanczos_sym(
         forward and reverse derivatives remain exact.
 
     Args:
-        matvec: symmetric matvec callable.
+        matvec: symmetric or Hermitian matvec callable.
         init_vec: vector ``v`` such that the function returns ``f(A) @ v``.
         num_matvecs: number of Lanczos iterations. Static.
         matfun: scalar function applied to eigenvalues of the tridiagonal

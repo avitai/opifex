@@ -683,3 +683,78 @@ def test_funm_lanczos_and_arnoldi_preserve_float64_precision_with_float32_init_v
             condition=max(cond_nonsym, 1.0),
             what="funm_arnoldi float32 init_vec + float64 operator",
         )
+
+
+def test_funm_lanczos_sym_complex_hermitian_matches_expm_for_real_and_complex_vectors() -> None:
+    """``funm_lanczos_sym`` conjugates its inner product for complex Hermitian operators."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(1741)
+        raw = rng.standard_normal((7, 7)) + 1j * rng.standard_normal((7, 7))
+        q, _ = np.linalg.qr(raw)
+        eigvals = np.linspace(0.5, 2.5, 7)
+        herm_np = (q * eigvals) @ q.conj().T
+        herm_np = 0.5 * (herm_np + herm_np.conj().T)
+        a_re = jnp.asarray(herm_np.real, dtype=jnp.float64)
+        a_im = jnp.asarray(herm_np.imag, dtype=jnp.float64)
+        herm = a_re + 1j * a_im
+
+        b_real = jnp.asarray(rng.standard_normal(7), dtype=jnp.float64)
+        b_re = jnp.asarray(rng.standard_normal(7), dtype=jnp.float64)
+        b_im = jnp.asarray(rng.standard_normal(7), dtype=jnp.float64)
+        b_complex = b_re + 1j * b_im
+
+        def _expm_re_real(re_a: jax.Array, im_a: jax.Array, v: jax.Array) -> jax.Array:
+            return jnp.real(jsp_linalg.expm(re_a + 1j * im_a) @ v)
+
+        def _expm_im_real(re_a: jax.Array, im_a: jax.Array, v: jax.Array) -> jax.Array:
+            return jnp.imag(jsp_linalg.expm(re_a + 1j * im_a) @ v)
+
+        def _expm_re_complex(
+            re_a: jax.Array, im_a: jax.Array, re_v: jax.Array, im_v: jax.Array
+        ) -> jax.Array:
+            return jnp.real(jsp_linalg.expm(re_a + 1j * im_a) @ (re_v + 1j * im_v))
+
+        def _expm_im_complex(
+            re_a: jax.Array, im_a: jax.Array, re_v: jax.Array, im_v: jax.Array
+        ) -> jax.Array:
+            return jnp.imag(jsp_linalg.expm(re_a + 1j * im_a) @ (re_v + 1j * im_v))
+
+        got_real = funm_lanczos_sym(
+            matvec=lambda x: herm @ x, init_vec=b_real, num_matvecs=7, matfun=jnp.exp
+        )
+        ref_real = jsp_linalg.expm(herm) @ b_real
+        assert got_real.dtype == jnp.complex128
+        cond_re_r = float(mixed_condition_number(_expm_re_real, a_re, a_im, b_real))
+        cond_im_r = float(mixed_condition_number(_expm_im_real, a_re, a_im, b_real))
+        assert_forward_error(
+            jnp.real(got_real),
+            jnp.real(ref_real),
+            condition=max(cond_re_r, 1.0),
+            what="funm_lanczos_sym complex128 Hermitian real init_vec (real part)",
+        )
+        assert_forward_error(
+            jnp.imag(got_real),
+            jnp.imag(ref_real),
+            condition=max(cond_im_r, 1.0),
+            what="funm_lanczos_sym complex128 Hermitian real init_vec (imag part)",
+        )
+
+        got_complex = funm_lanczos_sym(
+            matvec=lambda x: herm @ x, init_vec=b_complex, num_matvecs=7, matfun=jnp.exp
+        )
+        ref_complex = jsp_linalg.expm(herm) @ b_complex
+        assert got_complex.dtype == jnp.complex128
+        cond_re_c = float(mixed_condition_number(_expm_re_complex, a_re, a_im, b_re, b_im))
+        cond_im_c = float(mixed_condition_number(_expm_im_complex, a_re, a_im, b_re, b_im))
+        assert_forward_error(
+            jnp.real(got_complex),
+            jnp.real(ref_complex),
+            condition=max(cond_re_c, 1.0),
+            what="funm_lanczos_sym complex128 Hermitian complex init_vec (real part)",
+        )
+        assert_forward_error(
+            jnp.imag(got_complex),
+            jnp.imag(ref_complex),
+            condition=max(cond_im_c, 1.0),
+            what="funm_lanczos_sym complex128 Hermitian complex init_vec (imag part)",
+        )

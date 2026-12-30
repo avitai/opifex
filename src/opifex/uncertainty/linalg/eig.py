@@ -7,7 +7,7 @@ the ambient ``dim``-dimensional space.
 
 Algorithms
 ----------
-* ``eigh_partial`` — symmetric case. Lanczos → tridiagonal ``T`` →
+* ``eigh_partial`` — symmetric or Hermitian case. Lanczos → tridiagonal ``T`` →
   ``jnp.linalg.eigh(T)`` → lift via ``basis @ vecs``.
 * ``eig_partial`` — non-symmetric case. Arnoldi → upper Hessenberg ``H`` →
   ``jnp.linalg.eig(H)`` → lift via ``basis @ vecs``. Eigenvalues may be
@@ -43,10 +43,10 @@ def eigh_partial(
     init_vec: jax.Array,
     num_matvecs: int,
 ) -> tuple[jax.Array, jax.Array]:
-    """Partial eigendecomposition of a symmetric matrix-free operator.
+    """Partial eigendecomposition of a symmetric or Hermitian matrix-free operator.
 
     Args:
-        matvec: symmetric matvec callable.
+        matvec: symmetric or Hermitian matvec callable.
         init_vec: starting vector for the Krylov sequence.
         num_matvecs: number of Lanczos iterations.
 
@@ -103,7 +103,8 @@ def svd_partial(
 
     Args:
         matvec: callable computing ``A @ v``.
-        matvec_transpose: callable computing ``A.T @ v``.
+        matvec_transpose: callable computing the conjugate transpose
+            ``A.conj().T @ v`` (equal to ``A.T @ v`` for real operators).
         init_vec: starting vector for the Golub-Kahan sequence.
         num_matvecs: number of bidiagonalisation iterations.
 

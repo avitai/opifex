@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
 
 from opifex.uncertainty.linalg import eig_partial, eigh_partial, svd_partial
 
@@ -150,3 +152,40 @@ def test_eig_partial_is_jit_compatible() -> None:
     eigenvalues, eigenvectors = jitted(jnp.asarray([1.0, 1.0, 1.0]))
     assert eigenvalues.shape == (3,)
     assert eigenvectors.shape == (3, 3)
+
+
+def test_eigh_partial_complex_hermitian_recovers_real_eigenvalues() -> None:
+    """``eigh_partial`` returns accurate real eigenvalues for a complex Hermitian operator."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(1742)
+        raw = rng.standard_normal((7, 7)) + 1j * rng.standard_normal((7, 7))
+        q, _ = np.linalg.qr(raw)
+        eigvals = jnp.linspace(0.5, 2.5, 7, dtype=jnp.float64)
+        herm_np = (q * np.asarray(eigvals)) @ q.conj().T
+        herm_np = 0.5 * (herm_np + herm_np.conj().T)
+        a_re = jnp.asarray(herm_np.real, dtype=jnp.float64)
+        a_im = jnp.asarray(herm_np.imag, dtype=jnp.float64)
+        herm = a_re + 1j * a_im
+
+        def _eigvalsh_parts(re_a: jax.Array, im_a: jax.Array) -> jax.Array:
+            mat = re_a + 1j * im_a
+            return jnp.linalg.eigvalsh(0.5 * (mat + mat.conj().T))
+
+        cond = float(mixed_condition_number(_eigvalsh_parts, a_re, a_im))
+        b_real = jnp.asarray(rng.standard_normal(7), dtype=jnp.float64)
+        b_complex = jnp.asarray(
+            rng.standard_normal(7) + 1j * rng.standard_normal(7), dtype=jnp.complex128
+        )
+
+        for label, init_vec in (("real init_vec", b_real), ("complex init_vec", b_complex)):
+            got_vals, got_vecs = eigh_partial(
+                matvec=lambda x: herm @ x, init_vec=init_vec, num_matvecs=7
+            )
+            assert got_vals.dtype == jnp.float64
+            assert got_vecs.dtype == jnp.complex128
+            assert_forward_error(
+                jnp.sort(got_vals),
+                eigvals,
+                condition=max(cond, 1.0),
+                what=f"eigh_partial complex128 Hermitian ({label})",
+            )

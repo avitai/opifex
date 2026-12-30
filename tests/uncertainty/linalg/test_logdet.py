@@ -199,3 +199,43 @@ def test_slq_logdet_handles_float64_operator_and_preserves_float32_operator() ->
             key=jax.random.key(0),
         )
         assert estimate32.dtype == jnp.float32
+
+
+def test_slq_logdet_complex_hermitian_block_operator_matches_exact_real_value() -> None:
+    """``slq_logdet`` returns an accurate real logdet for a complex Hermitian operator.
+
+    Using 2x2 Hermitian blocks ``[[a, ib], [-ib, a]]`` with ``a > b > 0``, ``Re(log(A))``
+    is diagonal with entries ``0.5 * log(a^2 - b^2)``, so Rademacher probes have zero
+    sampling variance and recover ``sum(log(a_k^2 - b_k^2))`` exactly.
+    """
+    with jax.enable_x64(True):
+        a_vals = jnp.asarray([1.0, 2.0, 3.0], dtype=jnp.float64)
+        b_vals = jnp.asarray([0.5, 0.7, 0.9], dtype=jnp.float64)
+        blocks = [
+            jnp.asarray([[a, 1j * b], [-1j * b, a]], dtype=jnp.complex128)
+            for a, b in zip(a_vals, b_vals, strict=True)
+        ]
+        matrix = jax.scipy.linalg.block_diag(*blocks)
+        exact = jnp.sum(jnp.log(a_vals * a_vals - b_vals * b_vals))
+
+        estimate = slq_logdet(
+            matvec=lambda v: matrix @ v,
+            dim=6,
+            num_samples=8,
+            num_matvecs=6,
+            key=jax.random.key(0),
+        )
+        assert estimate.dtype == jnp.float64
+        cond = float(
+            mixed_condition_number(
+                lambda a, b: jnp.sum(jnp.log(a * a - b * b)),
+                a_vals,
+                b_vals,
+            )
+        )
+        assert_forward_error(
+            estimate,
+            exact,
+            condition=max(cond, 1.0),
+            what="complex128 Hermitian block-diagonal slq_logdet",
+        )
