@@ -749,3 +749,30 @@ def test_krylov_factorisations_promote_to_operator_float64_dtype_and_keep_float3
             jnp.float32,
             jnp.float32,
         )
+
+
+def test_lanczos_reortho_and_golub_kahan_bases_stay_orthonormal_at_depth_30() -> None:
+    """Full ICGS2 reorthogonalisation keeps Lanczos and both Golub-Kahan bases orthonormal."""
+    dim = 300
+    depth = 30
+    u32 = float(np.finfo(np.float32).eps)
+    rng = np.random.default_rng(1782)
+    q, _ = np.linalg.qr(rng.standard_normal((dim, dim)))
+    eigs = np.array([0.8**i for i in range(dim)], dtype=np.float64)
+    mat32 = jnp.asarray(0.5 * ((q * eigs) @ q.T + ((q * eigs) @ q.T).T), dtype=jnp.float32)
+    init32 = jnp.asarray(rng.standard_normal(dim), dtype=jnp.float32)
+
+    def _mv(v: jax.Array) -> jax.Array:
+        return mat32 @ v
+
+    l_basis, _, _ = lanczos_tridiag(matvec=_mv, init_vec=init32, num_matvecs=depth, reortho=True)
+    gk_left, gk_right, _ = golub_kahan_bidiag(
+        matvec=_mv, matvec_transpose=_mv, init_vec=init32, num_matvecs=depth
+    )
+    for label, basis in (
+        ("lanczos(reortho=True)", l_basis),
+        ("golub_kahan left", gk_left),
+        ("golub_kahan right", gk_right),
+    ):
+        gram_err = float(jnp.max(jnp.abs(basis.T @ basis - jnp.eye(depth, dtype=jnp.float32))))
+        assert gram_err <= 30.0 * u32, f"{label}: ||Q^T Q - I||_inf = {gram_err:.3e}"

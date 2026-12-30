@@ -57,7 +57,7 @@ def eigh_partial(
         projected tridiagonal lifted into the full space.
     """
     basis, diag, off_diag = lanczos_tridiag(
-        matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
+        matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs, reortho=True
     )
     tridiagonal = jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
     eigenvalues, small_eigenvectors = safe_eigh(tridiagonal)
