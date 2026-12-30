@@ -6,6 +6,7 @@ free.  Environment variables are managed by activate.sh / .opifex.env / .env
 and pytest-env in pyproject.toml — this module does NOT mutate them.
 """
 
+import gc
 import os
 import sys
 from pathlib import Path
@@ -123,23 +124,27 @@ def safe_context():
 # Hooks
 # ---------------------------------------------------------------------------
 
+# Bound JAX compilation-cache growth at module boundaries rather than after
+# every module: on macos-15 one clear+collect averages 1.7 to 2.7 s, and a
+# single xdist worker runs ~248 modules per shard (clearing every module would
+# cost about 7 minutes, against ~21 s for 13 clears at threshold 50).
+_CACHE_CLEAR_THRESHOLD = 50
+_tests_since_cache_clear = 0
+
 
 def pytest_runtest_setup(item):
     """Skip GPU/CUDA-marked tests when no GPU device is available.
 
     Note: the XLA compilation cache is intentionally NOT cleared here. Clearing
     it per test forces every test to recompile its jitted functions from
-    scratch; it should only ever be cleared periodically to mitigate a genuine
-    leak. Leaving it intact lets compiled executables be reused across tests. It
-    holds host-side compiled code only, not GPU buffers, so keeping it does not
-    affect device-memory usage on a single GPU.
+    scratch; cache clearing happens at module boundaries in
+    ``pytest_runtest_teardown``. Leaving it intact lets compiled executables be
+    reused within a module.
     """
     if not hasattr(item, "get_closest_marker"):
         return
 
     if item.get_closest_marker("gpu") or item.get_closest_marker("cuda"):
-        import gc
-
         gc.collect()
         try:
             gpu_devices = jax.devices("gpu")
@@ -151,16 +156,28 @@ def pytest_runtest_setup(item):
 
 
 def pytest_runtest_teardown(item, nextitem):
-    """Reclaim device memory after each test.
+    """Bound JAX compilation-cache growth at module boundaries.
 
-    Drops Python references to ``jax.Array`` buffers via ``gc.collect()`` (the
-    correct lever for device memory). The compilation cache is deliberately left
-    intact so compiled executables are reused across tests — clearing it does
-    not free GPU buffers and only forces recompilation.
+    Tests leave ordinary garbage to CPython's own collector instead of calling
+    ``gc.collect()`` after every test. The JAX compilation cache retains most of
+    the Python objects walked by a full collection, so per-test collection costs
+    time that grows with the session and triggers macOS VM compressor thrashing.
+    Caches are cleared and collected only at module boundaries
+    (``nextitem is not None`` and ``nextitem.path != item.path``) once
+    ``_CACHE_CLEAR_THRESHOLD`` tests have run since the previous clear, bounding
+    host and device memory while preserving intra-module JIT reuse. End-of-session
+    cleanup is handled by ``cleanup_test_session``.
     """
-    import gc
+    global _tests_since_cache_clear  # noqa: PLW0603
 
-    gc.collect()
+    _tests_since_cache_clear += 1
+    at_module_boundary = nextitem is not None and getattr(nextitem, "path", None) != getattr(
+        item, "path", None
+    )
+    if _tests_since_cache_clear >= _CACHE_CLEAR_THRESHOLD and at_module_boundary:
+        jax.clear_caches()
+        gc.collect()
+        _tests_since_cache_clear = 0
 
 
 @pytest.fixture(autouse=True)
