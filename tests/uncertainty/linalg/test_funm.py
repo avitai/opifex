@@ -964,3 +964,134 @@ def test_funm_arnoldi_singular_at_zero_symmetric_nonsymmetric_and_rotation() -> 
             condition=1.0,
             what="funm_arnoldi inv on block-diagonal 2D rotation",
         )
+
+        # Also verify jit and vmap for all three breakdown cases above.
+        for label, mat, vec, ref, cond in (
+            ("sym", sym_a, b_sym, ref_sym, 1.0),
+            ("nonsym", nonsym_a, b_nonsym, ref_nonsym, max(cond_nonsym, 1.0)),
+            ("rot", rot_a, b_rot, ref_rot, 1.0),
+        ):
+            fn = lambda v, m=mat: funm_arnoldi(
+                matvec=lambda x: m @ x,
+                init_vec=v,
+                num_matvecs=m.shape[0],
+                dense_funm=jnp.linalg.inv,
+            )
+            got_jit = jax.jit(fn)(vec)
+            got_vmap = jax.jit(jax.vmap(fn))(jnp.stack([vec, 2.0 * vec]))
+            assert_forward_error(
+                got_jit, ref, condition=cond, what=f"funm_arnoldi inv jit[{label}]"
+            )
+            assert_forward_error(
+                got_vmap[0], ref, condition=cond, what=f"funm_arnoldi inv vmap0[{label}]"
+            )
+            assert_forward_error(
+                got_vmap[1], 2.0 * ref, condition=cond, what=f"funm_arnoldi inv vmap1[{label}]"
+            )
+
+
+def _denman_beavers_sqrt(matrix: jax.Array) -> jax.Array:
+    """Matrix square root via Denman-Beavers iteration (pure JAX, jit/vmap safe)."""
+    eye = jnp.eye(matrix.shape[0], dtype=matrix.dtype)
+
+    def _step(_i: int, carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        y, z = carry
+        return 0.5 * (y + jnp.linalg.inv(z)), 0.5 * (z + jnp.linalg.inv(y))
+
+    y_final, _ = jax.lax.fori_loop(0, 20, _step, (matrix, eye))
+    return y_final
+
+
+def test_funm_arnoldi_nonsymmetric_mean_fill_when_h00_outside_domain() -> None:
+    """Active diagonal mean stays in the eigenvalue convex hull even when H[0, 0] is outside."""
+    from substrax.testing.accuracy import assert_forward_error
+
+    with jax.enable_x64(True):
+        # Block 1: [[-1, 3], [-2, 4]] has eigenvalues {1, 2}, H[0, 0] = -1, mean = 1.5.
+        b1 = jnp.asarray([[-1.0, 3.0], [-2.0, 4.0]], dtype=jnp.float64)
+        a1 = jsp_linalg.block_diag(b1, b1, b1)
+        # Block 2: [[1, 3], [-2, 6]] = B1 + 2I has eigenvalues {3, 4}, H[0, 0] = 1, mean = 3.5.
+        b2 = jnp.asarray([[1.0, 3.0], [-2.0, 6.0]], dtype=jnp.float64)
+        a2 = jsp_linalg.block_diag(b2, b2, b2)
+        e0 = jnp.zeros((6,), dtype=jnp.float64).at[0].set(1.0)
+
+        # Exact closed forms from P = [[3, 1], [2, 1]], P^-1 = [[1, -1], [-2, 3]].
+        log2 = float(np.log(2.0))
+        sqrt2 = float(np.sqrt(2.0))
+        ref_log = np.array([-2.0 * log2, -2.0 * log2, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        ref_sqrt = np.array(
+            [3.0 - 2.0 * sqrt2, 2.0 - 2.0 * sqrt2, 0.0, 0.0, 0.0, 0.0], dtype=np.float64
+        )
+
+        # Row 1: log on [[-1, 3], [-2, 4]] (eigenvalues 1, 2; H[0, 0] = -1).
+        log_fn = dense_funm_schur(jnp.log)
+        got_log = funm_arnoldi(
+            matvec=lambda x: a1 @ x, init_vec=e0, num_matvecs=6, dense_funm=log_fn
+        )
+        got_log_jit = jax.jit(
+            lambda v: funm_arnoldi(
+                matvec=lambda x: a1 @ x, init_vec=v, num_matvecs=6, dense_funm=log_fn
+            )
+        )(e0)
+        assert_forward_error(got_log, ref_log, condition=10.0, what="arnoldi log H00=-1 eager")
+        assert_forward_error(got_log_jit, ref_log, condition=10.0, what="arnoldi log H00=-1 jit")
+
+        # Row 2: Denman-Beavers sqrt on [[-1, 3], [-2, 4]] (eager, jit, vmap).
+        sqrt_apply = lambda v: funm_arnoldi(
+            matvec=lambda x: a1 @ x, init_vec=v, num_matvecs=6, dense_funm=_denman_beavers_sqrt
+        )
+        got_sqrt = sqrt_apply(e0)
+        got_sqrt_jit = jax.jit(sqrt_apply)(e0)
+        got_sqrt_vmap = jax.jit(jax.vmap(sqrt_apply))(jnp.stack([e0, 2.0 * e0]))
+        assert_forward_error(got_sqrt, ref_sqrt, condition=10.0, what="arnoldi sqrt H00=-1 eager")
+        assert_forward_error(got_sqrt_jit, ref_sqrt, condition=10.0, what="arnoldi sqrt H00=-1 jit")
+        assert_forward_error(
+            got_sqrt_vmap[0], ref_sqrt, condition=10.0, what="arnoldi sqrt H00=-1 vmap0"
+        )
+        assert_forward_error(
+            got_sqrt_vmap[1], 2.0 * ref_sqrt, condition=10.0, what="arnoldi sqrt H00=-1 vmap1"
+        )
+
+        # Row 3: log(x - 2) on [[1, 3], [-2, 6]] (eigenvalues 3, 4; H[0, 0] = 1).
+        shifted_log = dense_funm_schur(lambda z: jnp.log(z - 2.0))
+        got_slog = funm_arnoldi(
+            matvec=lambda x: a2 @ x, init_vec=e0, num_matvecs=6, dense_funm=shifted_log
+        )
+        got_slog_jit = jax.jit(
+            lambda v: funm_arnoldi(
+                matvec=lambda x: a2 @ x, init_vec=v, num_matvecs=6, dense_funm=shifted_log
+            )
+        )(e0)
+        assert_forward_error(got_slog, ref_log, condition=10.0, what="arnoldi log(x-2) H00=1 eager")
+        assert_forward_error(
+            got_slog_jit, ref_log, condition=10.0, what="arnoldi log(x-2) H00=1 jit"
+        )
+
+
+def test_funm_zero_start_vector_returns_zeros_eager_and_jit() -> None:
+    """``f(A) 0 = 0`` for singular functions under eager and jit; ``A v = 0`` with v != 0 stays undefined."""
+    with jax.enable_x64(True):
+        mat = jnp.diag(jnp.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=jnp.float64))
+        zeros = jnp.zeros((6,), dtype=jnp.float64)
+
+        for matfun in (jnp.log, lambda x: 1.0 / x):
+            fn = lambda v, f=matfun: funm_lanczos_sym(
+                matvec=lambda x: mat @ x, init_vec=v, num_matvecs=6, matfun=f
+            )
+            eager_out = fn(zeros)
+            jit_out = jax.jit(fn)(zeros)
+            assert bool(jnp.all(eager_out == 0.0))
+            assert bool(jnp.all(jit_out == 0.0))
+
+        arnoldi_inv = lambda v: funm_arnoldi(
+            matvec=lambda x: mat @ x, init_vec=v, num_matvecs=6, dense_funm=jnp.linalg.inv
+        )
+        assert bool(jnp.all(arnoldi_inv(zeros) == 0.0))
+        assert bool(jnp.all(jax.jit(arnoldi_inv)(zeros) == 0.0))
+
+        # Control: non-zero start vector with zero operator genuinely has eigenvalue 0 -> non-finite.
+        nonzero = jnp.ones((6,), dtype=jnp.float64)
+        zero_op_log = funm_lanczos_sym(
+            matvec=jnp.zeros_like, init_vec=nonzero, num_matvecs=4, matfun=jnp.log
+        )
+        assert not bool(jnp.all(jnp.isfinite(zero_op_log)))
