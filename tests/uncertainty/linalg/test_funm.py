@@ -758,3 +758,209 @@ def test_funm_lanczos_sym_complex_hermitian_matches_expm_for_real_and_complex_ve
             condition=max(cond_im_c, 1.0),
             what="funm_lanczos_sym complex128 Hermitian complex init_vec (imag part)",
         )
+
+
+def _breakdown_sym_cases() -> list[tuple[str, np.ndarray, np.ndarray]]:
+    """Four 6x6 symmetric SPD breakdown and generic cases for #175."""
+    rng = np.random.default_rng(175)
+    q, _ = np.linalg.qr(rng.standard_normal((6, 6)))
+    generic_b = rng.standard_normal(6)
+
+    mat_2i = 2.0 * np.eye(6)
+    eigs_distinct = np.array([1.5, 2.5, 3.5, 4.5, 5.5, 6.5])
+    mat_distinct = q @ np.diag(eigs_distinct) @ q.T
+    mat_two_eigs = q @ np.diag(np.array([2.0, 2.0, 2.0, 5.0, 5.0, 5.0])) @ q.T
+    return [
+        ("A=2I", mat_2i, generic_b),
+        ("eigenvector_b", mat_distinct, q[:, 2]),
+        ("two_distinct_eigenvalues", mat_two_eigs, generic_b),
+        ("distinct_generic_b", mat_distinct, generic_b),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("case_name", "mat_np", "vec_np"),
+    _breakdown_sym_cases(),
+    ids=[c[0] for c in _breakdown_sym_cases()],
+)
+@pytest.mark.parametrize(
+    ("fn_name", "matfun"),
+    [
+        ("log", jnp.log),
+        ("inv", lambda x: 1.0 / x),
+        ("sqrt", jnp.sqrt),
+        ("exp", jnp.exp),
+    ],
+    ids=["log", "inv", "sqrt", "exp"],
+)
+def test_funm_lanczos_sym_singular_and_smooth_at_breakdown(
+    case_name: str,
+    mat_np: np.ndarray,
+    vec_np: np.ndarray,
+    fn_name: str,
+    matfun,
+) -> None:
+    """Block-diagonal completion keeps ``funm_lanczos_sym`` accurate at breakdown (#175)."""
+    from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
+
+    with jax.enable_x64(True):
+        m64 = jnp.asarray(mat_np, dtype=jnp.float64)
+        v64 = jnp.asarray(vec_np, dtype=jnp.float64)
+
+        def _dense(m: jax.Array, v: jax.Array) -> jax.Array:
+            return dense_funm_sym_eigh(matrix=m, matfun=matfun) @ v
+
+        ref64 = np.asarray(_dense(m64, v64), dtype=np.float64)
+        cond = float(mixed_condition_number(_dense, m64, v64))
+
+    m32 = jnp.asarray(mat_np, dtype=jnp.float32)
+    v32 = jnp.asarray(vec_np, dtype=jnp.float32)
+
+    def _run(v: jax.Array) -> jax.Array:
+        return funm_lanczos_sym(matvec=lambda x: m32 @ x, init_vec=v, num_matvecs=6, matfun=matfun)
+
+    eager = _run(v32)
+    jitted = jax.jit(_run)(v32)
+    vmapped = jax.vmap(_run)(jnp.stack([v32, v32 * jnp.float32(2.0)], axis=0))
+    for label, got in (("eager", eager), ("jit", jitted), ("vmap[0]", vmapped[0])):
+        assert_forward_error(
+            got,
+            ref64,
+            condition=max(cond, 1.0),
+            what=f"funm_lanczos_sym[{case_name}, {fn_name}, {label}]",
+        )
+
+
+def test_funm_lanczos_sym_sqrt_grad_and_jvp_at_breakdown() -> None:
+    """``sqrt`` grad and jvp wrt ``b`` match exact ``sqrt(A)`` on A=2I and two-eigenvalue cases."""
+    from substrax.testing.accuracy import assert_forward_error
+
+    cases = {name: (m, v) for name, m, v in _breakdown_sym_cases()}
+    rng = np.random.default_rng(1750)
+    cotangent_np = rng.standard_normal(6)
+    tangent_np = rng.standard_normal(6)
+
+    with jax.enable_x64(True):
+        for case_name in ("A=2I", "two_distinct_eigenvalues"):
+            mat_np, vec_np = cases[case_name]
+            m64 = jnp.asarray(mat_np, dtype=jnp.float64)
+            v64 = jnp.asarray(vec_np, dtype=jnp.float64)
+            c64 = jnp.asarray(cotangent_np, dtype=jnp.float64)
+            t64 = jnp.asarray(tangent_np, dtype=jnp.float64)
+
+            sqrt_a = dense_funm_sym_eigh(matrix=m64, matfun=jnp.sqrt)
+            ref_jvp = np.asarray(sqrt_a @ t64, dtype=np.float64)
+            ref_grad = np.asarray(sqrt_a.T @ c64, dtype=np.float64)
+            cond_a = float(np.linalg.cond(np.asarray(sqrt_a)))
+
+            def _apply(v: jax.Array, mat: jax.Array = m64) -> jax.Array:
+                return funm_lanczos_sym(
+                    matvec=lambda x: mat @ x, init_vec=v, num_matvecs=6, matfun=jnp.sqrt
+                )
+
+            _, got_jvp = jax.jvp(_apply, (v64,), (t64,))
+            got_grad = jax.grad(lambda v, cot=c64, fn=_apply: jnp.dot(cot, fn(v)))(v64)
+            assert_forward_error(
+                got_jvp, ref_jvp, condition=max(cond_a, 1.0), what=f"sqrt jvp[{case_name}]"
+            )
+            assert_forward_error(
+                got_grad, ref_grad, condition=max(cond_a, 1.0), what=f"sqrt grad[{case_name}]"
+            )
+
+
+def test_funm_lanczos_sym_domain_excluding_one_uses_rayleigh_fill() -> None:
+    """Filling inactive diagonal entries with ``diag[0]`` handles ``log(x - 2)`` on spectrum > 2."""
+    from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
+
+    def _shifted_log(x: jax.Array) -> jax.Array:
+        return jnp.log(x - jnp.asarray(2.0, dtype=x.dtype))
+
+    with jax.enable_x64(True):
+        # Spectrum {3.0, 5.0} -> breakdown at step 2 with num_matvecs=6; 1 is outside log(x - 2).
+        rng = np.random.default_rng(1751)
+        q, _ = np.linalg.qr(rng.standard_normal((6, 6)))
+        mat64 = jnp.asarray(
+            q @ np.diag(np.array([3.0, 3.0, 3.0, 5.0, 5.0, 5.0])) @ q.T, dtype=jnp.float64
+        )
+        vec64 = jnp.asarray(rng.standard_normal(6), dtype=jnp.float64)
+
+        def _dense(m: jax.Array, v: jax.Array) -> jax.Array:
+            return dense_funm_sym_eigh(matrix=m, matfun=_shifted_log) @ v
+
+        ref64 = np.asarray(_dense(mat64, vec64), dtype=np.float64)
+        cond = float(mixed_condition_number(_dense, mat64, vec64))
+
+        got64 = funm_lanczos_sym(
+            matvec=lambda x: mat64 @ x, init_vec=vec64, num_matvecs=6, matfun=_shifted_log
+        )
+        assert_forward_error(
+            got64,
+            ref64,
+            condition=max(cond, 1.0),
+            what="funm_lanczos_sym log(x-2) on spectrum {3, 5}",
+        )
+
+
+def test_funm_arnoldi_singular_at_zero_symmetric_nonsymmetric_and_rotation() -> None:
+    """``funm_arnoldi`` with ``jnp.linalg.inv`` stays exact at breakdown for sym, nonsym, rot."""
+    from substrax.testing.accuracy import assert_forward_error
+
+    with jax.enable_x64(True):
+        # 1. Symmetric breakdown: A = 2I (breaks down at step 1, num_matvecs=4).
+        sym_a = 2.0 * jnp.eye(4, dtype=jnp.float64)
+        b_sym = jnp.asarray([1.0, -2.0, 0.5, 3.0], dtype=jnp.float64)
+        ref_sym = np.asarray(jnp.linalg.solve(sym_a, b_sym), dtype=np.float64)
+        got_sym = funm_arnoldi(
+            matvec=lambda x: sym_a @ x,
+            init_vec=b_sym,
+            num_matvecs=4,
+            dense_funm=jnp.linalg.inv,
+        )
+        assert_forward_error(
+            got_sym, ref_sym, condition=1.0, what="funm_arnoldi inv on symmetric A=2I"
+        )
+
+        # 2. Non-symmetric breakdown: upper-triangular 2D invariant block [e_0, e_1].
+        nonsym_a = jnp.asarray(
+            [
+                [3.0, 1.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0, 0.0],
+                [0.0, 0.0, 5.0, 2.0],
+                [0.0, 0.0, 0.0, 6.0],
+            ],
+            dtype=jnp.float64,
+        )
+        b_nonsym = jnp.asarray([1.0, 1.0, 0.0, 0.0], dtype=jnp.float64)
+        ref_nonsym = np.asarray(jnp.linalg.solve(nonsym_a, b_nonsym), dtype=jnp.float64)
+        got_nonsym = funm_arnoldi(
+            matvec=lambda x: nonsym_a @ x,
+            init_vec=b_nonsym,
+            num_matvecs=4,
+            dense_funm=jnp.linalg.inv,
+        )
+        cond_nonsym = float(np.linalg.cond(np.asarray(nonsym_a)))
+        assert_forward_error(
+            got_nonsym,
+            ref_nonsym,
+            condition=max(cond_nonsym, 1.0),
+            what="funm_arnoldi inv on non-symmetric invariant subspace",
+        )
+
+        # 3. Rotation block-diagonal [[0, 1], [-1, 0]] repeated 3 times: breaks down at
+        # dimension 2 with H[0, 0] == 0 (up to rounding), while A is orthogonal (kappa = 1).
+        rot2 = jnp.asarray([[0.0, 1.0], [-1.0, 0.0]], dtype=jnp.float64)
+        rot_a = jsp_linalg.block_diag(rot2, rot2, rot2)
+        b_rot = jnp.asarray([1.0, -0.5, 0.25, 0.75, -1.2, 0.3], dtype=jnp.float64)
+        ref_rot = np.asarray(jnp.linalg.solve(rot_a, b_rot), dtype=jnp.float64)
+        got_rot = funm_arnoldi(
+            matvec=lambda x: rot_a @ x,
+            init_vec=b_rot,
+            num_matvecs=6,
+            dense_funm=jnp.linalg.inv,
+        )
+        assert_forward_error(
+            got_rot,
+            ref_rot,
+            condition=1.0,
+            what="funm_arnoldi inv on block-diagonal 2D rotation",
+        )

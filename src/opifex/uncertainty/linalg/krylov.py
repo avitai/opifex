@@ -334,4 +334,59 @@ def golub_kahan_bidiag(
     return left_basis.T, right_basis.T, bidiag
 
 
-__all__ = ["arnoldi_hessenberg", "golub_kahan_bidiag", "lanczos_tridiag"]
+def complete_krylov_projection(projection: jax.Array) -> jax.Array:
+    """Complete inactive trailing rows of a broken-down Krylov projection.
+
+    When Lanczos or Arnoldi hits an A-invariant subspace at step ``k``
+    (signalled by a zero subdiagonal entry ``projection[k + 1, k] == 0``),
+    trailing rows are zero-padded and would introduce spurious eigenvalues at
+    ``0`` outside the domain of functions singular at zero (such as ``log``,
+    ``1 / x``, or ``sqrt``'s derivative). Because matrix functions act
+    independently on diagonal blocks (Higham, *Functions of Matrices*,
+    Theorem 1.13), filling the inactive diagonal entries with
+    ``projection[0, 0]`` (the Rayleigh quotient ``v_0^H A v_0``, which lies
+    inside the numerical range of ``A``) or falling back to
+    ``scaled_norm(projection[:, 0])`` (and ``1`` if zero) when
+    ``projection[0, 0]`` vanishes up to rounding noise (for example, orthogonal
+    rotations with zero diagonal) removes the spurious zero eigenvalues without
+    changing the active leading block or ``f(H)[:, 0]``.
+
+    Args:
+        projection: Square ``(m, m)`` tridiagonal or upper Hessenberg Krylov
+            projection matrix.
+
+    Returns:
+        Completed ``(m, m)`` projection matrix with inactive trailing diagonal
+        entries replaced by the non-singular block fill.
+    """
+    m = projection.shape[0]
+    if m <= 1:
+        return projection
+    subdiag = jnp.diag(projection, k=-1)
+    connected_prefix = jnp.cumprod(
+        (subdiag != jnp.asarray(0, dtype=subdiag.dtype)).astype(jnp.int32)
+    )
+    active_mask = jnp.concatenate([jnp.ones((1,), dtype=jnp.int32), connected_prefix]) > 0
+    diag = jnp.diag(projection)
+    h00 = projection[0, 0]
+    real_dtype = jnp.real(h00).dtype
+    col0_norm = jnp.asarray(scaled_norm(projection[:, 0]), dtype=real_dtype)
+    tol = jnp.asarray(jnp.finfo(real_dtype).eps * 100.0, dtype=real_dtype) * col0_norm
+    one = jnp.ones((), dtype=projection.dtype)
+    nonzero_norm = jnp.where(
+        col0_norm > jnp.asarray(0, dtype=real_dtype),
+        col0_norm.astype(projection.dtype),
+        one,
+    )
+    fill = jax.lax.stop_gradient(jnp.where(jnp.abs(h00) > tol, h00, nonzero_norm))
+    completed_diag = jnp.where(active_mask, diag, fill)
+    indices = jnp.arange(m)
+    return projection.at[indices, indices].set(completed_diag)
+
+
+__all__ = [
+    "arnoldi_hessenberg",
+    "complete_krylov_projection",
+    "golub_kahan_bidiag",
+    "lanczos_tridiag",
+]
