@@ -283,15 +283,18 @@ def funm_lanczos_sym(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
     length = scaled_norm(init_vec.astype(basis.dtype))
+    is_zero_start = length == jnp.zeros((), dtype=length.dtype)
     tridiagonal = complete_krylov_projection(
-        jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
+        jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1),
+        is_zero_start=is_zero_start,
     )
     transformed = dense_funm_sym_eigh(matrix=tridiagonal, matfun=matfun)
-    return length * jnp.matmul(
+    result = length * jnp.matmul(
         basis,
         transformed[:, 0],
         precision=jax.lax.Precision.HIGHEST,
     )
+    return jnp.where(is_zero_start, jnp.zeros_like(result), result)
 
 
 def funm_arnoldi(
@@ -333,15 +336,19 @@ def funm_arnoldi(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
     length = scaled_norm(init_vec.astype(basis.dtype))
-    transformed = dense_funm(complete_krylov_projection(hessenberg))
+    is_zero_start = length == jnp.zeros((), dtype=length.dtype)
+    transformed = dense_funm(complete_krylov_projection(hessenberg, is_zero_start=is_zero_start))
     result = length * jnp.matmul(
         basis.astype(transformed.dtype),
         transformed[:, 0],
         precision=jax.lax.Precision.HIGHEST,
     )
-    if jnp.iscomplexobj(basis):
-        return result.astype(basis.dtype)
-    return jnp.real(result).astype(basis.dtype)
+    out = (
+        result.astype(basis.dtype)
+        if jnp.iscomplexobj(basis)
+        else jnp.real(result).astype(basis.dtype)
+    )
+    return jnp.where(is_zero_start, jnp.zeros_like(out), out)
 
 
 def funm_chebyshev(

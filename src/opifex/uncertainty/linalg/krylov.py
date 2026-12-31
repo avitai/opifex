@@ -334,7 +334,11 @@ def golub_kahan_bidiag(
     return left_basis.T, right_basis.T, bidiag
 
 
-def complete_krylov_projection(projection: jax.Array) -> jax.Array:
+def complete_krylov_projection(
+    projection: jax.Array,
+    *,
+    is_zero_start: jax.Array | None = None,
+) -> jax.Array:
     """Complete inactive trailing rows of a broken-down Krylov projection.
 
     When Lanczos or Arnoldi hits an A-invariant subspace at step ``k``
@@ -343,42 +347,67 @@ def complete_krylov_projection(projection: jax.Array) -> jax.Array:
     ``0`` outside the domain of functions singular at zero (such as ``log``,
     ``1 / x``, or ``sqrt``'s derivative). Because matrix functions act
     independently on diagonal blocks (Higham, *Functions of Matrices*,
-    Theorem 1.13), filling the inactive diagonal entries with
-    ``projection[0, 0]`` (the Rayleigh quotient ``v_0^H A v_0``, which lies
-    inside the numerical range of ``A``) or falling back to
-    ``scaled_norm(projection[:, 0])`` (and ``1`` if zero) when
-    ``projection[0, 0]`` vanishes up to rounding noise (for example, orthogonal
-    rotations with zero diagonal) removes the spurious zero eigenvalues without
-    changing the active leading block or ``f(H)[:, 0]``.
+    Theorem 1.13), inactive trailing diagonal entries are replaced with a
+    constant scalar fill without changing the active leading block or
+    ``f(H)[:, 0]``.
+
+    The fill is the mean of the active diagonal entries (the active trace
+    divided by the active dimension), which equals the mean of the active
+    block's eigenvalues and is therefore guaranteed to lie in their convex
+    hull for every operator (and is real for real matrices). When the active
+    mean vanishes within rounding noise (for example, a pure rotation with
+    trace zero), the fill falls back to ``scaled_norm(projection[:, 0])``
+    (or ``1`` if that norm is also zero). No single scalar fill is inside the
+    domain of every matrix function: for example, eigenvalues ``-1 + i`` and
+    ``-1 - i`` have mean ``-1``, where the real logarithm is undefined.
 
     Args:
         projection: Square ``(m, m)`` tridiagonal or upper Hessenberg Krylov
             projection matrix.
+        is_zero_start: Optional boolean scalar indicating that the Krylov
+            starting vector is identically zero, so every row is inactive
+            (distinguishing ``init_vec == 0`` from ``A v == 0`` with
+            ``v != 0``, where the zero eigenvalue in row 0 is genuine).
 
     Returns:
         Completed ``(m, m)`` projection matrix with inactive trailing diagonal
         entries replaced by the non-singular block fill.
     """
     m = projection.shape[0]
-    if m <= 1:
+    if m == 0:
         return projection
-    subdiag = jnp.diag(projection, k=-1)
-    connected_prefix = jnp.cumprod(
-        (subdiag != jnp.asarray(0, dtype=subdiag.dtype)).astype(jnp.int32)
-    )
-    active_mask = jnp.concatenate([jnp.ones((1,), dtype=jnp.int32), connected_prefix]) > 0
+    if m == 1:
+        active_mask = jnp.ones((1,), dtype=jnp.bool_)
+    else:
+        subdiag = jnp.diag(projection, k=-1)
+        connected_prefix = jnp.cumprod(
+            (subdiag != jnp.asarray(0, dtype=subdiag.dtype)).astype(jnp.int32)
+        )
+        active_mask = jnp.concatenate([jnp.ones((1,), dtype=jnp.int32), connected_prefix]) > 0
+    if is_zero_start is not None:
+        active_mask = active_mask & (~jnp.asarray(is_zero_start, dtype=jnp.bool_))
     diag = jnp.diag(projection)
-    h00 = projection[0, 0]
-    real_dtype = jnp.real(h00).dtype
+    real_dtype = jnp.real(projection[0, 0]).dtype
+    zero_real = jnp.zeros((), dtype=real_dtype)
+    one_real = jnp.ones((), dtype=real_dtype)
+    active_count = jnp.sum(active_mask.astype(real_dtype))
+    has_active = active_count > zero_real
+    safe_count = jnp.where(has_active, active_count, one_real)
+    mean_diag = jnp.sum(jnp.where(active_mask, diag, jnp.zeros_like(diag))) / safe_count.astype(
+        projection.dtype
+    )
     col0_norm = jnp.asarray(scaled_norm(projection[:, 0]), dtype=real_dtype)
-    tol = jnp.asarray(jnp.finfo(real_dtype).eps * 100.0, dtype=real_dtype) * col0_norm
+    # Rounding error of summing at most m active diagonal entries scales as m * eps * ||H[:, 0]||.
+    tol = jnp.asarray(m * jnp.finfo(real_dtype).eps, dtype=real_dtype) * col0_norm
     one = jnp.ones((), dtype=projection.dtype)
     nonzero_norm = jnp.where(
-        col0_norm > jnp.asarray(0, dtype=real_dtype),
+        col0_norm > zero_real,
         col0_norm.astype(projection.dtype),
         one,
     )
-    fill = jax.lax.stop_gradient(jnp.where(jnp.abs(h00) > tol, h00, nonzero_norm))
+    fill = jax.lax.stop_gradient(
+        jnp.where(has_active & (jnp.abs(mean_diag) > tol), mean_diag, nonzero_norm)
+    )
     completed_diag = jnp.where(active_mask, diag, fill)
     indices = jnp.arange(m)
     return projection.at[indices, indices].set(completed_diag)

@@ -10,12 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `opifex.uncertainty.linalg.{krylov,funm,logdet}`: extracted block-diagonal Krylov
-  projection completion into shared `complete_krylov_projection` (filling inactive
-  trailing diagonal entries with `projection[0, 0]`, or `scaled_norm(projection[:, 0])` /
-  `1` when `projection[0, 0]` vanishes up to rounding noise) and applied it in
-  `funm_lanczos_sym`, `funm_arnoldi`, and `slq_logdet` so functions singular at zero
-  (`log`, `1 / x`, `sqrt` derivatives, `jnp.linalg.inv`) and domains excluding `1` stay
-  finite and accurate through invariant-subspace breakdown (#175).
+  projection completion into shared `complete_krylov_projection` (detecting the active
+  prefix via `jnp.cumprod` over subdiagonal entries, filling inactive trailing diagonal
+  entries with the active-diagonal mean under `stop_gradient` with an `m * eps * ||H[:, 0]||`
+  zero threshold falling back to `scaled_norm(projection[:, 0])` or `1`, and marking all
+  rows inactive for a zero start vector) and applied it in `funm_lanczos_sym`,
+  `funm_arnoldi`, and `slq_logdet` so functions singular at zero (`log`, `1 / x`, `sqrt`
+  derivatives, `jnp.linalg.inv`), non-symmetric blocks whose leading diagonal entry lies
+  outside the spectrum, and zero start vectors stay finite and accurate through
+  invariant-subspace breakdown (#175).
 - `opifex.uncertainty.linalg.{krylov,eig}`: applied full two-pass ICGS reorthogonalisation
   (`opifex.linalg.orthogonalize_icgs2`) to both bases in `golub_kahan_bidiag` and added a static
   `reortho: bool = False` option to `lanczos_tridiag` enabled by `eigh_partial`, preventing ghost
