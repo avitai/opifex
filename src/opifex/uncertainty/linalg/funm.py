@@ -42,7 +42,11 @@ from substrax.math import scaled_norm
 
 from opifex.core.quadrature import gauss_kronrod_nodes_weights, gauss_order_for_unit_roundoff
 from opifex.linalg import safe_eigh
-from opifex.uncertainty.linalg.krylov import arnoldi_hessenberg, lanczos_tridiag
+from opifex.uncertainty.linalg.krylov import (
+    arnoldi_hessenberg,
+    complete_krylov_projection,
+    lanczos_tridiag,
+)
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(1,))
@@ -256,14 +260,14 @@ def funm_lanczos_sym(
     Pipeline: Lanczos → tridiagonal ``T`` → dense ``f(T)`` → lift.
 
     Note:
-        Forward values remain exact through lucky/exact Krylov breakdown (for
-        functions analytic at the padded spectrum; see #175 for functions
-        singular at zero). Both forward-mode (:func:`jax.jvp`) and reverse-mode
-        (:func:`jax.grad`) differentiation require no invariant-subspace breakdown
-        (``num_matvecs`` strictly below the breakdown dimension): at exact breakdown,
-        differentiating through the masked Krylov factors can produce wrong or NaN
-        derivatives (tracked in #173 and #175). On non-breakdown inputs, both
-        forward and reverse derivatives remain exact.
+        Forward values remain exact through lucky/exact Krylov breakdown,
+        including for functions singular at zero (``log``, ``1 / x``, ``sqrt``),
+        via block-diagonal completion (:func:`complete_krylov_projection`). Both
+        forward-mode (:func:`jax.jvp`) and reverse-mode (:func:`jax.grad`)
+        differentiation of general breakdown cases (such as eigenvector starting
+        vectors) through the masked Krylov factors can still produce wrong
+        derivatives (tracked in #173). On non-breakdown inputs, both forward and
+        reverse derivatives remain exact.
 
     Args:
         matvec: symmetric or Hermitian matvec callable.
@@ -279,7 +283,9 @@ def funm_lanczos_sym(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
     length = scaled_norm(init_vec.astype(basis.dtype))
-    tridiagonal = jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
+    tridiagonal = complete_krylov_projection(
+        jnp.diag(diag) + jnp.diag(off_diag, k=1) + jnp.diag(off_diag, k=-1)
+    )
     transformed = dense_funm_sym_eigh(matrix=tridiagonal, matfun=matfun)
     return length * jnp.matmul(
         basis,
@@ -327,7 +333,7 @@ def funm_arnoldi(
         matvec=matvec, init_vec=init_vec, num_matvecs=num_matvecs
     )
     length = scaled_norm(init_vec.astype(basis.dtype))
-    transformed = dense_funm(hessenberg)
+    transformed = dense_funm(complete_krylov_projection(hessenberg))
     result = length * jnp.matmul(
         basis.astype(transformed.dtype),
         transformed[:, 0],

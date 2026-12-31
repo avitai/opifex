@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 
 from opifex.uncertainty.linalg.funm import dense_funm_sym_eigh
-from opifex.uncertainty.linalg.krylov import lanczos_tridiag
+from opifex.uncertainty.linalg.krylov import complete_krylov_projection, lanczos_tridiag
 
 
 def slq_logdet(
@@ -65,37 +65,9 @@ def slq_logdet(
         )
         work_dtype = diag.dtype
         length = jnp.linalg.norm(probe.astype(work_dtype))
-        # Lucky-breakdown handling under static-shape constraints.
-        #
-        # When Lanczos hits an A-invariant subspace at step k (signalled
-        # by ``off_diag[k] = 0``), the leading (k+1)x(k+1) tridiagonal
-        # ``T_k`` is similar to A restricted to that invariant subspace
-        # and ``e_1.T @ log(T_k) @ e_1 = probe.T @ log(A) @ probe`` holds
-        # EXACTLY — there is no truncation error (Saad, *Iterative
-        # Methods for Sparse Linear Systems*, §6.6).
-        #
-        # Under ``jax.lax.fori_loop`` the iteration count is static, so
-        # we cannot dynamically shrink the tridiagonal. Instead we
-        # *complete* it block-diagonally: trailing rows that were
-        # zero-padded by ``_safe_normalise`` get their diagonal entries
-        # replaced by ``1`` so the bottom-right block becomes the
-        # identity ``I_{n-k-1}``. The completed matrix is
-        # ``T_complete = diag(T_k, I_{n-k-1})``, and since matrix
-        # functions act block-diagonally on block-diagonal matrices
-        # (Higham, *Functions of Matrices*, Theorem 1.13),
-        # ``log(T_complete) = diag(log(T_k), log(I) = 0)``. Because
-        # ``e_1`` lies in the first block, ``e_1.T @ log(T_complete) @
-        # e_1 = e_1.T @ log(T_k) @ e_1`` exactly. The completion is a
-        # JIT-friendly re-expression of "use the truncated Lanczos
-        # space", with no approximation introduced.
-        connected_prefix = jnp.cumprod(off_diag != 0.0)
-        diag_active_mask = (
-            jnp.concatenate([jnp.ones(1, dtype=connected_prefix.dtype), connected_prefix]) > 0
-        )
-        completed_diag = jnp.where(diag_active_mask, diag, jnp.ones((), dtype=work_dtype))
         off_diag_arr = jnp.asarray(off_diag, dtype=work_dtype)
-        tridiagonal = (
-            jnp.diag(completed_diag) + jnp.diag(off_diag_arr, k=1) + jnp.diag(off_diag_arr, k=-1)
+        tridiagonal = complete_krylov_projection(
+            jnp.diag(diag) + jnp.diag(off_diag_arr, k=1) + jnp.diag(off_diag_arr, k=-1)
         )
         log_tridiagonal = dense_funm_sym_eigh(matrix=tridiagonal, matfun=jnp.log)
         e1 = jnp.eye(num_matvecs, dtype=work_dtype)[0, :]
