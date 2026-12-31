@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `tests/neural/operators/fno/test_low_rank_factorized.py`: run CP, Tucker, and TT
+  contraction identity checks under `jax.default_matmul_precision("highest")` (preventing
+  TF32 rounding failures on NVIDIA GPUs while leaving the contractions' default precision
+  unchanged) and replace fixed tolerances with derived `substrax.testing.accuracy.assert_forward_error`
+  bounds computed over the input and factor arguments in float64 (#185).
 - Tests (`tests/conftest.py`): removed unconditional per-test `gc.collect()` from
   `pytest_runtest_teardown` and added module-boundary `jax.clear_caches()` plus
   `gc.collect()` after 50 tests (leaving end-of-session clearing to

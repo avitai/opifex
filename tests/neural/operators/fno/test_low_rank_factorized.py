@@ -12,11 +12,14 @@ References:
   51(3), 455-500.
 """
 
+from collections.abc import Callable
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from flax import nnx
+from substrax.testing.accuracy import assert_forward_error, mixed_condition_number
 
 from opifex.neural.operators.fno._factorized import (
     contract_cp,
@@ -54,6 +57,76 @@ def _dense_contract(x: jax.Array, weight: jax.Array) -> jax.Array:
     return jnp.einsum(f"{x_syms},{weight_syms}->{out_syms}", x, weight)
 
 
+def _to_real_leaves(value: jax.Array) -> jax.Array | tuple[jax.Array, jax.Array]:
+    """Split a complex array into ``(real, imag)`` float leaves for ``substrax.testing.accuracy``."""
+    if jnp.iscomplexobj(value):
+        return (jnp.real(value), jnp.imag(value))
+    return value
+
+
+def _to_f64(value: jax.Array) -> jax.Array:
+    """Cast a real or complex array to its double-precision counterpart."""
+    return value.astype(jnp.complex128 if jnp.iscomplexobj(value) else jnp.float64)
+
+
+def _assert_matches_reference(
+    got: jax.Array,
+    reference: Callable[..., jax.Array],
+    *inputs: jax.Array,
+    what: str,
+) -> None:
+    """Check ``got`` against ``reference(*inputs)``, both value and condition in float64."""
+    with jax.enable_x64(True), jax.default_matmul_precision("highest"):
+        inputs64 = tuple(_to_f64(inp) for inp in inputs)
+        ref64 = reference(*inputs64)
+        is_complex = tuple(bool(jnp.iscomplexobj(inp)) for inp in inputs64)
+        real_inputs: list[jax.Array] = []
+        for inp, cplx in zip(inputs64, is_complex, strict=True):
+            if cplx:
+                real_inputs.extend((jnp.real(inp), jnp.imag(inp)))
+            else:
+                real_inputs.append(inp)
+
+        def _real_reference(*parts: jax.Array) -> jax.Array | tuple[jax.Array, jax.Array]:
+            rebuilt: list[jax.Array] = []
+            idx = 0
+            for cplx in is_complex:
+                if cplx:
+                    rebuilt.append(parts[idx] + 1j * parts[idx + 1])
+                    idx += 2
+                else:
+                    rebuilt.append(parts[idx])
+                    idx += 1
+            return _to_real_leaves(reference(*rebuilt))
+
+        cond = mixed_condition_number(_real_reference, *real_inputs)
+        if isinstance(cond, tuple):
+            condition: float | tuple[float, ...] = tuple(max(float(c), 1.0) for c in cond)
+        else:
+            condition = max(float(cond), 1.0)
+    assert_forward_error(
+        _to_real_leaves(got),
+        _to_real_leaves(ref64),
+        condition=condition,
+        what=what,
+    )
+
+
+def _cp_dense_reference(x: jax.Array, weights: jax.Array, *factors: jax.Array) -> jax.Array:
+    """Reference dense contraction from CP weights and factor matrices."""
+    return _dense_contract(x, jnp.moveaxis(cp_to_tensor(weights, list(factors)), 1, 0))
+
+
+def _tucker_dense_reference(x: jax.Array, core: jax.Array, *factors: jax.Array) -> jax.Array:
+    """Reference dense contraction from Tucker core and factor matrices."""
+    return _dense_contract(x, jnp.moveaxis(tucker_to_tensor(core, list(factors)), 1, 0))
+
+
+def _tt_dense_reference(x: jax.Array, *cores: jax.Array) -> jax.Array:
+    """Reference dense contraction from Tensor-Train cores."""
+    return _dense_contract(x, jnp.moveaxis(tt_to_tensor(list(cores)), 1, 0))
+
+
 class TestPureFactorizedFormulas:
     """Reconstruct formulas match hand-built analytic factorizations (#4)."""
 
@@ -62,27 +135,47 @@ class TestPureFactorizedFormulas:
         a = jnp.array([1.0, 2.0, 3.0])
         b = jnp.array([1.0, 0.0, -1.0, 2.0])
         weights = jnp.array([2.0])
-        reconstructed = cp_to_tensor(weights, [a[:, None], b[:, None]])
-        expected = weights[0] * jnp.outer(a, b)
-        assert jnp.allclose(reconstructed, expected, atol=1e-6)
+        with jax.default_matmul_precision("highest"):
+            reconstructed = cp_to_tensor(weights, [a[:, None], b[:, None]])
+        _assert_matches_reference(
+            reconstructed,
+            lambda w, u, v: w[0] * jnp.outer(u, v),
+            weights,
+            a,
+            b,
+            what="cp_to_tensor rank-1",
+        )
 
     def test_tucker_is_core_times_factors(self):
         """Tucker reconstruct of a 2-mode factorization equals U0 @ core @ U1.T."""
         core = jax.random.normal(jax.random.PRNGKey(0), (2, 3))
         u0 = jax.random.normal(jax.random.PRNGKey(1), (5, 2))
         u1 = jax.random.normal(jax.random.PRNGKey(2), (4, 3))
-        reconstructed = tucker_to_tensor(core, [u0, u1])
-        expected = u0 @ core @ u1.T
-        assert jnp.allclose(reconstructed, expected, atol=1e-5)
+        with jax.default_matmul_precision("highest"):
+            reconstructed = tucker_to_tensor(core, [u0, u1])
+        _assert_matches_reference(
+            reconstructed,
+            lambda c, f0, f1: f0 @ c @ f1.T,
+            core,
+            u0,
+            u1,
+            what="tucker_to_tensor 2-mode",
+        )
 
     def test_tt_two_core_chain_is_matrix_product(self):
         """TT reconstruct of a 2-core chain equals the boundary matrix product."""
         g0 = jax.random.normal(jax.random.PRNGKey(0), (1, 5, 2))
         g1 = jax.random.normal(jax.random.PRNGKey(3), (2, 4, 1))
-        reconstructed = tt_to_tensor([g0, g1])
-        expected = g0[0, :, :] @ g1[:, :, 0]
+        with jax.default_matmul_precision("highest"):
+            reconstructed = tt_to_tensor([g0, g1])
         assert reconstructed.shape == (5, 4)
-        assert jnp.allclose(reconstructed, expected, atol=1e-5)
+        _assert_matches_reference(
+            reconstructed,
+            lambda a, b: a[0, :, :] @ b[:, :, 0],
+            g0,
+            g1,
+            what="tt_to_tensor 2-core",
+        )
 
     @pytest.mark.parametrize("n_modes", [1, 2, 3])
     def test_contract_cp_equals_dense_reconstruct(self, n_modes):
@@ -95,10 +188,10 @@ class TestPureFactorizedFormulas:
         dims = [inc, outc, *modes]  # internal (in, out, *modes) layout
         factors = [scale * jax.random.normal(keys[2 + i], (d, rank)) for i, d in enumerate(dims)]
         weights = jax.random.normal(keys[20], (rank,))
-        full = cp_to_tensor(weights, factors)  # (in, out, *modes)
-        full_oim = jnp.moveaxis(full, 1, 0)  # -> (out, in, *modes)
-        assert jnp.allclose(
-            contract_cp(x, weights, factors), _dense_contract(x, full_oim), rtol=1e-3, atol=1e-4
+        with jax.default_matmul_precision("highest"):
+            got = contract_cp(x, weights, factors)
+        _assert_matches_reference(
+            got, _cp_dense_reference, x, weights, *factors, what=f"contract_cp n_modes={n_modes}"
         )
 
     @pytest.mark.parametrize("n_modes", [1, 2, 3])
@@ -116,13 +209,15 @@ class TestPureFactorizedFormulas:
             for i, (d, r) in enumerate(zip(dims, ranks, strict=False))
         ]
         core = jax.random.normal(keys[25], ranks)
-        full = tucker_to_tensor(core, factors)
-        full_oim = jnp.moveaxis(full, 1, 0)
-        assert jnp.allclose(
-            contract_tucker(x, core, factors),
-            _dense_contract(x, full_oim),
-            rtol=1e-3,
-            atol=1e-4,
+        with jax.default_matmul_precision("highest"):
+            got = contract_tucker(x, core, factors)
+        _assert_matches_reference(
+            got,
+            _tucker_dense_reference,
+            x,
+            core,
+            *factors,
+            what=f"contract_tucker n_modes={n_modes}",
         )
 
     @pytest.mark.parametrize("n_modes", [1, 2, 3])
@@ -139,10 +234,10 @@ class TestPureFactorizedFormulas:
             scale * jax.random.normal(keys[2 + i], (ranks[i], dims[i], ranks[i + 1]))
             for i in range(len(dims))
         ]
-        full = tt_to_tensor(cores)  # (in, out, *modes)
-        full_oim = jnp.moveaxis(full, 1, 0)
-        assert jnp.allclose(
-            contract_tt(x, cores), _dense_contract(x, full_oim), rtol=1e-3, atol=1e-4
+        with jax.default_matmul_precision("highest"):
+            got = contract_tt(x, cores)
+        _assert_matches_reference(
+            got, _tt_dense_reference, x, *cores, what=f"contract_tt n_modes={n_modes}"
         )
 
     def test_complex_contract_cp_equals_dense_reconstruct(self):
@@ -160,11 +255,70 @@ class TestPureFactorizedFormulas:
         dims = [inc, outc, *modes]
         factors = [cplx(2 + i, (d, rank)) for i, d in enumerate(dims)]
         weights = cplx(10, (rank,))
-        full = cp_to_tensor(weights, factors)
-        full_oim = jnp.moveaxis(full, 1, 0)
-        result = contract_cp(x, weights, factors)
+        with jax.default_matmul_precision("highest"):
+            result = contract_cp(x, weights, factors)
         assert jnp.iscomplexobj(result)
-        assert jnp.allclose(result, _dense_contract(x, full_oim), rtol=1e-3, atol=1e-4)
+        _assert_matches_reference(
+            result, _cp_dense_reference, x, weights, *factors, what="complex contract_cp"
+        )
+
+    def test_exchanged_equal_size_modes_fail_contraction_check(self):
+        """Swapping two equal-size mode factors is caught by the derived forward-error bound."""
+        inc, outc, rank = 3, 4, 3
+        modes = (5, 5)
+        dims = [inc, outc, *modes]
+        keys = jax.random.split(jax.random.PRNGKey(185), 30)
+        scale = 0.4
+        x = scale * jax.random.normal(keys[0], (2, inc, *modes))
+
+        # CP: exchange the two equal-size spatial mode factors.
+        cp_factors = [scale * jax.random.normal(keys[2 + i], (d, rank)) for i, d in enumerate(dims)]
+        cp_weights = jax.random.normal(keys[20], (rank,))
+        with jax.default_matmul_precision("highest"):
+            wrong_cp = contract_cp(
+                x, cp_weights, [cp_factors[0], cp_factors[1], cp_factors[3], cp_factors[2]]
+            )
+        with pytest.raises(AssertionError):
+            _assert_matches_reference(
+                wrong_cp, _cp_dense_reference, x, cp_weights, *cp_factors, what="wrong CP modes"
+            )
+
+        # Tucker: exchange the two equal-size spatial mode factors (equal mode ranks).
+        tucker_ranks = [2, 3, 2, 2]
+        tucker_factors = [
+            scale * jax.random.normal(keys[8 + i], (d, r))
+            for i, (d, r) in enumerate(zip(dims, tucker_ranks, strict=True))
+        ]
+        tucker_core = jax.random.normal(keys[21], tucker_ranks)
+        with jax.default_matmul_precision("highest"):
+            wrong_tucker = contract_tucker(
+                x,
+                tucker_core,
+                [tucker_factors[0], tucker_factors[1], tucker_factors[3], tucker_factors[2]],
+            )
+        with pytest.raises(AssertionError):
+            _assert_matches_reference(
+                wrong_tucker,
+                _tucker_dense_reference,
+                x,
+                tucker_core,
+                *tucker_factors,
+                what="wrong Tucker modes",
+            )
+
+        # TT: exchange the two equal-size spatial cores (with symmetric bond ranks).
+        tt_r = [1, 3, 3, 3, 1]
+        tt_cores = [
+            scale * jax.random.normal(keys[14 + i], (tt_r[i], dims[i], tt_r[i + 1]))
+            for i in range(len(dims))
+        ]
+        with jax.default_matmul_precision("highest"):
+            # Contract with transposed spatial axes of x (equivalent to exchanging the two modes).
+            wrong_tt = contract_tt(jnp.swapaxes(x, 2, 3), tt_cores)
+        with pytest.raises(AssertionError):
+            _assert_matches_reference(
+                wrong_tt, _tt_dense_reference, x, *tt_cores, what="wrong TT modes"
+            )
 
 
 class TestParameterCountHelpers:
@@ -269,12 +423,24 @@ class TestFactorizedContractionTie:
         x = 0.3 * jax.random.normal(jax.random.PRNGKey(0), (2, 3, 8, 8))
         x = x + 1j * 0.3 * jax.random.normal(jax.random.PRNGKey(1), (2, 3, 8, 8))
 
-        factorized = module.multiply_factorized(x)
-        full = module.reconstruct()  # (out, in, *modes)
-        dense = _dense_contract(x, full)
+        with jax.default_matmul_precision("highest"):
+            factorized = module.multiply_factorized(x)
 
         assert factorized.shape == (2, 4, 8, 8)
-        assert jnp.allclose(factorized, dense, rtol=1e-3, atol=1e-4)
+        graphdef, state = nnx.split(module)
+        param_leaves, treedef = jax.tree_util.tree_flatten(state)
+
+        def _module_dense_reference(x_: jax.Array, *leaves: jax.Array) -> jax.Array:
+            restored = nnx.merge(graphdef, jax.tree_util.tree_unflatten(treedef, leaves))
+            return _dense_contract(x_, restored.reconstruct())
+
+        _assert_matches_reference(
+            factorized,
+            _module_dense_reference,
+            x,
+            *param_leaves,
+            what=f"multiply_factorized[{decomposition}]",
+        )
 
 
 class TestJaxTransforms:
